@@ -25,7 +25,8 @@ extern unsigned long a2x_alias_delta;
 /* one instruction word at pc, through the read-only alias when the page is sealed (B23b: 2 = unsealed, read live) */
 static inline uint32_t a64_fetch(unsigned long pc) {
     unsigned long f = pc;
-    if (a2x_pg_sealed && f - 0x100000000UL < 0x80000000UL && a2x_pg_sealed[(f - 0x100000000UL) >> 12] == 1) f += a2x_alias_delta;
+    if (a2x_pg_sealed && f - 0x100000000UL < 0x100000000UL /* host.c A2X_GUEST_BASE / A2X_GUEST_LEN */
+        && a2x_pg_sealed[(f - 0x100000000UL) >> 12] == 1) f += a2x_alias_delta;
     uint32_t w; memcpy(&w, (const void *)(uintptr_t)f, 4); return w;
 }
 extern __thread unsigned long __arm_sp;
@@ -68,7 +69,7 @@ __thread const a64 *a64_cur_state;      /* the registers a crash report needs to
       "the program did not complete", which is the whole rc=7 class of the 65-app sweep.
     SO THE SENTINEL MUST LOOK LIKE A CLEAN POINTER: bits 63..48 zero, which makes bits 61 and 62 equal
       and the check pass. It still must never be a real address — 0xdead5a2cbeef is ~244 TB, far above both
-      the guest reservation (0x100000000..0x180000000) and anything mapped, so a stray jump to it faults
+      the guest reservation (0x100000000..0x200000000) and anything mapped, so a stray jump to it faults
       loudly instead of executing. Keep the top 16 bits zero in any future value. */
 #define A64_RET_SENTINEL 0x0000dead5a2cbeefULL
 
@@ -635,6 +636,24 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
                 memcpy(xs2, s.x, 31 * sizeof(unsigned long));
                 xs2[31] = s.sp;
                 unsigned long tgt = s.pc;
+                /* 11-28 A THREAD-LOCAL'S THUNK CHANGES x0 AND NOTHING ELSE. Darwin's tlv_get_addr contract leaves
+                      every register but x0 (x16, x17 and lr aside) as it was, and clang counts on it: Xcode 27's
+                      swift-frontend keeps an ArrayRef's length in x2 across the `blr` of two thread-local reads in
+                      clang::driver::Driver::ParseArgStrings. Our thunk is written straight into the descriptors, so
+                      it has no bound name, and an unnamed native target takes the Swift door -- which writes rcx and
+                      r8 back into x2 and x3 as swiftcc's third and fourth return registers. x2 came back holding a
+                      stack address, OptTable::internalParseArgs took it for the argument count, and
+                      `swift-frontend --version` died in "SmallVector unable to grow". Called here directly, with
+                      x0 in and x0 out, every other guest register untouched. */
+                extern void *__arm2x86_tlv_get(unsigned long *);
+                if (tgt == (unsigned long)(uintptr_t)&__arm2x86_tlv_get) {
+                    s.x[0] = (unsigned long)(uintptr_t)__arm2x86_tlv_get((unsigned long *)(uintptr_t)s.x[0]);
+                    a64_mark_argregs(&a64_s6, &a64_s7, &s);
+                    ncalls++;
+                    s.pc = s.x[30];
+                    if (s.pc == A64_RET_SENTINEL) goto done;
+                    continue;
+                }
                 /* A VARIADIC CALLEE NEEDS ITS ARGUMENTS MOVED, not just handed over: arm64 put them on
                       the stack and x86 reads them from registers (vararg.c). The host names the symbol at
                       this address; without a name nothing is re-marshalled. */

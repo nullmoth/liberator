@@ -13,6 +13,7 @@
 #include <errno.h>
 #include <string.h>
 #include <stdint.h>
+#include <limits.h>   /* PATH_MAX, for struct image below */
 #include <unistd.h>
 #include <fcntl.h>
 #include <dlfcn.h>
@@ -110,7 +111,10 @@ static char g_stage_path[1024];
       host has carried exactly this reservation since 10-10. 2 GB is address space, not memory: it costs
       nothing until touched, and no single app image comes near it. */
 #define A2X_GUEST_BASE 0x100000000UL
-#define A2X_GUEST_LEN  0x80000000UL
+/* 11-27 4 GB, was 2: Xcode 27's xcodebuild filled 2 GB by its 56th image (CoreDevice, "outside the reserved
+      range") before its loader library had finished loading. The alias window below moves up by the same
+      amount, so the gap between the two -- where the guest's stack and the host's own mmap(0) land -- stays. */
+#define A2X_GUEST_LEN  0x100000000UL
 __attribute__((section("__ARMRSV,__rsv,zerofill"), used)) static char a2x_rsv[A2X_GUEST_LEN];
 
 /* Guest code pages are sealed PROT_NONE after load, and the interpreter fetches from a read-only alias.
@@ -122,7 +126,7 @@ __attribute__((section("__ARMRSV,__rsv,zerofill"), used)) static char a2x_rsv[A2
    page + a2x_alias_delta. Anything that touches a sealed page by data access (a literal pool in __text, a
    host peek, a store) takes a fault that unseals just that page and retries, so correctness never depends on
    the seal; only the speed of native->guest calls into that one page does. */
-#define A2X_ALIAS_BASE 0x200000000UL
+#define A2X_ALIAS_BASE 0x300000000UL   /* + A2X_GUEST_LEN ends at the host's own image base, 0x400000000 */
 #define A2X_PG_SHIFT   12
 unsigned char *a2x_pg_sealed;
 unsigned long a2x_alias_delta;
@@ -435,6 +439,8 @@ struct image {
     uint32_t trie_size;
     struct objc_secs objc;
     char path[1024];
+    /* The file itself, symlinks and ../ resolved: what "is this image already loaded" compares. */
+    char real[PATH_MAX];
 };
 static struct image g_img[IMAGES_MAX];
 static unsigned g_nimg;
@@ -445,6 +451,20 @@ int a2x_guest_image_at(uint64_t pc, const uint8_t **file, uint64_t *flen, uint64
             *file = g_img[i].file; *flen = g_img[i].flen; *slide = g_img[i].slide; return 1;
         }
     return 0;
+}
+
+/* ONE FILE IS ONE IMAGE, HOWEVER IT WAS NAMED. Dependencies are found through each image's own run paths, so
+      the same dylib can arrive under two spellings, one through a ../ and one without. Compared as strings
+      those were two images: the second copy was mapped, initialised and registered too -- Xcode 27's
+      swift-frontend printed "Class _TtC20_CompilerSwiftSyntax14RawSyntaxArena is implemented in both" for
+      every class of its syntax library. dyld keeps one image per file; so does this: the stored path as
+      given, or the same file by its real path. */
+static int image_of_file(const char *path) {
+    char rp[PATH_MAX];
+    const char *r = realpath(path, rp) ? rp : path;
+    for (unsigned j = 0; j < g_nimg; j++)
+        if (!strcmp(g_img[j].path, path) || (g_img[j].real[0] && !strcmp(g_img[j].real, r))) return (int)j;
+    return -1;
 }
 
 /* IS THIS ADDRESS INSIDE SOMETHING WE MAPPED? The guest's whole range is reserved at link time, so
@@ -1076,6 +1096,7 @@ static int load_guest(const char *path, uint64_t slide, int trace, uint64_t *ent
     im->vmlo = (uint64_t)-1;        /* lowered by each mapped segment; vmlo > vmend means nothing yet */
     im->file = whole; im->flen = ssz; im->slide = slide;   /* r13m: the arm64 slice only */
     snprintf(im->path, sizeof im->path, "%s", path);
+    if (!realpath(path, im->real)) snprintf(im->real, sizeof im->real, "%s", im->path);
 
     long ps = sysconf(_SC_PAGESIZE);
     int have_text = 0;
@@ -2864,8 +2885,7 @@ static int scan_deps(unsigned from, uint64_t *next_slide, int trace, unsigned lo
                 char rp[1024];
                 if (bundle_relative(nm, exe_path, g_img[0].path, rp, sizeof rp)) {
                     struct stat ds;
-                    int already = 0;
-                    for (unsigned j = 0; j < g_nimg; j++) if (!strcmp(g_img[j].path, rp)) already = 1;
+                    int already = image_of_file(rp) >= 0;
                     /* A BUNDLE-RELATIVE DEPENDENCY THAT IS NOT IN THE BUNDLE IS DROPPED ENTIRELY: it
                           is not loaded as a guest and, because the name does not start with '/', it is
                           not dlopen'd either. Every bind to it then resolves to 0 and only the import
@@ -2888,9 +2908,7 @@ static int scan_deps(unsigned from, uint64_t *next_slide, int trace, unsigned lo
                 } else if (nm[0] == '/') {
                     uint64_t preferred = 0;
                     if (a2x_aot_dependency(nm, &preferred)) {
-                        int already = 0;
-                        for (unsigned j = 0; j < g_nimg; j++)
-                            if (!strcmp(g_img[j].path, nm)) already = 1;
+                        int already = image_of_file(nm) >= 0;
                         if (!already) {
                             fprintf(stderr, "[host] translated dependency: loading original ARM slice %s\n", nm);
                             stage(ST_DEP_LOAD, (int)g_nimg, 0, nm);
@@ -2954,6 +2972,13 @@ static void a2x_seal_code(unsigned first) {
                        MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
         if (w == MAP_FAILED) {
             fprintf(stderr, "[host] code seal OFF: no address space for the alias window (errno %d)\n", errno);
+            return;
+        }
+        /* The address is only a hint: something already there moves the window, and every alias read below
+              would then land A2X_ALIAS_BASE - w away from it. Off rather than wrong. */
+        if (w != (void *)A2X_ALIAS_BASE) {
+            munmap(w, A2X_GUEST_LEN);
+            fprintf(stderr, "[host] code seal OFF: the alias window could not be placed at 0x%lx\n", A2X_ALIAS_BASE);
             return;
         }
         void *t = mmap(0, A2X_GUEST_LEN >> A2X_PG_SHIFT, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
@@ -3135,6 +3160,24 @@ static int finish_images(unsigned first, uint64_t text, int trace) {
         This does NOT fix a mutual dependency between two frameworks, and that is not claimed: it would
           need a fixpoint across all images. Named here so the next failure of this shape is not read as
           this one already being handled. */
+    /* 11-27 EVERY IMAGE'S CLASSES, THEN EVERY IMAGE'S CATEGORIES -- libobjc's own order (map_images realizes the
+          classes of the whole batch before it attaches a category). Descending index is NOT a dependency order
+          once an image arrives by more than one path: Xcode 27's xcodebuild opens libxcodebuildLoader, whose
+          dependency walk reaches XCTestCore early (image 73) and a framework with a category on XCTestCore's
+          XCActivityRecord later, at a higher index. Registered image by image, that category ran first: its
+          target was a guest record no image had registered, add_methods() handed it to libobjc, libobjc realized
+          it on the spot -- its data word became a class_rw_t -- and when image 73 came to register the class
+          itself it read the ivar list out of that class_rw_t (SIGSEGV at 0x80080004 in __arm2x86_objc_register).
+          A class whose superclass is not registered yet was already carried from call to call (gOwed), so the
+          class pass needs no order at all; only categories and class/super references need every class to
+          exist, and the second pass gives them that. */
+    for (unsigned k = g_nimg; k-- > first;) {
+        const unsigned i = k;
+        const struct objc_secs *o = &g_img[i].objc;
+        if (!o->classlist) continue;
+        stage(ST_OBJC_CLASS, (int)i, 0, g_img[i].path);
+        __arm2x86_objc_register(o->classlist, o->nclass, 0, 0, 0, 0, 0, 0);
+    }
     for (unsigned k = g_nimg; k-- > first;) {
         const unsigned i = k;
         const struct objc_secs *o = &g_img[i].objc;
@@ -3156,7 +3199,7 @@ static int finish_images(unsigned first, uint64_t text, int trace) {
             continue;
         }
         stage(ST_OBJC_CLASS, (int)i, 0, g_img[i].path);
-        __arm2x86_objc_register(o->classlist, o->nclass, o->catlist, o->ncat,
+        __arm2x86_objc_register(0, 0, o->catlist, o->ncat,
                                 o->classrefs, o->nclassref, o->superrefs, o->nsuperref);
         if (o->ncat2) {
             extern void __arm2x86_objc_register_stubcats(unsigned long, unsigned long);
@@ -3307,10 +3350,7 @@ static int map_guest_libcxx(uint64_t *next_slide, int trace) {
     return 0;
 }
 static int late_find(const char *path) {
-    char rp[PATH_MAX];
-    const char *r = realpath(path, rp) ? rp : path;
-    for (unsigned j = 0; j < g_nimg; j++) if (!strcmp(g_img[j].path, path) || !strcmp(g_img[j].path, r)) return (int)j;
-    return -1;
+    return image_of_file(path);
 }
 /* 1 = the image is mapped (already, or now); 0 = it could not be */
 int a2x_late_guest_load(const char *path) {
@@ -3848,6 +3888,20 @@ static void a2x_route_native_dl(void) {
         fprintf(stderr, "[host] native dl route: SkyLight %s, %u dlopen/dlsym slots redirected\n", found ? "found" : "not loaded", hits);
 }
 static void *w_dlopen(const char *p, int fl) {
+    /* 11-27 A RELATIVE NAME IS THE CALLER'S, NOT THE HOST'S. A guest's dlopen("@rpath/...") went to dyld as
+          written, and dyld resolves @rpath, @loader_path and @executable_path against the image that called
+          it -- here this host, which declares no LC_RPATH. Xcode 27's xcodebuild opens its own
+          @rpath/libxcodebuildLoader.dylib that way: "no LC_RPATH's found", and nothing past -version ran. The
+          call site is in a64_cur_pc (the interpreter writes it as control leaves for native code), so the
+          name is resolved the way a load-time dependency is, against that image and then the program, and
+          what follows sees an absolute path. A call site in no guest image falls back to the program. */
+    char rel_[PATH_MAX];
+    if (p && p[0] == '@') {
+        const char *caller = g_nimg ? g_img[0].path : 0;
+        for (unsigned i = 0; i < g_nimg; i++)
+            if (a64_cur_pc >= g_img[i].vmlo && a64_cur_pc < g_img[i].vmend) { caller = g_img[i].path; break; }
+        if (caller && bundle_relative(p, caller, g_img[0].path, rel_, sizeof rel_)) p = rel_;
+    }
     if (fl & RTLD_NOLOAD) {   /* 1102j: a presence query never loads (review finding 2) */
         int j = p ? late_find(p) : -1; char ga_[1024];
         if (j < 0 && p && a2x_sysdylib_guest_path(p, ga_, sizeof ga_)) j = late_find(ga_);

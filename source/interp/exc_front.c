@@ -36,7 +36,7 @@
 #include "exc_front_server.h"
 
 #define FRONT_GUEST_BASE 0x100000000UL      /* host.c A2X_GUEST_BASE / A2X_GUEST_LEN */
-#define FRONT_GUEST_LEN  0x80000000UL
+#define FRONT_GUEST_LEN  0x100000000UL
 #define FRONT_SLOTS 128
 
 static mach_port_t g_front_port;             /* receive right + one send right, made once */
