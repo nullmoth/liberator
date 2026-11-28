@@ -3472,10 +3472,24 @@ static int img_of(uint64_t a) {
     for (unsigned i = 0; i < g_nimg; i++) if (a >= g_img[i].vmlo && a < g_img[i].vmend) return (int)i;
     return -1;
 }
+/* The LAST occurrence of `needle`: a framework's own folder is the innermost one in its path. */
+static const char *last_strstr(const char *hay, const char *needle) {
+    const char *r = 0;
+    for (const char *p = strstr(hay, needle); p; p = strstr(p + 1, needle)) r = p;
+    return r;
+}
 static int bundle_dir_of(const char *exe, char *out, size_t n) {
-    const char *m = strstr(exe, ".framework/");              /* Foo.framework/Versions/A/Foo -> Foo.framework */
+    /* 11-28 THE INNERMOST BUNDLE OF THE REAL PATH. A dependency loaded through @loader_path keeps the spelling it was
+          found by: Xcode 27's appintentsmetadataprocessor loads ".../AppIntentsMetadataExtractor.framework/Versions/A/
+          ../../..//AppIntentSchemas.framework/Versions/A/AppIntentSchemas", and the first ".framework/" in that is the
+          OTHER framework. Bundle(for: SchemaLibrary.self) then named AppIntentsMetadataExtractor.framework, which has
+          no AppIntentSchemas.sqlite, and the tool stopped with "databaseFileMissing". Resolved first, then the last
+          ".framework/" (a framework nested in another's Frameworks folder is the inner one). */
+    char real[PATH_MAX];
+    if (realpath(exe, real)) exe = real;
+    const char *m = last_strstr(exe, ".framework/");         /* Foo.framework/Versions/A/Foo -> Foo.framework */
     if (m) { size_t l = (size_t)(m - exe) + 10; if (l >= n) return 0; memcpy(out, exe, l); out[l] = 0; return 1; }
-    m = strstr(exe, "/Contents/MacOS/");                     /* Foo.app/Contents/MacOS/Foo -> Foo.app */
+    m = last_strstr(exe, "/Contents/MacOS/");                /* Foo.app/Contents/MacOS/Foo -> Foo.app */
     if (m) { size_t l = (size_t)(m - exe); if (l >= n) return 0; memcpy(out, exe, l); out[l] = 0; return 1; }
     return 0;
 }
