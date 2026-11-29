@@ -156,13 +156,11 @@ static void fg_sigaction(a64 *s) {
     finish(s, 0, out);
 }
 
-/* ARM2X86_FG_ECHO_STDERR=1: what the guest writes to fd 2 is copied here too (with OS_ACTIVITY_DT_MODE in the guest's
-   environment, guest_load.c, that includes its os_log messages); a daemon's fd 2 is /dev/null */
-static int echo_stderr(void) {
-    static int e = -1;
-    if (e < 0) { const char *v = getenv("ARM2X86_FG_ECHO_STDERR"); e = v && v[0] == '1'; }
-    return e;
-}
+/* ARM2X86_FG_ECHO_STDERR=1 (or =<part of a program's path>[,<another>...], for some processes of a device): what the
+   guest writes to fd 2 is copied here too (with OS_ACTIVITY_DT_MODE in the guest's environment, guest_load.c, that
+   includes its os_log messages); a daemon's fd 2 is /dev/null */
+int a2x_fg_echo;   /* set by guest_load.c, which knows the program */
+static int echo_stderr(void) { return a2x_fg_echo; }
 
 static int trace_svc(void) {
     static int t = -1;
@@ -203,6 +201,7 @@ void a2x_fg_open_log(const char *pattern) {
 #include <sys/sysctl.h>
 #include <sys/mman.h>
 #include <arpa/inet.h>
+#include <sys/uio.h>
 #include <mach-o/loader.h>
 #include <libproc.h>
 static char g_fg_path[1024];
@@ -448,6 +447,13 @@ void a2x_guest_svc(a64 *s) {
         if ((num == 4 || num == 397) && a[0] == 2 && echo_stderr()) {   /* debugging: the guest's stderr into this log */
             fprintf(stderr, "[guest stderr] %.*s%s", (int)(a[2] > 2000 ? 2000 : a[2]), (const char *)(uintptr_t)a[1],
                     a[2] && ((const char *)(uintptr_t)a[1])[a[2] - 1] == '\n' ? "" : "\n");
+        }
+        if ((num == 121 || num == 412) && a[0] == 2 && echo_stderr()) {    /* writev: how os_log writes in that mode */
+            const struct iovec *v = (const struct iovec *)(uintptr_t)a[1];
+            fprintf(stderr, "[guest stderr] ");
+            for (unsigned long k = 0; k < a[2] && k < 16; k++)
+                fprintf(stderr, "%.*s", (int)(v[k].iov_len > 2000 ? 2000 : v[k].iov_len), (const char *)v[k].iov_base);
+            fprintf(stderr, "\n");
         }
         if ((num == 328 && a[1] == 6) || (num == 37 && a[1] == 6 && (long)a[0] == getpid())) {
             /* __pthread_kill / kill with SIGABRT: the guest is calling abort(). Its frame-pointer chain says from where. */

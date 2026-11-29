@@ -398,6 +398,44 @@ unsigned long a2x_fg_symbol(const char *path, const char *name) {
     return v;
 }
 
+/* mach_o::UnsafeHeader::installName(): LC_ID_DYLIB's (or LC_ID_DYLINKER's) name, or null */
+static const char *fg_install_name(const struct mach_header *mh) {
+    if (!mh || (mh->magic != MH_MAGIC_64 && mh->magic != MH_MAGIC)) return 0;
+    const struct load_command *lc = (const void *)((const char *)mh + (mh->magic == MH_MAGIC_64 ? sizeof(struct mach_header_64) : sizeof(struct mach_header)));
+    for (uint32_t i = 0; i < mh->ncmds && lc->cmdsize; i++, lc = (const void *)((const char *)lc + lc->cmdsize))
+        if (lc->cmd == LC_ID_DYLIB || lc->cmd == LC_ID_DYLINKER) return (const char *)lc + ((const struct dylib_command *)lc)->dylib.name.offset;
+    return 0;
+}
+
+/* dyld4::JustInTimeLoader::matchesPath(state, path), dyld_sim 1xxx's layout: the mach_header at +0x20, the path at the
+   16-bit offset at +0x28 (bit 20 of that word: a dyld cache library, which also answers to its install name), a
+   PseudoDylib at +0x68. 2: a pseudo-dylib, for dyld_sim's own code to answer (fg_matches_stub). */
+static long fg_matches_path(const char *ldr, const void *state, const char *path) {
+    (void)state;
+    uint64_t w;
+    memcpy(&w, ldr + 0x28, 8);
+    if (!strcmp(path, ldr + (uint16_t)w)) return 1;
+    if (w & (1u << 20)) {
+        const struct mach_header *mh = *(const struct mach_header *const *)(ldr + 0x20);
+        const char *n = fg_install_name(mh);
+        if (n && !strcmp(n, path)) return 1;
+    }
+    return *(void *const *)(ldr + 0x68) ? 2 : 0;
+}
+
+/* The guest's door to it: matchesPath's first four instructions become a jump here (they are the frame setup, moved
+   into the slow path, which goes on at the fifth) */
+static const uint32_t fg_matches_stub[] = {
+    0xa9bd7bfd, 0xa90107e0, 0xa9020fe2,     /* stp x29, x30, [sp, #-0x30]!; stp x0, x1, [sp, #0x10]; stp x2, x3, ... */
+    0x580001f0, 0xd63f0200,                 /* ldr x16, native; blr x16 */
+    0xf100081f, 0x54000060,                 /* cmp x0, #2; b.eq slow */
+    0xa8c37bfd, 0xd65f03c0,                 /* ldp x29, x30, [sp], #0x30; ret */
+    0xa94107e0, 0xa9420fe2, 0xa8c37bfd,     /* slow: the arguments back */
+    0, 0, 0, 0,                             /* matchesPath's first four instructions */
+    0x58000090, 0xd61f0200,                 /* ldr x16, resume; br x16 */
+    0, 0, 0, 0,                             /* native, resume */
+};
+
 /* ── the argument block the kernel would have built ───────────────────────────────────────────────────────────── */
 static char *put_str(char **top, const char *s) { size_t n = strlen(s) + 1; *top -= n; memcpy(*top, s, n); return *top; }
 
@@ -504,6 +542,50 @@ int a2x_fullguest_main(const char *gpath, int gargc, char **gargv, char **envp) 
 
     /* _dyld_sim_prepare, from dyld_sim's own export trie would be cleaner; its symbol table has it */
     unsigned long prepare = 0;
+    /* DYLD_SIM'S HOT SPOT, NATIVE. Simulator dyld has no prebuilt loaders (SUPPORT_PREBUILTLOADERS is off for it), so every
+       library is a JustInTimeLoader, and every lookup compares the wanted path with each loaded one. A cache library is
+       loaded under its root-prefixed path, so its install name differs, and JustInTimeLoader::matchesPath builds a
+       mach_o::Image of it (a walk of its segments) and asks its install name (another walk of the load commands), all
+       interpreted, for each of ~1,000 loaders on each of thousands of lookups: SpringBoard spent over ten minutes in
+       dyld. Both are done here instead: each function's first instructions become a jump to the native one. */
+    {
+        extern unsigned long a2x_fg_symbol(const char *path, const char *name);
+        extern void a2x_name_native(unsigned long addr, const char *name);   /* host.c: named, it gets the C door (an
+                                                                                unnamed target is taken for Swift) */
+        a2x_name_native((unsigned long)(uintptr_t)fg_install_name, "_fg_install_name");
+        a2x_name_native((unsigned long)(uintptr_t)fg_matches_path, "_fg_matches_path");
+        unsigned long un = a2x_fg_symbol(dsim, "__ZNK6mach_o12UnsafeHeader11installNameEv");   /* not Header::installName:
+                                                                                that one returns a string_view in x0:x1 */
+        unsigned long mp = a2x_fg_symbol(dsim, "__ZNK5dyld416JustInTimeLoader11matchesPathERKNS_12RuntimeStateEPKc");
+        uint32_t *stub = 0;
+        if (mp) {
+            void *m = mmap(0, 0x1000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+            if (m != MAP_FAILED) {
+                stub = m;
+                memcpy(stub, fg_matches_stub, sizeof fg_matches_stub);
+                memcpy(stub + 12, (void *)(uintptr_t)(DYLDSIM_BASE + mp), 16);
+                uint64_t native = (uint64_t)(uintptr_t)fg_matches_path, resume = DYLDSIM_BASE + mp + 16;
+                memcpy(stub + 18, &native, 8);
+                memcpy(stub + 20, &resume, 8);
+                mprotect(m, 0x1000, PROT_READ);
+            }
+        }
+        struct { unsigned long off; uint64_t to; const char *what; } jumps[] = {
+            { un, (uint64_t)(uintptr_t)fg_install_name, "UnsafeHeader::installName" },
+            { stub ? mp : 0, (uint64_t)(uintptr_t)stub, "JustInTimeLoader::matchesPath" },
+        };
+        for (unsigned i = 0; i < sizeof jumps / sizeof *jumps; i++) {
+            if (!jumps[i].off) continue;
+            uint32_t *at = (uint32_t *)(uintptr_t)(DYLDSIM_BASE + jumps[i].off);
+            unsigned long pg = (unsigned long)at & ~0xfffUL;
+            if (mprotect((void *)pg, 0x2000, PROT_READ | PROT_WRITE)) continue;
+            at[0] = 0x58000050;                     /* ldr x16, #8 */
+            at[1] = 0xd61f0200;                     /* br x16 */
+            memcpy(at + 2, &jumps[i].to, 8);
+            mprotect((void *)pg, 0x2000, PROT_READ | PROT_EXEC);
+            T("%s -> native\n", jumps[i].what);
+        }
+    }
     {
         extern unsigned long a2x_fg_symbol(const char *path, const char *name);
         unsigned long off = a2x_fg_symbol(dsim, "__dyld_sim_prepare");
@@ -525,7 +607,16 @@ int a2x_fullguest_main(const char *gpath, int gargc, char **gargv, char **envp) 
     senv[ne++] = put_str(&top, rootenv);
     /* the host's own DYLD_* and A2X_* stay out; A2X_SIMENV_X=v reaches the guest as X=v (DYLD_PRINT_* for dyld_sim's
        own logging, without the host's dyld printing too) */
-    if (getenv("ARM2X86_FG_ECHO_STDERR")) senv[ne++] = put_str(&top, "OS_ACTIVITY_DT_MODE=YES");   /* guest_sys.c */
+    {
+        extern int a2x_fg_echo;   /* guest_sys.c */
+        const char *v = getenv("ARM2X86_FG_ECHO_STDERR");
+        a2x_fg_echo = v && !strcmp(v, "1");
+        for (const char *w = v; w && *w && !a2x_fg_echo; w += strcspn(w, ","), w += *w == ',') {
+            size_t n = strcspn(w, ",");
+            for (const char *g = gpath; n && *g; g++) if (!strncmp(g, w, n)) { a2x_fg_echo = 1; break; }
+        }
+        if (a2x_fg_echo) senv[ne++] = put_str(&top, "OS_ACTIVITY_DT_MODE=YES");
+    }
     /* THE PROGRAM'S OWN PATH FOR CoreFoundation. The kernel knows this process as this host, and CFBundle's main bundle
        followed it: SpringBoard read no BSServiceDomains from its Info.plist ("must have a valid domain for
        com.apple.frontboard.system-service", Domains = (empty)). CFProcessPath is CF's own override; a2x_fg_exec_rewrite
