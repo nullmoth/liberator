@@ -27,6 +27,7 @@
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <mach-o/getsect.h>
+#include <servers/bootstrap.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -400,8 +401,57 @@ unsigned long a2x_fg_symbol(const char *path, const char *name) {
 /* ── the argument block the kernel would have built ───────────────────────────────────────────────────────────── */
 static char *put_str(char **top, const char *s) { size_t n = strlen(s) + 1; *top -= n; memcpy(*top, s, n); return *top; }
 
+/* THE ENVIRONMENT AS EXEC DELIVERED IT. This host's own libraries run before main and may change environ: in a child of
+   launchd_sim, whose bootstrap port is null by design, the x86 libxpc rewrote XPC_FLAGS to 0x2 ("null bootstrap"), and
+   the guest's libxpc, reading it, gave xpcproxy_sim no launchd to ask (exit 66, every service, 11-29). The kernel's copy
+   (KERN_PROCARGS2: argc, the exec path and its padding, argv, then the environment) is the one the guest is owed. */
+static char **exec_env(void) {
+    int mib_max[2] = { CTL_KERN, KERN_ARGMAX }, argmax = 0;
+    size_t sz = sizeof argmax;
+    if (sysctl(mib_max, 2, &argmax, &sz, 0, 0) || argmax <= 0) return 0;
+    char *b = malloc((size_t)argmax);           /* kept: the strings stay referenced */
+    if (!b) return 0;
+    int mib[3] = { CTL_KERN, KERN_PROCARGS2, getpid() };
+    size_t n = (size_t)argmax;
+    if (sysctl(mib, 3, b, &n, 0, 0) || n < 4) { free(b); return 0; }
+    int argc; memcpy(&argc, b, 4);
+    char *p = b + 4, *end = b + n;
+    p += strnlen(p, (size_t)(end - p)) + 1;      /* the exec path */
+    while (p < end && !*p) p++;                  /* its padding */
+    for (int i = 0; i < argc && p < end; i++) p += strnlen(p, (size_t)(end - p)) + 1;
+    int cnt = 0;
+    for (char *q = p; q < end && *q; q += strnlen(q, (size_t)(end - q)) + 1) cnt++;
+    char **env = malloc((size_t)(cnt + 1) * sizeof *env);
+    if (!env) { free(b); return 0; }
+    int k = 0;
+    for (char *q = p; q < end && *q && k < cnt; q += strnlen(q, (size_t)(end - q)) + 1) env[k++] = q;
+    env[k] = 0;
+    return env;
+}
+
 int a2x_fullguest_main(const char *gpath, int gargc, char **gargv, char **envp) {
+    char **kenv = envp;                         /* the vector exec built: the apple strings follow its terminator */
+    { char **ee = exec_env(); if (ee) envp = ee; }
+    extern void a2x_fg_open_log(const char *pattern);
+    const char *lp = getenv("A2X_FG_LOG");
+    if (lp && lp[0]) a2x_fg_open_log(lp);
     trace = getenv("A2X_FULLGUEST_TRACE") != 0;
+    if (trace) {
+        mach_port_t bp = MACH_PORT_NULL;
+        kern_return_t kr = task_get_special_port(mach_task_self(), TASK_BOOTSTRAP_PORT, &bp);
+        T("bootstrap port %#x (kr %d), this host's bootstrap_port %#x\n", bp, kr, bootstrap_port);
+        if (getenv("A2X_FG_TEST_CHILD_PORTS")) {        /* debugging: start as launchd_sim's children do, bootstrap in port 0 */
+            mach_port_t reg[1] = { bp };
+            mach_ports_register(mach_task_self(), reg, 1);
+            task_set_special_port(mach_task_self(), TASK_BOOTSTRAP_PORT, MACH_PORT_NULL);
+            T("test: bootstrap moved to registered port 0\n");
+        }
+        mach_port_t *rp = 0; mach_msg_type_number_t rn = 0;
+        if (mach_ports_lookup(mach_task_self(), &rp, &rn) == KERN_SUCCESS) {
+            for (mach_msg_type_number_t i = 0; i < rn; i++) T("registered port %u: %#x\n", i, rp[i]);
+            vm_deallocate(mach_task_self(), (vm_address_t)rp, rn * sizeof *rp);
+        }
+    }
     const char *root = getenv("A2X_SIM_ROOT");
     if (!root || !root[0]) root = getenv("DYLD_ROOT_PATH");       /* a simulator process started by launchd_sim has it */
     if (!root || !root[0]) { fprintf(stderr, "[fullguest] A2X_SIM_ROOT (the runtime's RuntimeRoot) is not set\n"); return 70; }
@@ -417,6 +467,21 @@ int a2x_fullguest_main(const char *gpath, int gargc, char **gargv, char **envp) 
         if (rsv) rsv_end = rsv->vmaddr + rsv->vmsize;
     }
     if (rsv_end < GUEST_HI) T("__ARMRSV ends at 0x%lx: reserving the rest of the guest range at run time\n", rsv_end);
+    {   /* what stays native: this host's image and the x86 shared cache (a64_rt.c in_arm_text) */
+        extern int a2x_fg_all_guest;
+        extern unsigned long a2x_fg_native[4][2];
+        extern const struct mach_header_64 _mh_execute_header;
+        extern const void *_dyld_get_shared_cache_range(size_t *length);   /* <mach-o/dyld_priv.h> */
+        const struct segment_command_64 *t = getsegbyname("__TEXT"), *l = getsegbyname("__LINKEDIT");
+        unsigned long lo = (unsigned long)&_mh_execute_header, hi = lo;
+        if (t && l) hi = l->vmaddr + l->vmsize - t->vmaddr + lo;
+        a2x_fg_native[0][0] = lo; a2x_fg_native[0][1] = hi;
+        size_t csz = 0;
+        const void *c = _dyld_get_shared_cache_range(&csz);
+        if (c) { a2x_fg_native[1][0] = (unsigned long)c; a2x_fg_native[1][1] = (unsigned long)c + csz; }
+        a2x_fg_all_guest = 1;
+        T("native: this host 0x%lx-0x%lx, shared cache 0x%lx-0x%lx\n", lo, hi, a2x_fg_native[1][0], a2x_fg_native[1][1]);
+    }
     for (unsigned long at = rsv_end > GUEST_LO + 0x100000000UL ? rsv_end : GUEST_LO + 0x100000000UL; at < GUEST_HI; at += 0x10000000UL) {
         vm_address_t r2 = at;
         if (vm_allocate(mach_task_self(), &r2, 0x10000000UL, VM_FLAGS_FIXED) == KERN_SUCCESS)
@@ -484,17 +549,33 @@ int a2x_fullguest_main(const char *gpath, int gargc, char **gargv, char **envp) 
         snprintf(v, sizeof v, "stack_guard=0x%llx", (unsigned long long)(r[1] | 0x100)); sapple[na++] = put_str(&top, v);
         snprintf(v, sizeof v, "malloc_entropy=0x%llx,0x%llx", (unsigned long long)r[2], (unsigned long long)r[3]); sapple[na++] = put_str(&top, v);
         snprintf(v, sizeof v, "th_port=0x%x", mach_thread_self()); sapple[na++] = put_str(&top, v);
-        for (char **ha = envp + nenv + 1; *ha && na < 30; ha++) {
+        {   /* libmalloc's xzone allocator stops without it ("couldn't find executable_boothash"); the host's own copy is
+               not always left readable. The kernel's is stable for one binary in one boot: so is this, the program's path
+               hashed with the boot session */
+            char boot[64] = ""; size_t bl = sizeof boot;
+            sysctlbyname("kern.bootsessionuuid", boot, &bl, 0, 0);
+            uint64_t h[2] = { 1469598103934665603ULL, 0x84222325cbf29ce4ULL };   /* 32 hex digits: libmalloc reads two */
+            for (int k = 0; k < 2; k++) {
+                for (const char *c = boot; *c; c++) { h[k] ^= (unsigned char)*c; h[k] *= 1099511628211ULL; }
+                for (const char *c = gpath; *c; c++) { h[k] ^= (unsigned char)*c; h[k] *= 1099511628211ULL; }
+            }
+            snprintf(v, sizeof v, "executable_boothash=%016llx%016llx", (unsigned long long)h[0], (unsigned long long)h[1]);
+            sapple[na++] = put_str(&top, v);
+        }
+        int kn = 0; while (kenv[kn]) kn++;
+        for (char **ha = kenv + kn + 1; *ha && na < 30; ha++) {
             const char *eq = strchr(*ha, '=');
             if (!eq || !eq[1]) continue;                 /* a scrubbed one */
             if (strncmp(*ha, "executable_path=", 16) && strncmp(*ha, "main_stack=", 11) && strncmp(*ha, "executable_file=", 16) &&
                 strncmp(*ha, "dyld_file=", 10) && strncmp(*ha, "executable_cdhash=", 18) && strncmp(*ha, "arm64e_abi=", 11) &&
                 strncmp(*ha, "ptr_munge=", 10) && strncmp(*ha, "stack_guard=", 12) && strncmp(*ha, "malloc_entropy=", 15) &&
-                strncmp(*ha, "th_port=", 8))
+                strncmp(*ha, "th_port=", 8) && strncmp(*ha, "executable_boothash=", 20))
                 sapple[na++] = put_str(&top, *ha);
         }
     }
     sapple[na] = 0;
+    for (int i = 0; i < gargc; i++) T("argv[%d] %s\n", i, sargv[i]);
+    if (getenv("ARM2X86_FG_TRACE_ENV")) for (int i = 0; i < ne; i++) T("env[%d] %s\n", i, senv[i]);
     for (int i = 0; i < na; i++) T("apple[%d] %s\n", i, sapple[i]);
     top = (char *)((uintptr_t)top & ~15UL);
     int words = 2 + gargc + 1 + ne + 1 + na + 1;
@@ -524,6 +605,25 @@ int a2x_fullguest_main(const char *gpath, int gargc, char **gargv, char **envp) 
             const unsigned long *w2 = (const unsigned long *)(gself + o);
             if (w2[0] == gself && w2[3] == gport) { __arm_tsd_off = o; break; }
         }
+    }
+    /* THE MAIN THREAD'S pthread IS dyld's TO PROVIDE. libpthread's __pthread_init takes the main thread from TSD slot 0
+          (its self pointer) and initializes that struct in place; on a Mac the host dyld set it up before dyld_sim ran.
+          Handed this host's own TSD instead, the guest initialized the host's main-thread pthread with its own layout
+          and signature, and the next native pthread_self() died "pthread_t was corrupted" (launchd_sim 11-29). So the
+          guest gets a zeroed block of its own: tsd[0] the block itself, tsd[3] the thread's port, as the host's TSD
+          carries them, at arm64 libpthread's TSD offset (0xe0; bsdthread_register reports the same, guest_thread.c). */
+    {
+        extern __thread unsigned long a2x_guest_tsd;
+        enum { PTH_SIZE = 0x4000, PTH_TSD = 0xe0 };
+        void *pth = mmap(0, PTH_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (pth == MAP_FAILED) { fprintf(stderr, "[fullguest] no memory for the main thread's pthread\n"); return 74; }
+        unsigned long *tsd = (unsigned long *)((char *)pth + PTH_TSD);
+        tsd[0] = (unsigned long)pth;
+        tsd[3] = mach_thread_self();
+        a2x_guest_tsd = (unsigned long)tsd;
+        extern unsigned long a2x_guest_main_tsd;       /* guest_sys.c: a signal on a thread that never ran the guest */
+        a2x_guest_main_tsd = a2x_guest_tsd;
+        T("main thread pthread at 0x%lx, TSD 0x%lx\n", (unsigned long)pth, a2x_guest_tsd);
     }
     static unsigned long start_glue;
     unsigned long *sp = blk - 2;        /* the ninth argument, &start_glue, is on the stack */
@@ -580,7 +680,7 @@ static int sim_program(const char *path) {
    hook to its ordinary interpreter, which binds to native libraries and cannot run a simulator program. So posix_spawn,
    execve and __mac_execve of one are rewritten to start this host instead, in dispatched mode (the program in A2X_GUEST,
    argv untouched, argv[0] included) with full-guest mode and the runtime root in the environment, and this host's own
-   switches (ARM2X86_*, A2X_FULLGUEST_TRACE) carried over. Anything else is left to the kernel. Returns 1 if the call's
+   switches (ARM2X86_*, A2X_FULLGUEST_TRACE, A2X_FG_LOG) carried over. Anything else is left to the kernel. Returns 1 if the call's
    arguments in s were rewritten; the caller performs the call either way. */
 int a2x_fg_exec_rewrite(a64 *s, long num) {
     int pi = num == 244 ? 1 : 0, ei = num == 244 ? 4 : 2;
@@ -589,6 +689,26 @@ int a2x_fg_exec_rewrite(a64 *s, long num) {
     static char self[4096];
     uint32_t n = sizeof self;
     if (!self[0] && _NSGetExecutablePath(self, &n) != 0) return 0;
+    if (trace && num == 244 && s->x[2]) {
+        /* struct _posix_spawn_args_desc: attr (size, ptr) at 0, file actions at 16, port actions at 32; the port actions
+           are { int alloc, count; { int type; u32 mask; mach_port_t port; int behavior, flavor, which; } [] } */
+        const unsigned long *ad = (const unsigned long *)(uintptr_t)s->x[2];
+        const int *pa = (const int *)(uintptr_t)ad[5];
+        T("posix_spawn attr %#lx bytes, file actions %#lx, port actions %#lx bytes\n", ad[0], ad[2], ad[4]);
+        /* file actions: { int alloc, count; { int type; int fd; union { { int oflag; mode_t mode; char path[1024]; },
+           int newfd, ... } } [] }, 1040 bytes each: 0 open, 1 close, 2 dup2, 3 inherit, 4 fileport_dup2, 7 close_from */
+        const int *fa = (const int *)(uintptr_t)ad[3];
+        if (fa && ad[2]) for (int i = 0; i < fa[1] && i < 8; i++) {
+            const int *q = (const int *)((const char *)(fa + 2) + i * 1040);
+            T("  file action %d: type %d fd %d arg %d%s%s\n", i, q[0], q[1], q[2], q[0] == 0 ? " path " : "",
+              q[0] == 0 ? (const char *)(q + 4) : "");
+        }
+        if (pa && ad[4]) for (int i = 0; i < pa[1] && i < 40; i++) {
+            const int *q = pa + 2 + i * 6;
+            if (q[0] != 3) T("  port action %d: type %d mask %#x port %#x behavior %d flavor %d which %d\n", i, q[0], (unsigned)q[1],
+              (unsigned)q[2], q[3], q[4], q[5]);
+        }
+    }
     char **env = (char **)(uintptr_t)s->x[ei];
     int ne = 0; while (env && env[ne]) ne++;
     extern char **environ;
@@ -604,7 +724,8 @@ int a2x_fg_exec_rewrite(a64 *s, long num) {
     sprintf(r, "A2X_SIM_ROOT=%s", g_root);
     out[k++] = g; out[k++] = r; out[k++] = "A2X_FULLGUEST=1";
     for (int i = 0; i < nh; i++)
-        if (!strncmp(environ[i], "ARM2X86_", 8) || !strncmp(environ[i], "A2X_FULLGUEST_TRACE=", 20)) out[k++] = environ[i];
+        if (!strncmp(environ[i], "ARM2X86_", 8) || !strncmp(environ[i], "A2X_FULLGUEST_TRACE=", 20) ||
+            !strncmp(environ[i], "A2X_FG_LOG=", 11)) out[k++] = environ[i];
     out[k] = 0;
     T("%s %s -> this host (full-guest)\n", num == 244 ? "posix_spawn" : "exec", path);
     s->x[pi] = (unsigned long)self;

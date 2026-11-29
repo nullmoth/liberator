@@ -53,10 +53,16 @@ static inline void cpyn(void *d, const void *s, unsigned n) {
     default: memcpy(d, s, n); break;
     }
 }
+/* TOP BYTE IGNORE (11-29). arm64 Darwin runs userland with TBI: bits 63:56 of a data address are not part of it, and Swift
+      counts on that. A String with shared storage keeps its discriminator in the pointer's top nibble, and
+      _StringObject.getSharedUTF8Start loads through it unmasked: backboardd, locationd, securityd and others died loading
+      from 0xc00000010007f750 in the iOS 27.2 simulator. x86 faults on that non-canonical address, so every guest data
+      address drops its top byte here; a canonical user address has a zero top byte already, so nothing else changes. */
+static inline uint64_t tbi(uint64_t a) { return a & 0x00ffffffffffffffULL; }
 static inline uint64_t mld(uint64_t a, unsigned n) {
-    uint64_t v = 0; cpyn(&v, (const void *)(uintptr_t)a, n); return v;
+    uint64_t v = 0; cpyn(&v, (const void *)(uintptr_t)tbi(a), n); return v;
 }
-static inline void mst(uint64_t a, uint64_t v, unsigned n) { cpyn((void *)(uintptr_t)a, &v, n); }
+static inline void mst(uint64_t a, uint64_t v, unsigned n) { cpyn((void *)(uintptr_t)tbi(a), &v, n); }
 
 /* a scalar SIMD&FP write zeroes the rest of the 128 bits (Arm ARM: "the upper bits are set to zero") */
 static inline void vzw(a64 *s, int t, const void *p, unsigned n) { memset(s->v[t], 0, 16); cpyn(s->v[t], p, n); }

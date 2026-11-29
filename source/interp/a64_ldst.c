@@ -94,10 +94,10 @@ int a64x_ldst_pair(a64 *s, const struct a64_dec *d) {
     uint64_t base = rsp(s, rn), off = d->imm, a;
     a = form == 1 ? base : base + off;                      /* post-index uses the base; offset, no-allocate, pre add */
     if (V) {
-        if (L) { vzw(s, (int)rt, (const void *)(uintptr_t)a, n);
-                 vzw(s, (int)rt2, (const void *)(uintptr_t)(a + n), n); }
-        else   { cpyn((void *)(uintptr_t)a, s->v[rt], n);
-                 cpyn((void *)(uintptr_t)(a + n), s->v[rt2], n); }
+        if (L) { vzw(s, (int)rt, (const void *)(uintptr_t)tbi(a), n);
+                 vzw(s, (int)rt2, (const void *)(uintptr_t)tbi(a + n), n); }
+        else   { cpyn((void *)(uintptr_t)tbi(a), s->v[rt], n);
+                 cpyn((void *)(uintptr_t)tbi(a + n), s->v[rt2], n); }
     } else if (L) {
         /* Both loads happen before either write-back. `ldp x0, x1, [x0]` must read through the old x0;
               writing Rt first would change the base for Rt2 when they overlap. */
@@ -126,8 +126,8 @@ int a64x_ldst_reg(a64 *s, const struct a64_dec *d) {
     }
     if (prfm) { if (wb) wsp(s, rn, wbval, 1); return A64_NEXT; }
     if (V) {
-        if (is_load) vzw(s, (int)rt, (const void *)(uintptr_t)a, n);
-        else cpyn((void *)(uintptr_t)a, s->v[rt], n);
+        if (is_load) vzw(s, (int)rt, (const void *)(uintptr_t)tbi(a), n);
+        else cpyn((void *)(uintptr_t)tbi(a), s->v[rt], n);
     } else if (is_load) {
         ldwrite(s, rt, mld(a, n), n, sign, to64);
     } else {
@@ -223,7 +223,7 @@ int a64_ldst(a64 *s, uint32_t i) {
         if (V) {
             unsigned n = 4u << opc;                         /* S, D, Q */
             if (opc > 2) return A64_UNDEF;
-            vzw(s, (int)rt, (const void *)(uintptr_t)a, n);
+            vzw(s, (int)rt, (const void *)(uintptr_t)tbi(a), n);
             return A64_NEXT;
         }
         switch (opc) {

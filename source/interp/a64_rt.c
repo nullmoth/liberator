@@ -237,8 +237,18 @@ static void a2x_slots_report(void) {
 }
 #endif
 
+/* FULL-GUEST MODE: every address is guest code except this host's own (guest_load.c fills the native ranges: this image
+      and the x86 shared cache, where the dyld_sim helpers and the libc they call live). Code the guest makes at run time
+      lands outside the reserved range: libobjc's block trampolines are pages remapped from its own text into the heap, and
+      a `br x17` into one was taken as a native call (SIGBUS at 0x4037b8028, sleepd, accountsd, CoreSimulatorBridge). */
+int a2x_fg_all_guest;
+unsigned long a2x_fg_native[4][2];
 static inline int in_arm_text(unsigned long a) {
-    return __arm_text_base && a >= __arm_text_base && a < __arm_text_base + __arm_text_size;
+    if (__arm_text_base && a >= __arm_text_base && a < __arm_text_base + __arm_text_size) return 1;
+    if (!a2x_fg_all_guest || a < 0x1000) return 0;
+    for (int i = 0; i < 4 && a2x_fg_native[i][1]; i++)
+        if (a >= a2x_fg_native[i][0] && a < a2x_fg_native[i][1]) return 0;
+    return 1;
 }
 
 /* THE DOOR CACHE. Everything the native-call path decides from the CALLEE ALONE (its name, whether it is
@@ -601,8 +611,17 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
                 for (int wi = 0; wi < nwatch; wi++)
                     if (wpc[wi] == s.pc) {
                         whits++;
-                        fprintf(a2x_errf(), "[watch] 0x%lx  x0=%lx x1=%lx x2=%lx x3=%lx x4=%lx x5=%lx x6=%lx x7=%lx x19=%lx x25=%lx errno=%d lr=%lx\n",
-                                s.pc, s.x[0], s.x[1], s.x[2], s.x[3], s.x[4], s.x[5], s.x[6], s.x[7], s.x[19], s.x[25], errno, s.x[30]);
+                        fprintf(a2x_errf(), "[watch] 0x%lx  x0=%lx x1=%lx x2=%lx x3=%lx x4=%lx x5=%lx x6=%lx x7=%lx x19=%lx x20=%lx x21=%lx x22=%lx x23=%lx x25=%lx errno=%d lr=%lx\n",
+                                s.pc, s.x[0], s.x[1], s.x[2], s.x[3], s.x[4], s.x[5], s.x[6], s.x[7], s.x[19], s.x[20], s.x[21], s.x[22], s.x[23], s.x[25], errno, s.x[30]);
+                        /* ARM2X86_INTERP_WATCH_MEM=N (0-30): also the 64 bytes x<N> points at */
+                        static int wmem = -2;
+                        if (wmem == -2) { const char *e = getenv("ARM2X86_INTERP_WATCH_MEM"); wmem = e ? atoi(e) : -1; }
+                        if (wmem >= 0 && wmem < 31 && s.x[wmem] > 0x10000) {
+                            const unsigned char *m = (const unsigned char *)(uintptr_t)s.x[wmem];
+                            fprintf(a2x_errf(), "[watch]   [x%d]", wmem);
+                            for (int k = 0; k < 64; k++) fprintf(a2x_errf(), "%s%02x", k % 8 ? "" : " ", m[k]);
+                            fprintf(a2x_errf(), "\n");
+                        }
                         break;
                     }
             ev = a64_step(&s, insn);

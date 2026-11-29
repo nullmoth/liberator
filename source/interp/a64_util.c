@@ -117,6 +117,7 @@ typedef int8_t s8_t; typedef int16_t s16_t; typedef int32_t s32_t; typedef int64
     } while (0)
 
 uint64_t a64_rmw(uint64_t a, unsigned n, unsigned op, uint64_t v) {
+    a = tbi(a);
     switch (n) {
     case 1: RMW_BODY(uint8_t, s8_t);
     case 2: RMW_BODY(uint16_t, s16_t);
@@ -127,6 +128,7 @@ uint64_t a64_rmw(uint64_t a, unsigned n, unsigned op, uint64_t v) {
 #undef RMW_BODY
 
 uint64_t a64_swp(uint64_t a, unsigned n, uint64_t v) {
+    a = tbi(a);
     switch (n) {
     case 1: return __atomic_exchange_n((uint8_t *)(uintptr_t)a, (uint8_t)v, __ATOMIC_SEQ_CST);
     case 2: return __atomic_exchange_n((uint16_t *)(uintptr_t)a, (uint16_t)v, __ATOMIC_SEQ_CST);
@@ -137,6 +139,7 @@ uint64_t a64_swp(uint64_t a, unsigned n, uint64_t v) {
 
 /* returns what memory HELD (CAS writes the old value back into Rs, success or not) */
 uint64_t a64_cas(uint64_t a, unsigned n, uint64_t expect, uint64_t nw) {
+    a = tbi(a);
     switch (n) {
     case 1: { uint8_t e = (uint8_t)expect;
         __atomic_compare_exchange_n((uint8_t *)(uintptr_t)a, &e, (uint8_t)nw, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); return e; }
@@ -150,6 +153,7 @@ uint64_t a64_cas(uint64_t a, unsigned n, uint64_t expect, uint64_t nw) {
 }
 
 int a64_casp(uint64_t a, unsigned n, uint64_t *e0, uint64_t *e1, uint64_t n0, uint64_t n1) {
+    a = tbi(a);
     if (n == 4) {
         uint64_t e = ((*e0) & 0xffffffffULL) | ((*e1) << 32);
         uint64_t w = (n0 & 0xffffffffULL) | (n1 << 32);

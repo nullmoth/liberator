@@ -2077,6 +2077,7 @@ static void a2x_trap(int sig, siginfo_t *si, void *uc) {
 }
 
 static int g_errfd = 2;
+void a2x_set_errfd(int fd) { g_errfd = fd; }   /* full-guest mode's own log (guest_sys.c a2x_fg_open_log) */
 static __thread int g_fault_depth, g_lowstack_said;
 static const struct mach_header_64 *guest_mh(unsigned i);
 static void a2x_report_swift_types(unsigned long rsp, unsigned long hi) {
