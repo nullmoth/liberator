@@ -154,6 +154,14 @@ static void fg_sigaction(a64 *s) {
     finish(s, 0, out);
 }
 
+/* ARM2X86_FG_ECHO_STDERR=1: what the guest writes to fd 2 is copied here too (with OS_ACTIVITY_DT_MODE in the guest's
+   environment, guest_load.c, that includes its os_log messages); a daemon's fd 2 is /dev/null */
+static int echo_stderr(void) {
+    static int e = -1;
+    if (e < 0) { const char *v = getenv("ARM2X86_FG_ECHO_STDERR"); e = v && v[0] == '1'; }
+    return e;
+}
+
 static int trace_svc(void) {
     static int t = -1;
     if (t < 0) { const char *e = getenv("A2X_FULLGUEST_TRACE"); t = e && strchr(e, 's'); }   /* A2X_FULLGUEST_TRACE=s */
@@ -227,6 +235,10 @@ void a2x_guest_svc(a64 *s) {
             if (a2x_fg_exec_rewrite(s, num)) for (int k = 0; k < 8; k++) a[k] = s->x[k];
         }
         if (num == 46) { fg_sigaction(s); return; }
+        if ((num == 4 || num == 397) && a[0] == 2 && echo_stderr()) {   /* debugging: the guest's stderr into this log */
+            fprintf(stderr, "[guest stderr] %.*s%s", (int)(a[2] > 2000 ? 2000 : a[2]), (const char *)(uintptr_t)a[1],
+                    a[2] && ((const char *)(uintptr_t)a[1])[a[2] - 1] == '\n' ? "" : "\n");
+        }
         if (num == 520 || num == 521) {             /* terminate/abort_with_payload: the guest's own last words */
             const char *why = (const char *)(uintptr_t)a[4];
             fprintf(stderr, "[fullguest] %s namespace %lu code %#lx: %s\n", num == 521 ? "abort_with_payload" : "terminate_with_payload",

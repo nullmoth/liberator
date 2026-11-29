@@ -516,7 +516,7 @@ int a2x_fullguest_main(const char *gpath, int gargc, char **gargv, char **envp) 
     note((unsigned long)stk, STACK_SIZE);
     char *top = (char *)stk + STACK_SIZE;
     int nenv = 0; while (envp[nenv]) nenv++;
-    char **sargv = malloc(sizeof(char *) * (gargc + 1)), **senv = malloc(sizeof(char *) * (nenv + 4)), *sapple[32];
+    char **sargv = malloc(sizeof(char *) * (gargc + 1)), **senv = malloc(sizeof(char *) * (nenv + 5)), *sapple[32];
     char rootenv[4200], ep[4200];
     for (int i = 0; i < gargc; i++) sargv[i] = put_str(&top, gargv[i]);
     int ne = 0;
@@ -524,6 +524,7 @@ int a2x_fullguest_main(const char *gpath, int gargc, char **gargv, char **envp) 
     senv[ne++] = put_str(&top, rootenv);
     /* the host's own DYLD_* and A2X_* stay out; A2X_SIMENV_X=v reaches the guest as X=v (DYLD_PRINT_* for dyld_sim's
        own logging, without the host's dyld printing too) */
+    if (getenv("ARM2X86_FG_ECHO_STDERR")) senv[ne++] = put_str(&top, "OS_ACTIVITY_DT_MODE=YES");   /* guest_sys.c */
     for (int i = 0; i < nenv; i++) {
         if (!strncmp(envp[i], "A2X_SIMENV_", 11)) senv[ne++] = put_str(&top, envp[i] + 11);
         else if (strncmp(envp[i], "A2X_", 4) && strncmp(envp[i], "DYLD_", 5)) senv[ne++] = put_str(&top, envp[i]);
@@ -620,6 +621,8 @@ int a2x_fullguest_main(const char *gpath, int gargc, char **gargv, char **envp) 
         unsigned long *tsd = (unsigned long *)((char *)pth + PTH_TSD);
         tsd[0] = (unsigned long)pth;
         tsd[3] = mach_thread_self();
+        uint64_t tid = 0; pthread_threadid_np(0, &tid);
+        *(uint64_t *)((char *)pth + 0xd8) = tid;        /* thread_id, which _pthread_wqthread_setup also fills at 0xd8 */
         a2x_guest_tsd = (unsigned long)tsd;
         extern unsigned long a2x_guest_main_tsd;       /* guest_sys.c: a signal on a thread that never ran the guest */
         a2x_guest_main_tsd = a2x_guest_tsd;
