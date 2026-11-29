@@ -39,6 +39,8 @@
 #include <sys/sysctl.h>
 #include <unistd.h>
 #include <libkern/OSAtomic.h>
+#include <mach-o/dyld.h>
+#include "a64i.h"
 
 extern unsigned long __arm_text_base, __arm_text_size;
 extern __thread unsigned long __arm_sp;     /* thread-local: a plain extern overwrote its TLV thunk */
@@ -52,6 +54,7 @@ extern int a2x_fullguest_on(void);
 #define STACK_SIZE (16UL << 20)
 
 static int trace;
+static char g_root[4096];
 static void note(unsigned long a, unsigned long n);   /* the guest-memory list, below */
 #define T(...) do { if (trace) fprintf(stderr, "[fullguest] " __VA_ARGS__); } while (0)
 
@@ -400,7 +403,9 @@ static char *put_str(char **top, const char *s) { size_t n = strlen(s) + 1; *top
 int a2x_fullguest_main(const char *gpath, int gargc, char **gargv, char **envp) {
     trace = getenv("A2X_FULLGUEST_TRACE") != 0;
     const char *root = getenv("A2X_SIM_ROOT");
-    if (!root) { fprintf(stderr, "[fullguest] A2X_SIM_ROOT (the runtime's RuntimeRoot) is not set\n"); return 70; }
+    if (!root || !root[0]) root = getenv("DYLD_ROOT_PATH");       /* a simulator process started by launchd_sim has it */
+    if (!root || !root[0]) { fprintf(stderr, "[fullguest] A2X_SIM_ROOT (the runtime's RuntimeRoot) is not set\n"); return 70; }
+    snprintf(g_root, sizeof g_root, "%s", root);
 
     /* the guest range: everything above __ARMRSV up to this host's image, reserved before anything native lands */
     /* A host built for this mode reserves the whole range at link time (__ARMRSV, host.c A2X_GUEST_LEN); an ordinary one
@@ -547,4 +552,62 @@ int a2x_fullguest_main(const char *gpath, int gargc, char **gargv, char **envp) 
         __arm2x86_interp_run(start_glue, xs, vs);
     }
     return (int)status;
+}
+
+/* ── processes the guest starts ───────────────────────────────────────────────────────────────────────────────── */
+
+/* 1 if path is an arm64 program built for the iOS simulator (LC_BUILD_VERSION platform 7) */
+static int sim_program(const char *path) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return 0;
+    long base = arm64_slice(fd);
+    int yes = 0;
+    struct mh64 h;
+    if (base >= 0 && pread(fd, &h, sizeof h, base) == sizeof h && h.magic == 0xfeedfacf && h.sizeofcmds < (1u << 20)) {
+        char *cmds = malloc(h.sizeofcmds);
+        if (cmds && pread(fd, cmds, h.sizeofcmds, base + sizeof h) == (ssize_t)h.sizeofcmds) {
+            const char *p = cmds;
+            for (uint32_t i = 0; i < h.ncmds; i++, p += ((const struct lc *)p)->cmdsize)
+                if (((const struct lc *)p)->cmd == 0x32 && ((const uint32_t *)p)[2] == 7) { yes = 1; break; }
+        }
+        free(cmds);
+    }
+    close(fd);
+    return yes;
+}
+
+/* A SIMULATOR PROGRAM THE GUEST STARTS RUNS IN THIS HOST TOO. Passed to the kernel, an arm64 exec goes through Liberator's
+   hook to its ordinary interpreter, which binds to native libraries and cannot run a simulator program. So posix_spawn,
+   execve and __mac_execve of one are rewritten to start this host instead, in dispatched mode (the program in A2X_GUEST,
+   argv untouched, argv[0] included) with full-guest mode and the runtime root in the environment, and this host's own
+   switches (ARM2X86_*, A2X_FULLGUEST_TRACE) carried over. Anything else is left to the kernel. Returns 1 if the call's
+   arguments in s were rewritten; the caller performs the call either way. */
+int a2x_fg_exec_rewrite(a64 *s, long num) {
+    int pi = num == 244 ? 1 : 0, ei = num == 244 ? 4 : 2;
+    const char *path = (const char *)(uintptr_t)s->x[pi];
+    if (!path || !sim_program(path)) return 0;
+    static char self[4096];
+    uint32_t n = sizeof self;
+    if (!self[0] && _NSGetExecutablePath(self, &n) != 0) return 0;
+    char **env = (char **)(uintptr_t)s->x[ei];
+    int ne = 0; while (env && env[ne]) ne++;
+    extern char **environ;
+    int nh = 0; while (environ[nh]) nh++;
+    char **out = malloc(sizeof(char *) * (ne + nh + 8));
+    if (!out) return 0;
+    int k = 0;
+    for (int i = 0; i < ne; i++)
+        if (strncmp(env[i], "A2X_GUEST=", 10) && strncmp(env[i], "A2X_FULLGUEST", 13) && strncmp(env[i], "A2X_SIM_ROOT=", 13))
+            out[k++] = env[i];
+    char *g = malloc(strlen(path) + 16), *r = malloc(strlen(g_root) + 16);
+    sprintf(g, "A2X_GUEST=%s", path);
+    sprintf(r, "A2X_SIM_ROOT=%s", g_root);
+    out[k++] = g; out[k++] = r; out[k++] = "A2X_FULLGUEST=1";
+    for (int i = 0; i < nh; i++)
+        if (!strncmp(environ[i], "ARM2X86_", 8) || !strncmp(environ[i], "A2X_FULLGUEST_TRACE=", 20)) out[k++] = environ[i];
+    out[k] = 0;
+    T("%s %s -> this host (full-guest)\n", num == 244 ? "posix_spawn" : "exec", path);
+    s->x[pi] = (unsigned long)self;
+    s->x[ei] = (unsigned long)out;
+    return 1;
 }

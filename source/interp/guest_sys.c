@@ -43,9 +43,6 @@ static const char *needs_translation(long n) {
     switch (n) {
     case 46: return "sigaction";
     case 184: return "sigreturn";
-    case 380: return "__mac_execve";
-    case 59: return "execve";
-    case 244: return "posix_spawn";
     }
     return 0;
 }
@@ -92,6 +89,10 @@ void a2x_guest_svc(a64 *s) {
     if (num > 0) {
         extern int a2x_guest_thread_svc(a64 *s, long num);   /* guest_thread.c: threads and the work queue */
         if (a2x_guest_thread_svc(s, num)) return;
+        if (num == 244 || num == 59 || num == 380) {    /* a simulator program the guest starts runs in this host (guest_load.c) */
+            extern int a2x_fg_exec_rewrite(a64 *s, long num);
+            if (a2x_fg_exec_rewrite(s, num)) for (int k = 0; k < 8; k++) a[k] = s->x[k];
+        }
         const char *why = needs_translation(num);
         if (why) {
             fprintf(stderr, "[fullguest] %s (BSD %ld) at pc 0x%llx needs arm64 state translated, which is not built yet\n",
