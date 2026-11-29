@@ -72,7 +72,15 @@ static void do_register(a64 *s) {
         uint32_t v32;
         memcpy(&v32, d + 24, 4); g_tsd_offset = v32;
         memcpy(&v32, d + 32, 4); g_mts_offset = v32;
-        uint64_t z = 0; memcpy(d + 16, &z, 8);         /* main_qos: unspecified */
+        /* main_qos: the QoS this host's kernel gave the real main thread, or LEGACY (default) where it gave none, as
+           xnu imposes; as a pthread_priority_t, one bit per class from bit 8, relative priority 0 (0xff). It was left
+           unspecified, so the guest's qos_class_main() was 0 and BoardServices stopped liveactivitiesd on "unknown
+           qos=0". */
+        qos_class_t q = qos_class_main();
+        unsigned tq = q == QOS_CLASS_USER_INTERACTIVE ? 6 : q == QOS_CLASS_USER_INITIATED ? 5 : q == QOS_CLASS_UTILITY ? 3 :
+                      q == QOS_CLASS_BACKGROUND ? 2 : q == 0x05 /* maintenance */ ? 1 : 4;
+        uint64_t mq = (1ull << (8 + tq - 1)) | 0xff, z = 0;
+        memcpy(d + 16, &mq, 8);
         memcpy(d + 36, &z, 8);                         /* stack_addr_hint: none */
     }
     T("bsdthread_register thread_start 0x%lx wqthread 0x%lx pthsize %#lx tsd_offset %#lx -> features %#x\n",
