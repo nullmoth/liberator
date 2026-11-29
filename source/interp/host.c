@@ -114,7 +114,12 @@ static char g_stage_path[1024];
 /* 11-27 4 GB, was 2: Xcode 27's xcodebuild filled 2 GB by its 56th image (CoreDevice, "outside the reserved
       range") before its loader library had finished loading. The alias window below moves up by the same
       amount, so the gap between the two -- where the guest's stack and the host's own mmap(0) land -- stays. */
+#ifndef A2X_GUEST_LEN
 #define A2X_GUEST_LEN  0x100000000UL
+#endif
+/* 11-29 a full-guest host (guest_load.c) is built with -DA2X_GUEST_LEN=0x300000000UL: the arm64 simulator cache wants a fixed
+      place across 0x200000000, where an ordinary host's own mmap(0) lands, so its reservation runs up to the image at
+      0x400000000. The alias window above (code sealing) is made only when images are sealed, which full-guest mode never does. */
 __attribute__((section("__ARMRSV,__rsv,zerofill"), used)) static char a2x_rsv[A2X_GUEST_LEN];
 
 /* Guest code pages are sealed PROT_NONE after load, and the interpreter fetches from a read-only alias.
@@ -728,6 +733,10 @@ static int remember(unsigned long addr, const char *name) {
     pthread_mutex_unlock(&g_namesm);
     return added;   /* a caller frees a name that was not kept */
 }
+/* 11-29 FULL-GUEST MODE (guest_load.c): dyld_sim calls libc's variadic open, fcntl and ioctl through its helper table, which
+      no bind named, so they took the plain door and their stack-borne third argument never arrived (fcntl(F_GETPATH) wrote
+      to whatever x2 held: EFAULT, and no shared cache). Named here, they get the variadic fixups. */
+void a2x_name_native(unsigned long addr, const char *name) { remember(addr, name); }
 
 /* The program's C++ library is a guest image when the vendored arm64 libc++ was found: Apple arm64 lays std::string out as
    {data, size, cap|bit63} / {chars, size in byte 23}, the native x86-64 libc++ as {cap|1, size, data} / {size*2, chars}, so any
@@ -4959,6 +4968,10 @@ int main(int argc, char **argv, char **envp) {
     int trace = A2X_DBGENV("ARM2X86_HOST_TRACE") != 0;
     stage(ST_START, -1, 0, "");
     map_arm64_commpage(trace);   /* before any guest code */
+    /* 11-29 FULL-GUEST MODE (guest_load.c): an iOS simulator program, started through its runtime's dyld_sim with every
+          library guest code; nothing below (the binding loader) applies to it. */
+    { extern int a2x_fullguest_on(void), a2x_fullguest_main(const char *, int, char **, char **);
+      if (a2x_fullguest_on()) return a2x_fullguest_main(gpath, gargc, gargv, envp); }
 
     /* ── 1. the executable, at the base it asks for ── */
     uint64_t entryoff = 0;

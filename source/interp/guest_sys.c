@@ -53,6 +53,12 @@ static const char *needs_translation(long n) {
     return 0;
 }
 
+static int trace_svc(void) {
+    static int t = -1;
+    if (t < 0) { const char *e = getenv("A2X_FULLGUEST_TRACE"); t = e && strchr(e, 's'); }   /* A2X_FULLGUEST_TRACE=s */
+    return t;
+}
+
 static void finish(a64 *s, int failed, const unsigned long out[2]) {
     s->x[0] = out[0];
     s->x[1] = out[1];
@@ -96,9 +102,13 @@ void a2x_guest_svc(a64 *s) {
     } else {
         /* a Mach trap returns its kern_return_t in rax and leaves the carry meaningless: flags untouched */
         a2x_raw_syscall(0x1000000UL | (unsigned long)(-num), a, out);
+        if (trace_svc()) fprintf(stderr, "[fullguest] mach trap %ld(%#lx, %#lx, %#lx) = %#lx at pc 0x%llx\n", -num, a[0], a[1], a[2],
+                                 out[0], (unsigned long long)s->pc - 4);
         s->x[0] = out[0];
         return;
     }
     int failed = a2x_raw_syscall(cls, a, out);
+    if (trace_svc()) fprintf(stderr, "[fullguest] svc %ld(%#lx, %#lx, %#lx, %#lx) = %#lx%s at pc 0x%llx\n", num, a[0], a[1], a[2], a[3],
+                             out[0], failed ? " (failed)" : "", (unsigned long long)s->pc - 4);
     finish(s, failed, out);
 }
