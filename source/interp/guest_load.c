@@ -26,6 +26,8 @@
 #include <fcntl.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
+#include <mach/mach_vm.h>
+#include <mach-o/loader.h>
 #include <mach-o/getsect.h>
 #include <servers/bootstrap.h>
 #include <pthread.h>
@@ -182,6 +184,83 @@ static void rereserve(unsigned long a, unsigned long n) {
     if (vm_allocate(mach_task_self(), &x, n, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE) == KERN_SUCCESS)
         vm_protect(mach_task_self(), x, n, 0, VM_PROT_NONE);
 }
+/* SWIFT'S DEADLINES IN 24 MHz TICKS (11-29). The arm64 libswift_Concurrency turns every Task.sleep / Clock.sleep
+   deadline from nanoseconds into mach ticks with 3/125 compiled in (Apple silicon's timebase; it never asks
+   mach_timebase_info), where libdispatch's own conversions ask first (its host-time hook). A guest's mach time here is
+   this host's, nanoseconds (timebase 1/1), so each deadline came out 2.4% of "now", long past, and fired at once: every
+   Task.sleep returned immediately (no error), a 15-minute sync loop ran back to back and pegged its process, a story's
+   pages raced to the end. The two conversions, x3 then /125 and /125 then x3, are rewritten to keep the nanoseconds
+   as soon as the cache's mapping that holds them is in, before any of it has run. The /125 is a umulh with
+   0x0624dd2f1a9fbe77 built in a register (movz + 3 movk), then sub, add .. lsr #1, lsr #6; the x3 is add Xd, Xn, Xn,
+   lsl #1 just before or just after. */
+static unsigned long g_cache_hdr;
+static int g_ticks_done;
+static int fg_readable(unsigned long a, unsigned long n) {
+    mach_vm_address_t r = a;
+    while (r < a + n) {
+        mach_vm_address_t q = r; mach_vm_size_t s; vm_region_basic_info_data_64_t in; mach_port_t o;
+        mach_msg_type_number_t c = VM_REGION_BASIC_INFO_COUNT_64;
+        if (mach_vm_region(mach_task_self(), &q, &s, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&in, &c, &o) ||
+            q > r || !(in.protection & VM_PROT_READ)) return 0;
+        r = q + s;
+    }
+    return 1;
+}
+static int fg_x3(uint32_t w) { return (w & 0xffe0fc00) == 0x8b000400 && ((w >> 16) & 31) == ((w >> 5) & 31); }
+static void fg_swift_ticks(void) {
+    if (g_ticks_done || !g_cache_hdr) return;
+    mach_timebase_info_data_t tb;
+    if (mach_timebase_info(&tb) || tb.numer != tb.denom) { g_ticks_done = 1; return; }   /* real ticks: leave them */
+    const unsigned char *h = (const unsigned char *)g_cache_hdr;
+    uint32_t off, cnt, moff; uint64_t m0;
+    memcpy(&off, h + 0x1c0, 4); memcpy(&cnt, h + 0x1c4, 4);
+    if (!cnt) { memcpy(&off, h + 24, 4); memcpy(&cnt, h + 28, 4); }
+    memcpy(&moff, h + 16, 4); memcpy(&m0, h + moff, 8);
+    unsigned long slide = g_cache_hdr - (unsigned long)m0, mh = 0;
+    for (uint32_t i = 0; i < cnt && !mh; i++) {
+        uint64_t ia; uint32_t po;
+        memcpy(&ia, h + off + 32 * i, 8); memcpy(&po, h + off + 32 * i + 24, 4);
+        if (!strcmp((const char *)h + po, "/usr/lib/swift/libswift_Concurrency.dylib")) mh = (unsigned long)ia + slide;
+    }
+    if (!mh) { g_ticks_done = 1; T("swift ticks: no libswift_Concurrency in the cache\n"); return; }
+    if (!fg_readable(mh, 0x8000)) return;                                       /* not mapped yet: a later mmap */
+    const struct mach_header_64 *m = (const void *)mh;
+    const unsigned char *lc = (const unsigned char *)(m + 1);
+    unsigned long ta = 0, tn = 0;
+    for (uint32_t k = 0; k < m->ncmds && !ta; k++, lc += ((const struct load_command *)lc)->cmdsize) {
+        const struct segment_command_64 *sg = (const void *)lc;
+        if (sg->cmd != LC_SEGMENT_64 || strcmp(sg->segname, "__TEXT")) continue;
+        const struct section_64 *sc = (const void *)(sg + 1);
+        for (uint32_t j = 0; j < sg->nsects; j++)
+            if (!strcmp(sc[j].sectname, "__text")) { ta = (unsigned long)sc[j].addr + slide; tn = (unsigned long)sc[j].size; }
+    }
+    if (!ta || !fg_readable(ta, tn)) return;
+    g_ticks_done = 1;
+    static const uint32_t magic[4] = { 0xd2800000 | 0xbe77 << 5, 0xf2a00000 | 0x1a9f << 5, 0xf2c00000 | 0xdd2f << 5,
+                                       0xf2e00000 | 0x0624 << 5 };
+    uint32_t *w = (uint32_t *)ta;
+    int n = 0;
+    for (unsigned long i = 1; i + 9 < tn / 4; i++) {
+        uint32_t rm = w[i] & 31;
+        if (w[i] != (magic[0] | rm) || w[i + 1] != (magic[1] | rm) || w[i + 2] != (magic[2] | rm) || w[i + 3] != (magic[3] | rm))
+            continue;
+        if ((w[i + 4] & 0xffe0fc00) != 0x9bc07c00 || ((w[i + 4] >> 16) & 31) != rm) continue;    /* umulh _, Xn, Xm */
+        unsigned long at; uint32_t d, s;
+        if (fg_x3(w[i - 1]) && (w[i + 7] & 0xfffffc00) == 0xd346fc00) {   /* x3 first; lsr Xd, _, #6 */
+            at = i - 1; s = (w[i - 1] >> 5) & 31; d = w[i + 7] & 31;
+        } else if (fg_x3(w[i + 8])) {                                       /* x3 after: add Xd, .. */
+            at = i; s = (w[i + 4] >> 5) & 31; d = w[i + 8] & 31;
+        } else continue;
+        unsigned long pg = (unsigned long)&w[at] & ~0xfffUL, end = ((unsigned long)&w[at + 9] + 0xfff) & ~0xfffUL;
+        if (mprotect((void *)pg, end - pg, PROT_READ | PROT_WRITE)) { T("swift ticks: mprotect %s\n", strerror(errno)); continue; }
+        w[at] = 0xaa0003e0 | s << 16 | d;                                   /* mov Xd, Xs: the nanoseconds as they are */
+        for (int k = 1; k < 9; k++) w[at + k] = 0xd503201f;                 /* nop */
+        mprotect((void *)pg, end - pg, PROT_READ);
+        n++;
+        T("swift ticks: 0x%lx now mov x%u, x%u\n", (unsigned long)&w[at], d, s);
+    }
+    if (n != 2) fprintf(stderr, "[host] swift ticks: %d of libswift_Concurrency's 2 conversions rewritten\n", n);
+}
 static void *fg_mmap(void *addr, size_t len, int prot, int flags, int fd, off_t off) {
     unsigned long a = (unsigned long)addr;
     if (prot & PROT_EXEC) prot = (prot & ~PROT_EXEC) | PROT_READ;   /* the interpreter reads code; it never runs natively */
@@ -195,6 +274,12 @@ static void *fg_mmap(void *addr, size_t len, int prot, int flags, int fd, off_t 
     } else r = mmap(addr, len, prot, flags, fd, off);          /* outside the range on purpose: data, not code */
     pthread_mutex_unlock(&g_almu);
     T("mmap(%p, %#zx, %d, %#x, %d, %#llx) = %p\n", addr, len, prot, flags, fd, (long long)off, r);
+    if (r != MAP_FAILED && fd >= 0 && !g_cache_hdr && len >= 0x200 && !memcmp(r, "dyld_v1", 7) && memmem(r, 16, "arm64", 5)) {
+        uint32_t moff; uint64_t m0n;                    /* the cache's own first mapping, not dyld_sim's look at the header */
+        memcpy(&moff, (char *)r + 16, 4); memcpy(&m0n, (char *)r + moff + 8, 8);
+        if (moff + 16 <= len && len >= m0n) g_cache_hdr = (unsigned long)r;
+    }
+    if (r != MAP_FAILED && fd >= 0) fg_swift_ticks();
     return r;
 }
 static int fg_open(const char *path, int flags, int mode) { int r = open(path, flags, mode); T("open(%s) = %d\n", path, r); return r; }
