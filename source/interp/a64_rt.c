@@ -402,7 +402,7 @@ static void a2x_bs_key_make(void) { (void)pthread_key_create(&a2x_bs_key, a2x_bs
     HLT (also A64_BRK in the decoder) keeps the old RT_TRAP path. */
 #include <signal.h>
 static void a64_guest_trap_die(unsigned long pc, unsigned insn, unsigned long lr, unsigned long x0,
-                               unsigned long x1, unsigned long x16) {
+                               unsigned long x1, unsigned long x16, unsigned long fp) {
     int is_brk = (insn & 0xffe0001fu) == 0xd4200000u;
     int is_udf = (insn >> 16) == 0;
     if (!is_brk && !is_udf) return;
@@ -423,6 +423,16 @@ static void a64_guest_trap_die(unsigned long pc, unsigned insn, unsigned long lr
         int n = 0; while (msg[n] && (msg[n] >= 32 || msg[n] == '\n' || msg[n] == '\t') && msg[n] < 127) n++;
         if (n >= 8) fprintf(a2x_errf(), "[host]   x%d -> \"%.*s\"\n", k, n, msg);
     }
+    /* and who called: the frame-pointer chain (a cold path's own caller is only in lr) */
+    fprintf(a2x_errf(), "[host]   frames:");
+    for (int k = 0; k < 24 && fp > 0x100000000UL && !(fp & 7); k++) {
+        unsigned long w[2]; mach_vm_size_t got = 0;
+        if (mach_vm_read_overwrite(mach_task_self(), fp, 16, (mach_vm_address_t)(uintptr_t)w, &got) != KERN_SUCCESS) break;
+        fprintf(a2x_errf(), " 0x%lx", w[1]);
+        if (w[0] <= fp) break;
+        fp = w[0];
+    }
+    fprintf(a2x_errf(), "\n");
 #endif
     fflush(a2x_errf());
 #if A2X_SLOTS
@@ -948,7 +958,7 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
             continue;
         }
         case A64_BRK:
-            a64_guest_trap_die(ipc, a64_fetch(ipc), s.x[30], s.x[0], s.x[1], s.x[16]);   /* C6: returns for HLT only */
+            a64_guest_trap_die(ipc, a64_fetch(ipc), s.x[30], s.x[0], s.x[1], s.x[16], s.x[29]);   /* C6: returns for HLT only */
             rc = RT_TRAP; fault_at = s.pc; fault_insn = a64_fetch(ipc);
             goto done;
         default:

@@ -83,6 +83,16 @@ static void do_register(a64 *s) {
 /* ── threads ──────────────────────────────────────────────────────────────────────────────────────────────────── */
 struct gthread { unsigned long entry, x[6], sp, self; };
 
+/* A guest thread the interpreter cannot carry on (an instruction it does not implement): the process dies, as arm64
+   kills it (SIGILL). Carrying on as though the thread's work were done left libdispatch's per-thread state behind for
+   the kernel thread's next use ("BUG IN LIBDISPATCH: Lingering DISPATCH_WLH_ANON", SpringBoard, 11-29). */
+static void thread_stopped(const char *what, unsigned long self, int r) {
+    char d[96];
+    snprintf(d, sizeof d, "%s 0x%lx, reason %d", what, self, r);
+    a2x_stop("a guest thread the interpreter could not carry on", d);
+    abort();
+}
+
 static void *native_main(void *p) {
     struct gthread g = *(struct gthread *)p;
     free(p);
@@ -97,7 +107,7 @@ static void *native_main(void *p) {
     *(unsigned long *)(uintptr_t)a2x_guest_tsd = g.self;   /* tsd[0] = self, as the kernel leaves it */
     T("thread 0x%lx starts at 0x%lx sp 0x%lx\n", g.self, g.entry, g.sp);
     int r = __arm2x86_interp_run(g.entry, xs, vs);
-    if (r) fprintf(stderr, "[fullguest thread] guest thread 0x%lx did not complete (reason %d)\n", g.self, r);
+    if (r) thread_stopped("guest thread", g.self, r);
     return 0;
 }
 
@@ -208,7 +218,7 @@ static void wq_enter(struct wqt *w, unsigned long prio, int reuse) {
     *(unsigned long *)(uintptr_t)a2x_guest_tsd = w->self;
     if (g_mts_offset) *(unsigned long *)(uintptr_t)(a2x_guest_tsd + g_mts_offset) = w->kport;
     int r = __arm2x86_interp_run(g_wqthread, xs, vs);
-    if (r) fprintf(stderr, "[fullguest thread] work queue thread did not complete (reason %d)\n", r);
+    if (r) thread_stopped("work queue thread", w->self, r);
 }
 
 /* parks a thread that returned until another request; 0 = it waited long enough and goes */
@@ -312,8 +322,7 @@ static void kq_run(void **events, int *nevents, unsigned long kind) {
     k->in_guest = 1;
     int r = __arm2x86_interp_run(g_wqthread, xs, vs);
     k->in_guest = 0;
-    fprintf(stderr, "[fullguest thread] work queue thread left start_wqthread (reason %d)\n", r);
-    if (nevents) *nevents = 0;
+    thread_stopped("kernel work queue thread", k->self, r);
 }
 
 static void kq_queue(unsigned long pp) { (void)pp; kq_run(0, 0, 0); }   /* the priority is in TSD slot 4 as well */

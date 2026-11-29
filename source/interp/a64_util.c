@@ -246,5 +246,21 @@ T a64_vminnm##SUF(T a, T b) {                                                   
 MINMAX(float, f)
 MINMAX(double, d)
 
+/* Half precision (FEAT_FP16: the AdvSIMD .4h/.8h forms and the H-register ones), the same rules at 16 bits:
+      SpringBoard's run reached FNEG .4h and FCMGT .4h in its first minutes (11-29). */
+static int snan_h(_Float16 v) {
+    uint16_t u; memcpy(&u, &v, 2);
+    return (u & 0x7c00u) == 0x7c00u && (u & 0x3ffu) && !(u & 0x200u);
+}
+static _Float16 qt_h(_Float16 v) { uint16_t u; memcpy(&u, &v, 2); u |= 0x0200u; memcpy(&v, &u, 2); return v; }
+int a64_fpnan2h(_Float16 a, _Float16 b, _Float16 *out) {
+    if (snan_h(a)) { *out = qt_h(a); return 1; }
+    if (snan_h(b)) { *out = qt_h(b); return 1; }
+    if (__builtin_isnan(a)) { *out = a; return 1; }
+    if (__builtin_isnan(b)) { *out = b; return 1; }
+    return 0;
+}
+MINMAX(_Float16, h)
+
 /* the code-change generation the decode caches compare (a64_priv.h, a64_code_changed) */
 unsigned a64_code_gen;

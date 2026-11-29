@@ -75,6 +75,9 @@ float  a64_vmaxf(float, float);    float  a64_vminf(float, float);
 float  a64_vmaxnmf(float, float);  float  a64_vminnmf(float, float);
 double a64_vmaxd(double, double);  double a64_vmind(double, double);
 double a64_vmaxnmd(double, double); double a64_vminnmd(double, double);
+int a64_fpnan2h(_Float16, _Float16, _Float16 *);
+_Float16 a64_vmaxh(_Float16, _Float16);   _Float16 a64_vminh(_Float16, _Float16);
+_Float16 a64_vmaxnmh(_Float16, _Float16); _Float16 a64_vminnmh(_Float16, _Float16);
 
 uint64_t a64_rmw(uint64_t a, unsigned n, unsigned op, uint64_t v);
 uint64_t a64_swp(uint64_t a, unsigned n, uint64_t v);

@@ -1,6 +1,6 @@
 // a64_simdfp.c — Advanced SIMD floating point: three-same (FP), two-register misc (FP) and the
-// narrowing/lengthening converts. Arm ARM C4.1.89. Single and double elements; the FP16 vector forms are a
-// separate encoding table and are reported, not guessed.
+// narrowing/lengthening converts. Arm ARM C4.1.89. Single, double and (FEAT_FP16, their own encoding tables)
+// half-precision elements.
 //
 // Every lane is computed in its own type, never widened to double first. Widening looks harmless — float
 //    add, subtract and multiply are all exact in double, so the arithmetic survives — but it rewrites NaN
@@ -100,6 +100,19 @@ static uint64_t fsat_u(double r, unsigned eb) {
         else memcpy(t.b + sizeof(T) * l, &r, sizeof(T));                                            \
     }
 
+/* FMLA/FMLS and the FRECPS/FRSQRTS steps for half lanes: the product of two halves is exact in double, so the sum
+      is rounded once to double and once more to half. The two roundings can differ from one fused rounding only for a
+      sum within a double ulp of a half rounding boundary. */
+static _Float16 fmah(_Float16 a, _Float16 b, _Float16 c) { return (_Float16)fma((double)a, (double)b, (double)c); }
+static _Float16 fabsh(_Float16 v) { uint16_t u; memcpy(&u, &v, 2); u &= 0x7fffu; memcpy(&v, &u, 2); return v; }
+
+/* FPToFixed into a 16-bit lane, saturating; NaN gives 0 */
+static uint64_t fsat16(double r, int sgn) {
+    if (isnan(r)) return 0;
+    if (sgn) return r >= 32767.0 ? 0x7fff : r <= -32768.0 ? 0x8000 : (uint64_t)(uint16_t)(int16_t)r;
+    return r <= 0.0 ? 0 : r >= 65535.0 ? 0xffff : (uint64_t)(uint16_t)r;
+}
+
 int a64_simdfp(a64 *s, uint32_t i) {
     int scalar = BIT(i, 28);
     if (BIT(i, 31)) return A64_UNDEF;   /* the crypto groups share these fields; see a64_simd.c */
@@ -109,6 +122,96 @@ int a64_simdfp(a64 *s, uint32_t i) {
     int dbl = (int)BIT(i, 22);                  /* size<0> = sz: 0 single, 1 double */
     int Q = scalar ? 1 : (int)BIT(i, 30);
     unsigned eb = dbl ? 8u : 4u;
+
+    /* ───────── three same (FP16): size<0> = 1, bit 21 clear, a three-bit opcode in 13:11 ───────── */
+    if (B(i, 22, 21) == 2 && B(i, 15, 14) == 0 && BIT(i, 10) && (scalar ? B(i, 28, 24) == 0x1e : B(i, 28, 24) == 0x0e)) {
+        unsigned opcode = 0x18 | B(i, 13, 11);          /* the single/double table's numbers, so FP3 serves both */
+        unsigned lanes = scalar ? 1 : (Q ? 8u : 4u);
+        eb = 2;
+        vreg t = (vreg){{0}};
+        if (U && !scalar && (opcode == 0x18 || opcode == 0x1a || opcode == 0x1e) && !(a1 && opcode == 0x1a)) {
+            unsigned nb = Q ? 16u : 8u;                 /* FMAXNMP/FMINNMP, FADDP, FMAXP/FMINP over Vn:Vm */
+            uint8_t cat[32];
+            memcpy(cat, s->v[rn], nb);
+            memcpy(cat + nb, s->v[rm], nb);
+            for (unsigned l = 0; l < lanes; l++) {
+                _Float16 p, q, r, n_;
+                memcpy(&p, cat + 2 * (2 * l), 2);
+                memcpy(&q, cat + 2 * (2 * l + 1), 2);
+                if (opcode == 0x1a) r = a64_fpnan2h(p, q, &n_) ? n_ : p + q;
+                else if (opcode == 0x18) r = a1 ? a64_vminnmh(p, q) : a64_vmaxnmh(p, q);
+                else r = a1 ? a64_vminh(p, q) : a64_vmaxh(p, q);
+                memcpy(t.b + 2 * l, &r, 2);
+            }
+            vput(s, rd, &t, Q);
+            return A64_NEXT;
+        }
+        FP3(_Float16, fmah, fabsh, h, a64_fpnan2h)
+        if (scalar) { memset(s->v[rd], 0, 16); memcpy(s->v[rd], t.b, 2); }
+        else vput(s, rd, &t, Q);
+        return A64_NEXT;
+    }
+
+    /* ───────── two-register misc (FP16): 22:17 = 111100 ───────── */
+    if (B(i, 22, 17) == 0x3c && B(i, 11, 10) == 2 && (scalar ? B(i, 28, 24) == 0x1e : B(i, 28, 24) == 0x0e)) {
+        unsigned opcode = B(i, 16, 12);
+        unsigned lanes = scalar ? 1 : (Q ? 8u : 4u);
+        vreg t = (vreg){{0}};
+        for (unsigned l = 0; l < lanes; l++) {
+            uint64_t b = lrd(s->v[rn], l, 2), iv = 0;
+            _Float16 h, r = 0;
+            memcpy(&h, &b, 2);
+            float x = (float)h;                         /* exact; every result below is rounded to half once */
+            int cmp = -1, isint = 0, rm_ = -1;
+            switch ((U << 6) | (a1 << 5) | opcode) {
+            case (0 << 6) | (1 << 5) | 0x0c: cmp = (x > 0.0f); break;      /* FCMGT #0 */
+            case (0 << 6) | (1 << 5) | 0x0d: cmp = (x == 0.0f); break;     /* FCMEQ #0 */
+            case (0 << 6) | (1 << 5) | 0x0e: cmp = (x < 0.0f); break;      /* FCMLT #0 */
+            case (1 << 6) | (1 << 5) | 0x0c: cmp = (x >= 0.0f); break;     /* FCMGE #0 */
+            case (1 << 6) | (1 << 5) | 0x0d: cmp = (x <= 0.0f); break;     /* FCMLE #0 */
+            case (0 << 6) | (1 << 5) | 0x0f: lwr(t.b, l, 2, b & 0x7fff); continue;   /* FABS: the sign bit only */
+            case (1 << 6) | (1 << 5) | 0x0f: lwr(t.b, l, 2, b ^ 0x8000); continue;   /* FNEG */
+            case (1 << 6) | (1 << 5) | 0x1f: r = (_Float16)sqrtf(x); break;           /* FSQRT */
+            case (0 << 6) | (0 << 5) | 0x18: rm_ = 0; break;               /* FRINTN */
+            case (0 << 6) | (0 << 5) | 0x19: rm_ = 1; break;               /* FRINTM */
+            case (0 << 6) | (1 << 5) | 0x18: rm_ = 2; break;               /* FRINTP */
+            case (0 << 6) | (1 << 5) | 0x19: rm_ = 3; break;               /* FRINTZ */
+            case (1 << 6) | (0 << 5) | 0x18: rm_ = 4; break;               /* FRINTA */
+            case (1 << 6) | (0 << 5) | 0x19: rm_ = 5; break;               /* FRINTX */
+            case (1 << 6) | (1 << 5) | 0x19: rm_ = 6; break;               /* FRINTI */
+            case (0 << 6) | (0 << 5) | 0x1a: iv = fsat16(__builtin_roundeven(x), 1); isint = 1; break;   /* FCVTNS */
+            case (1 << 6) | (0 << 5) | 0x1a: iv = fsat16(__builtin_roundeven(x), 0); isint = 1; break;   /* FCVTNU */
+            case (0 << 6) | (0 << 5) | 0x1b: iv = fsat16(__builtin_floor(x), 1); isint = 1; break;       /* FCVTMS */
+            case (1 << 6) | (0 << 5) | 0x1b: iv = fsat16(__builtin_floor(x), 0); isint = 1; break;       /* FCVTMU */
+            case (0 << 6) | (1 << 5) | 0x1a: iv = fsat16(__builtin_ceil(x), 1); isint = 1; break;        /* FCVTPS */
+            case (1 << 6) | (1 << 5) | 0x1a: iv = fsat16(__builtin_ceil(x), 0); isint = 1; break;        /* FCVTPU */
+            case (0 << 6) | (1 << 5) | 0x1b: iv = fsat16(__builtin_trunc(x), 1); isint = 1; break;       /* FCVTZS */
+            case (1 << 6) | (1 << 5) | 0x1b: iv = fsat16(__builtin_trunc(x), 0); isint = 1; break;       /* FCVTZU */
+            case (0 << 6) | (0 << 5) | 0x1c: iv = fsat16(__builtin_round(x), 1); isint = 1; break;       /* FCVTAS */
+            case (1 << 6) | (0 << 5) | 0x1c: iv = fsat16(__builtin_round(x), 0); isint = 1; break;       /* FCVTAU */
+            case (0 << 6) | (0 << 5) | 0x1d: r = (_Float16)(float)(int16_t)(uint16_t)b; break;           /* SCVTF */
+            case (1 << 6) | (0 << 5) | 0x1d: r = (_Float16)(float)(uint16_t)b; break;                    /* UCVTF */
+            case (0 << 6) | (1 << 5) | 0x1d: lwr(t.b, l, 2, a64_frecpe(b, 16)); continue;               /* FRECPE */
+            case (1 << 6) | (1 << 5) | 0x1d: lwr(t.b, l, 2, a64_frsqrte(b, 16)); continue;              /* FRSQRTE */
+            default: return A64_UNDEF;
+            }
+            if (rm_ >= 0) switch (rm_) {               /* an integral half is a half: one rounding, the mode's */
+                case 0: r = (_Float16)__builtin_roundevenf(x); break;
+                case 1: r = (_Float16)__builtin_floorf(x); break;
+                case 2: r = (_Float16)__builtin_ceilf(x); break;
+                case 3: r = (_Float16)__builtin_truncf(x); break;
+                case 4: r = (_Float16)__builtin_roundf(x); break;
+                case 5: r = (_Float16)rintf(x); break;
+                default: r = (_Float16)nearbyintf(x); break;
+            }
+            if (cmp >= 0) lwr(t.b, l, 2, cmp ? 0xffff : 0);
+            else if (isint) lwr(t.b, l, 2, iv);
+            else memcpy(t.b + 2 * l, &r, 2);
+        }
+        if (scalar) { memset(s->v[rd], 0, 16); memcpy(s->v[rd], t.b, 2); }
+        else vput(s, rd, &t, Q);
+        return A64_NEXT;
+    }
 
     /* ───────── three same (FP) ───────── */
     if (BIT(i, 21) && BIT(i, 10) && (scalar ? B(i, 28, 24) == 0x1e : B(i, 28, 24) == 0x0e)
