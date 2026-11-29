@@ -121,8 +121,13 @@ static int spawn(unsigned long entry, const unsigned long x[6], unsigned long sp
     pthread_t t;
     int e = pthread_create(&t, &a, native_main, g);
     pthread_attr_destroy(&a);
-    if (e) free(g);
-    return e;
+    if (e) { free(g); return e; }
+    /* The new thread's port in its pthread before the creator goes on, as the kernel's bsdthread_create writes it (at the
+       mach_thread_self_offset libpthread registered): written only once the thread ran, pthread_mach_thread_np() of a
+       just-created thread was 0, and a pthread_dependency on it ended in EOWNERDEAD ("Waiting on orphaned dependency":
+       CoreMotion's hinge angle, backboardd, SpringBoard, 11-29). It is the same name the thread's mach_thread_self() gives. */
+    if (g_mts_offset) *(unsigned long *)(uintptr_t)(self + g_tsd_offset + g_mts_offset) = pthread_mach_thread_np(t);
+    return 0;
 }
 
 #define PTHREAD_START_CUSTOM 0x01000000

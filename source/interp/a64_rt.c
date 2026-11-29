@@ -423,6 +423,12 @@ static void a64_guest_trap_die(unsigned long pc, unsigned insn, unsigned long lr
         int n = 0; while (msg[n] && (msg[n] >= 32 || msg[n] == '\n' || msg[n] == '\t') && msg[n] < 127) n++;
         if (n >= 8) fprintf(a2x_errf(), "[host]   x%d -> \"%.*s\"\n", k, n, msg);
     }
+    /* the words at x0 (an assert's subject, often: a pthread_dependency's owner and waiter ports, a lock word) */
+    if (x0 > 0x100000000UL) {
+        uint32_t w[4]; mach_vm_size_t got = 0;
+        if (mach_vm_read_overwrite(mach_task_self(), (mach_vm_address_t)x0, sizeof w, (mach_vm_address_t)(uintptr_t)w, &got) == KERN_SUCCESS)
+            fprintf(a2x_errf(), "[host]   [x0] %08x %08x %08x %08x\n", w[0], w[1], w[2], w[3]);
+    }
     /* and who called: the frame-pointer chain (a cold path's own caller is only in lr) */
     fprintf(a2x_errf(), "[host]   frames:");
     for (int k = 0; k < 24 && fp > 0x100000000UL && !(fp & 7); k++) {
