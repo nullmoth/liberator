@@ -259,6 +259,10 @@ static void fix_identity(long num, const unsigned long a[8], unsigned long cap) 
             put_name(b + offsetof(struct proc_bsdinfo, pbi_name), 2 * MAXCOMLEN, path);
         } else if (flavor == PROC_PIDT_SHORTBSDINFO && size >= sizeof(struct proc_bsdshortinfo))
             put_name(b + offsetof(struct proc_bsdshortinfo, pbsi_comm), MAXCOMLEN, path);
+        /* PROC_PIDPLATFORMINFO (30, private: a uint32): the kernel knows this host, a macOS program, and
+           containermanagerd made installd's app a macOS container, named by its bundle id, which installd's
+           container_regenerate_uuid then refused (INVALID_CONTAINER_OBJECT: no app could be installed) */
+        else if (flavor == 30 && size >= 4) *(uint32_t *)(void *)b = PLATFORM_IOSSIMULATOR;
         return;
     }
     if (num != 202 || !a[0] || a[1] < 2 || !a[2] || !a[3]) return;
