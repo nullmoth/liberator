@@ -36,6 +36,28 @@ int a64_simdidx(a64 *s, uint32_t i) {
     /* The element size and the lane index come from one rule for every instruction in the group, integer
           and floating point alike — and for 16-bit elements the index steals Vm's top bit, so Vm is
           restricted to v0..v15 there. Getting this wrong reads the wrong lane of the wrong register. */
+    /* ───── FMLA, FMLS, FMUL, FMULX by element, half precision: size 00, the index H:L:M, Vm in v0..v15 ───── */
+    if (size == 0 && (opcode == 0x1 || opcode == 0x5 || opcode == 0x9)) {
+        unsigned hidx = (H << 2) | (L << 1) | M, hrm = B(i, 19, 16), lanes = scalar ? 1 : (Q ? 8u : 4u);
+        vreg t = (vreg){{0}};
+        for (unsigned l = 0; l < lanes; l++) {
+            _Float16 x, y, d, r, n_;
+            memcpy(&x, s->v[rn] + 2 * l, 2);
+            memcpy(&y, s->v[hrm] + 2 * hidx, 2);
+            memcpy(&d, s->v[rd] + 2 * l, 2);
+            if (opcode == 0x9) {
+                if (a64_fpnan2h(x, y, &n_)) r = n_;
+                else if (U && ((x == 0 && __builtin_isinf(y)) || (y == 0 && __builtin_isinf(x))))
+                    r = (__builtin_signbit(x) ^ __builtin_signbit(y)) ? (_Float16)-2 : (_Float16)2;   /* FMULX */
+                else r = x * y;
+            } else r = (_Float16)fma(opcode == 0x5 ? -(double)x : (double)x, (double)y, (double)d);   /* as fmah */
+            memcpy(t.b + 2 * l, &r, 2);
+        }
+        if (scalar) { memset(s->v[rd], 0, 16); memcpy(s->v[rd], t.b, 2); }
+        else vput(s, rd, &t, Q);
+        return A64_NEXT;
+    }
+
     unsigned eb, index, rm;
     switch (size) {
     case 1: eb = 2; index = (H << 2) | (L << 1) | M; rm = B(i, 19, 16); break;
@@ -49,7 +71,7 @@ int a64_simdidx(a64 *s, uint32_t i) {
 
     /* ───── the floating-point forms: FMLA, FMLS, FMUL, FMULX ───── */
     if (opcode == 0x1 || opcode == 0x5 || opcode == 0x9) {
-        if (size < 2) return A64_UNDEF;             /* the FP16 by-element forms are a separate table */
+        if (size < 2) return A64_UNDEF;             /* size 01 is not a floating-point size; 00 (FP16) is above */
         int dbl = (eb == 8);
         if (!scalar && dbl && !Q) return A64_UNDEF;
         unsigned lanes = scalar ? 1 : (Q ? 16u : 8u) / eb;
