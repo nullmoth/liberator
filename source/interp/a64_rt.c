@@ -18,6 +18,10 @@
 #include <unistd.h>
 #include <execinfo.h>
 #include <pthread.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#endif
 
 extern unsigned long __arm_text_base, __arm_text_size;
 extern unsigned char *a2x_pg_sealed;     /* host.c: 1 byte per 4 KiB guest page, 1 = sealed PROT_NONE */
@@ -406,6 +410,20 @@ static void a64_guest_trap_die(unsigned long pc, unsigned insn, unsigned long lr
     fprintf(a2x_errf(), "[host] GUEST TRAP %s at guest pc 0x%lx (insn 0x%08x) lr 0x%lx x0 0x%lx x1 0x%lx x16 0x%lx — "
             "the program's own assert; dying %s as arm64 does\n", is_brk ? "brk" : "udf", pc, insn, lr, x0, x1, x16,
             is_brk ? "SIGTRAP" : "SIGILL");
+    /* An assert usually leaves its message where x0 or x1 points (BaseBoard's _bs_set_crash_log_message, Swift's
+          fatalError). Read through the kernel so a bad pointer costs nothing. */
+#ifdef __APPLE__
+    for (int k = 0; k < 2; k++) {
+        unsigned long p = k ? x1 : x0;
+        if (p < 0x100000000UL) continue;
+        char msg[600]; mach_vm_size_t got = 0;
+        if (mach_vm_read_overwrite(mach_task_self(), (mach_vm_address_t)p, sizeof msg - 1, (mach_vm_address_t)(uintptr_t)msg, &got) != KERN_SUCCESS)
+            continue;
+        msg[got < sizeof msg ? got : sizeof msg - 1] = 0;
+        int n = 0; while (msg[n] && (msg[n] >= 32 || msg[n] == '\n' || msg[n] == '\t') && msg[n] < 127) n++;
+        if (n >= 8) fprintf(a2x_errf(), "[host]   x%d -> \"%.*s\"\n", k, n, msg);
+    }
+#endif
     fflush(a2x_errf());
 #if A2X_SLOTS
     /* the crash report's "Application Specific Information": the guest pc and the last functions learning compiled.
@@ -613,6 +631,35 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
                         whits++;
                         fprintf(a2x_errf(), "[watch] 0x%lx  x0=%lx x1=%lx x2=%lx x3=%lx x4=%lx x5=%lx x6=%lx x7=%lx x19=%lx x20=%lx x21=%lx x22=%lx x23=%lx x25=%lx errno=%d lr=%lx\n",
                                 s.pc, s.x[0], s.x[1], s.x[2], s.x[3], s.x[4], s.x[5], s.x[6], s.x[7], s.x[19], s.x[20], s.x[21], s.x[22], s.x[23], s.x[25], errno, s.x[30]);
+                        /* ARM2X86_INTERP_WATCH_STRINGS=1: the text reachable from x0 (two pointer hops), e.g. an NSException's
+                           name and reason at objc_exception_throw */
+                        static int wstr = -1;
+                        if (wstr < 0) wstr = getenv("ARM2X86_INTERP_WATCH_STRINGS") != 0;
+#ifdef __APPLE__
+                        if (wstr && s.x[0] > 0x100000000UL) {
+                            unsigned long lv1[12]; mach_vm_size_t got = 0;
+                            if (mach_vm_read_overwrite(mach_task_self(), s.x[0], sizeof lv1, (mach_vm_address_t)(uintptr_t)lv1, &got) == KERN_SUCCESS)
+                                for (int q = 1; q < 12; q++) {
+                                    unsigned long p1 = lv1[q] & 0x00ffffffffffffffUL;
+                                    if (p1 < 0x100000000UL || p1 > 0x7fffffffffffUL) continue;
+                                    unsigned char b2[256]; got = 0;
+                                    if (mach_vm_read_overwrite(mach_task_self(), p1, sizeof b2, (mach_vm_address_t)(uintptr_t)b2, &got) != KERN_SUCCESS) continue;
+                                    for (int hop = 0; hop < 2; hop++) {
+                                        int run = 0, st = 0;
+                                        for (int k = 0; k <= (int)sizeof b2; k++) {
+                                            if (k < (int)sizeof b2 && b2[k] >= 32 && b2[k] < 127) { if (!run) st = k; run++; continue; }
+                                            if (run >= 6) fprintf(a2x_errf(), "[watch]   x0[%d]%s: \"%.*s\"\n", q, hop ? "->ptr" : "", run, b2 + st);
+                                            run = 0;
+                                        }
+                                        if (hop) break;
+                                        /* CFString keeps long text out of line: a pointer at +16 */
+                                        unsigned long p2; memcpy(&p2, b2 + 16, 8); p2 &= 0x00ffffffffffffffUL;
+                                        if (p2 < 0x100000000UL || p2 > 0x7fffffffffffUL) break;
+                                        if (mach_vm_read_overwrite(mach_task_self(), p2, sizeof b2, (mach_vm_address_t)(uintptr_t)b2, &got) != KERN_SUCCESS) break;
+                                    }
+                                }
+                        }
+#endif
                         /* ARM2X86_INTERP_WATCH_MEM=N (0-30): also the 64 bytes x<N> points at */
                         static int wmem = -2;
                         if (wmem == -2) { const char *e = getenv("ARM2X86_INTERP_WATCH_MEM"); wmem = e ? atoi(e) : -1; }

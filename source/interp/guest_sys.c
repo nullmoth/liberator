@@ -22,6 +22,8 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <mach/mach_time.h>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
 #include "a64i.h"
 
 extern int a2x_raw_syscall(unsigned long num, const unsigned long a[8], unsigned long out[2]);
@@ -191,6 +193,214 @@ void a2x_fg_open_log(const char *pattern) {
     a2x_set_errfd(hi);
 }
 
+/* ── process identity ─────────────────────────────────────────────────────────────────────────────────────────────
+   To the kernel every guest is this host, and iOS asks the kernel who a process is: Foundation's main bundle came out as
+   this host's folder (proc_pidpath), so SpringBoard read no BSServiceDomains from its Info.plist and stopped, and
+   processName was "a2xhost-fg". Each guest publishes its program in /tmp/a2x-fg/<pid> (with the process's start time, so
+   a reused pid is not believed), and the answers of proc_info (path, bsdinfo, short bsdinfo) and sysctl (KERN_PROC,
+   KERN_PROCARGS2) are corrected for any pid found there. */
+#include <sys/stat.h>
+#include <sys/sysctl.h>
+#include <sys/mman.h>
+#include <arpa/inet.h>
+#include <mach-o/loader.h>
+#include <libproc.h>
+static char g_fg_path[1024];
+
+static int real_start(int pid, uint64_t *sec, uint64_t *usec) {
+    struct proc_bsdinfo bi;
+    if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bi, sizeof bi) != (int)sizeof bi) return 0;
+    *sec = bi.pbi_start_tvsec; *usec = bi.pbi_start_tvusec;
+    return 1;
+}
+
+void a2x_fg_identity(const char *path) {
+    snprintf(g_fg_path, sizeof g_fg_path, "%s", path);
+    uint64_t sec, usec;
+    if (!real_start(getpid(), &sec, &usec)) return;
+    mkdir("/tmp/a2x-fg", 01777); chmod("/tmp/a2x-fg", 01777);
+    char fn[64]; snprintf(fn, sizeof fn, "/tmp/a2x-fg/%d", (int)getpid());
+    FILE *f = fopen(fn, "w");
+    if (f) { fprintf(f, "%s\n%llu %llu\n", path, (unsigned long long)sec, (unsigned long long)usec); fclose(f); }
+}
+
+/* the guest program of pid, if it is one of ours */
+static int fg_path_of(int pid, char *out, size_t n) {
+    if (pid == getpid() || pid == 0) { if (!g_fg_path[0]) return 0; snprintf(out, n, "%s", g_fg_path); return 1; }
+    char fn[64], line[1100]; snprintf(fn, sizeof fn, "/tmp/a2x-fg/%d", pid);
+    FILE *f = fopen(fn, "r");
+    if (!f) return 0;
+    unsigned long long sec = 0, usec = 0;
+    int ok = fgets(line, sizeof line, f) && fscanf(f, "%llu %llu", &sec, &usec) == 2;
+    fclose(f);
+    if (!ok) return 0;
+    line[strcspn(line, "\n")] = 0;
+    uint64_t rs, ru;
+    if (!real_start(pid, &rs, &ru) || rs != sec || ru != usec) return 0;
+    snprintf(out, n, "%s", line);
+    return 1;
+}
+
+static void put_name(char *dst, size_t n, const char *path) {   /* a NUL-padded name field: the program's own name */
+    const char *b = strrchr(path, '/'); b = b ? b + 1 : path;
+    memset(dst, 0, n);
+    strncpy(dst, b, n);
+}
+
+/* after a successful proc_info or sysctl: the identity of our guests as theirs. pre = what the call was given. */
+static void fix_identity(long num, const unsigned long a[8], unsigned long cap) {
+    char path[1100];
+    if (num == 336 && a[0] == 2 && a[4]) {                     /* proc_info(PROC_INFO_CALL_PIDINFO, pid, flavor, arg, buf, size) */
+        int pid = (int)a[1]; unsigned long flavor = a[2], size = a[5];
+        char *b = (char *)(uintptr_t)a[4];
+        if (!fg_path_of(pid, path, sizeof path)) return;
+        if (flavor == PROC_PIDPATHINFO && size) { snprintf(b, size, "%s", path); }
+        else if ((flavor == PROC_PIDTBSDINFO || flavor == PROC_PIDTASKALLINFO) && size >= sizeof(struct proc_bsdinfo)) {
+            put_name(b + offsetof(struct proc_bsdinfo, pbi_comm), MAXCOMLEN, path);
+            put_name(b + offsetof(struct proc_bsdinfo, pbi_name), 2 * MAXCOMLEN, path);
+        } else if (flavor == PROC_PIDT_SHORTBSDINFO && size >= sizeof(struct proc_bsdshortinfo))
+            put_name(b + offsetof(struct proc_bsdshortinfo, pbsi_comm), MAXCOMLEN, path);
+        return;
+    }
+    if (num != 202 || !a[0] || a[1] < 2 || !a[2] || !a[3]) return;
+    const int *name = (const int *)(uintptr_t)a[0];
+    size_t *lenp = (size_t *)(uintptr_t)a[3];
+    char *buf = (char *)(uintptr_t)a[2];
+    if (name[0] != CTL_KERN) return;
+    if (name[1] == KERN_PROC) {                                /* kinfo_proc records: p_comm */
+        for (size_t o = 0; o + sizeof(struct kinfo_proc) <= *lenp; o += sizeof(struct kinfo_proc)) {
+            struct kinfo_proc *k = (struct kinfo_proc *)(void *)(buf + o);
+            if (fg_path_of(k->kp_proc.p_pid, path, sizeof path)) put_name(k->kp_proc.p_comm, MAXCOMLEN + 1, path);
+        }
+    } else if (name[1] == KERN_PROCARGS2 && a[1] >= 3 && *lenp > 4) {   /* argc, the exec path, its padding, argv, env */
+        if (!fg_path_of(name[2], path, sizeof path)) return;
+        size_t used = *lenp, oldp = 4 + strnlen(buf + 4, used - 4);
+        size_t pad = oldp; while (pad < used && !buf[pad]) pad++;     /* the start of argv */
+        size_t np = strlen(path), head = 4 + np + 1, rest = used - pad;
+        if (head + rest > cap) return;                          /* no room for the longer path: leave the kernel's */
+        memmove(buf + head, buf + pad, rest);
+        memcpy(buf + 4, path, np + 1);
+        *lenp = head + rest;
+    }
+}
+
+/* ── code-signing identity ─────────────────────────────────────────────────────────────────────────────────────────
+   Entitlements, signing identifier, team and cdhash are the kernel's answer for this host's own signature too:
+   containermanagerd told lsd NOT_ENTITLED_FOR_OPERATION and lsd stopped ("Error getting container url"). For one of our
+   guests, csops and csops_audittoken answer from the guest program's own embedded signature, in the kernel's formats
+   (csops_copy_token: an 8-byte header, ERANGE with the needed length when the buffer is short). */
+#include <CommonCrypto/CommonDigest.h>
+#include <fcntl.h>
+struct gsig { char path[1024]; unsigned char *ents, *der; uint32_t nents, nder; char ident[256], team[64]; unsigned char cdhash[20]; int ok; };
+
+static uint32_t be32(const unsigned char *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
+
+static int load_sig(const char *path, struct gsig *g) {
+    memset(g, 0, sizeof *g);
+    snprintf(g->path, sizeof g->path, "%s", path);
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return 0;
+    struct stat st;
+    if (fstat(fd, &st) || st.st_size < 4096) { close(fd); return 0; }
+    unsigned char *m = mmap(0, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (m == MAP_FAILED) return 0;
+    size_t sz = (size_t)st.st_size, base = 0;
+    if (be32(m) == 0xcafebabe || be32(m) == 0xcafebabf) {          /* fat: the arm64 slice */
+        int wide = be32(m) == 0xcafebabf; uint32_t n = be32(m + 4);
+        for (uint32_t i = 0; i < n && i < 16; i++) {
+            const unsigned char *e = m + 8 + i * (wide ? 32 : 20);
+            if (be32(e) == 0x0100000c) { base = wide ? ((size_t)be32(e + 8) << 32 | be32(e + 12)) : be32(e + 8); break; }
+        }
+    }
+    const struct mach_header_64 *mh = (const void *)(m + base);
+    if (base >= sz || mh->magic != MH_MAGIC_64) { munmap(m, sz); return 0; }
+    const struct load_command *lc = (const void *)(mh + 1);
+    uint32_t off = 0, len = 0;
+    for (uint32_t i = 0; i < mh->ncmds; i++, lc = (const void *)((const char *)lc + lc->cmdsize))
+        if (lc->cmd == LC_CODE_SIGNATURE) { off = ((const struct linkedit_data_command *)lc)->dataoff; len = ((const struct linkedit_data_command *)lc)->datasize; }
+    if (!off || base + off + len > sz) { munmap(m, sz); return 0; }
+    const unsigned char *sb = m + base + off;
+    if (be32(sb) != 0xfade0cc0) { munmap(m, sz); return 0; }
+    uint32_t count = be32(sb + 8);
+    const unsigned char *best = 0; int bestht = -1;
+    for (uint32_t i = 0; i < count && i < 64; i++) {
+        uint32_t type = be32(sb + 12 + i * 8), bo = be32(sb + 16 + i * 8);
+        if (bo + 8 > len) continue;
+        const unsigned char *b = sb + bo; uint32_t bl = be32(b + 4);
+        if (bo + bl > len) continue;
+        if (type == 5 && be32(b) == 0xfade7171) { g->ents = malloc(bl); memcpy(g->ents, b, bl); g->nents = bl; }
+        else if (type == 7 && be32(b) == 0xfade7172) { g->der = malloc(bl); memcpy(g->der, b, bl); g->nder = bl; }
+        else if ((type == 0 || (type >= 0x1000 && type < 0x1005)) && be32(b) == 0xfade0c02 && b[37] > bestht) { best = b; bestht = b[37]; }
+    }
+    if (best) {
+        uint32_t bl = be32(best + 4), ver = be32(best + 8), io = be32(best + 20);
+        if (io < bl) snprintf(g->ident, sizeof g->ident, "%s", (const char *)best + io);
+        if (ver >= 0x20200) { uint32_t to = be32(best + 48); if (to && to < bl) snprintf(g->team, sizeof g->team, "%s", (const char *)best + to); }
+        unsigned char h[CC_SHA256_DIGEST_LENGTH];
+        if (bestht == 1) CC_SHA1(best, bl, h); else CC_SHA256(best, bl, h);
+        memcpy(g->cdhash, h, 20);
+        g->ok = 1;
+    }
+    munmap(m, sz);
+    return g->ok;
+}
+
+static struct gsig *sig_of(int pid) {
+    static struct gsig cache[16]; static int next;
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    char path[1100];
+    if (!fg_path_of(pid, path, sizeof path)) return 0;
+    pthread_mutex_lock(&mu);
+    struct gsig *r = 0;
+    for (int i = 0; i < 16; i++) if (cache[i].ok && !strcmp(cache[i].path, path)) { r = &cache[i]; break; }
+    if (!r) {
+        struct gsig *g = &cache[next++ & 15];
+        free(g->ents); free(g->der);
+        if (load_sig(path, g)) r = g;
+    }
+    pthread_mutex_unlock(&mu);
+    return r;
+}
+
+/* the kernel's csops_copy_token: 1 = handled (out set), 0 = leave the call to the kernel */
+static int copy_token(const unsigned char *blob, uint32_t len, unsigned long uaddr, unsigned long usize, unsigned long out[2], int *failed) {
+    unsigned char fake[8] = { 0 };
+    if (usize < sizeof fake) { *failed = 1; out[0] = ERANGE; return 1; }
+    if (!blob) { memcpy((void *)(uintptr_t)uaddr, fake, 8); *failed = 0; out[0] = 0; return 1; }
+    if (usize < len) {
+        uint32_t l = htonl(len); memcpy(fake + 4, &l, 4);
+        memcpy((void *)(uintptr_t)uaddr, fake, 8); *failed = 1; out[0] = ERANGE; return 1;
+    }
+    memcpy((void *)(uintptr_t)uaddr, blob, len); *failed = 0; out[0] = 0; return 1;
+}
+
+/* csops(pid, ops, uaddr, usize) / csops_audittoken(pid, ops, uaddr, usize, token): 1 = answered here */
+static int fg_csops(const unsigned long a[8], unsigned long out[2], int *failed) {
+    int pid = (int)a[0]; unsigned long ops = a[1], uaddr = a[2], usize = a[3];
+    if (ops != 5 && ops != 7 && ops != 11 && ops != 14 && ops != 16) return 0;
+    struct gsig *g = sig_of(pid);
+    if (!g || !uaddr) return 0;
+    switch (ops) {
+    case 5:                                                       /* CS_OPS_CDHASH */
+        if (usize < 20) { *failed = 1; out[0] = ERANGE; return 1; }
+        memcpy((void *)(uintptr_t)uaddr, g->cdhash, 20); *failed = 0; out[0] = 0; return 1;
+    case 7: return copy_token(g->ents, g->nents, uaddr, usize, out, failed);       /* CS_OPS_ENTITLEMENTS_BLOB */
+    case 16: return copy_token(g->der, g->nder, uaddr, usize, out, failed);        /* CS_OPS_DER_ENTITLEMENTS_BLOB */
+    case 11: case 14: {                                           /* CS_OPS_IDENTITY / CS_OPS_TEAMID */
+        const char *id = ops == 11 ? g->ident : g->team;
+        unsigned char fake[8] = { 0 };
+        if (usize < 8) { *failed = 1; out[0] = ERANGE; return 1; }
+        if (!id[0]) { memcpy((void *)(uintptr_t)uaddr, fake, 8); *failed = 0; out[0] = 0; return 1; }
+        uint32_t n = (uint32_t)strlen(id) + 1, l = htonl(n + 8);
+        memcpy(fake + 4, &l, 4); memcpy((void *)(uintptr_t)uaddr, fake, 8);
+        if (usize < 8 + n) { *failed = 1; out[0] = ERANGE; return 1; }
+        memcpy((void *)(uintptr_t)(uaddr + 8), id, n); *failed = 0; out[0] = 0; return 1;
+    }
+    }
+    return 0;
+}
+
 static void finish(a64 *s, int failed, const unsigned long out[2]) {
     s->x[0] = out[0];
     s->x[1] = out[1];
@@ -239,6 +449,20 @@ void a2x_guest_svc(a64 *s) {
             fprintf(stderr, "[guest stderr] %.*s%s", (int)(a[2] > 2000 ? 2000 : a[2]), (const char *)(uintptr_t)a[1],
                     a[2] && ((const char *)(uintptr_t)a[1])[a[2] - 1] == '\n' ? "" : "\n");
         }
+        if ((num == 328 && a[1] == 6) || (num == 37 && a[1] == 6 && (long)a[0] == getpid())) {
+            /* __pthread_kill / kill with SIGABRT: the guest is calling abort(). Its frame-pointer chain says from where. */
+            fprintf(stderr, "[fullguest] SIGABRT raised by the guest at pc 0x%llx lr 0x%llx; frames:", (unsigned long long)s->pc - 4,
+                    (unsigned long long)s->x[30]);
+            unsigned long fp = s->x[29];
+            for (int k = 0; k < 24 && fp > 0x100000000UL && !(fp & 7); k++) {
+                unsigned long w[2]; mach_vm_size_t got = 0;
+                if (mach_vm_read_overwrite(mach_task_self(), fp, 16, (mach_vm_address_t)(uintptr_t)w, &got) != KERN_SUCCESS) break;
+                fprintf(stderr, " 0x%lx", w[1]);
+                if (w[0] <= fp) break;
+                fp = w[0];
+            }
+            fprintf(stderr, "\n");
+        }
         if (num == 520 || num == 521) {             /* terminate/abort_with_payload: the guest's own last words */
             const char *why = (const char *)(uintptr_t)a[4];
             fprintf(stderr, "[fullguest] %s namespace %lu code %#lx: %s\n", num == 521 ? "abort_with_payload" : "terminate_with_payload",
@@ -276,7 +500,17 @@ void a2x_guest_svc(a64 *s) {
     }
     if (trace_svc()) fprintf(stderr, "[fullguest] svc %ld(%#lx, %#lx, %#lx) -> at pc 0x%llx\n", num, a[0], a[1], a[2],
                              (unsigned long long)s->pc - 4);
+    if (num == 169 || num == 170) {                     /* csops, csops_audittoken: a guest's own signature */
+        int f = 0;
+        if (fg_csops(a, out, &f)) {
+            if (trace_svc()) fprintf(stderr, "[fullguest] csops(%ld, %lu) answered for the guest: %s\n", (long)a[0], a[1], f ? "error" : "ok");
+            finish(s, f, out);
+            return;
+        }
+    }
+    unsigned long cap = (num == 202 && a[3]) ? *(const size_t *)(uintptr_t)a[3] : 0;   /* sysctl: the buffer's room */
     int failed = a2x_raw_syscall(cls, a, out);
+    if (!failed && (num == 336 || num == 202)) fix_identity(num, a, cap);
     if ((failed && out[0] == 35) || ((num == 515 || num == 544) && (long)out[0] == -35)) {   /* EDEADLK, from anything */
         unsigned long tsd3 = s->tsd ? *(const unsigned long *)(uintptr_t)(s->tsd + 0x18) : 0, self = 0;
         __asm__ volatile("movq %%gs:0x18, %0" : "=r"(self));

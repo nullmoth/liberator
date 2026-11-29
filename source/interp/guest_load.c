@@ -430,6 +430,7 @@ static char **exec_env(void) {
 }
 
 int a2x_fullguest_main(const char *gpath, int gargc, char **gargv, char **envp) {
+    { extern void a2x_fg_identity(const char *path); a2x_fg_identity(gpath); }   /* guest_sys.c: who this process is */
     char **kenv = envp;                         /* the vector exec built: the apple strings follow its terminator */
     { char **ee = exec_env(); if (ee) envp = ee; }
     extern void a2x_fg_open_log(const char *pattern);
@@ -516,7 +517,7 @@ int a2x_fullguest_main(const char *gpath, int gargc, char **gargv, char **envp) 
     note((unsigned long)stk, STACK_SIZE);
     char *top = (char *)stk + STACK_SIZE;
     int nenv = 0; while (envp[nenv]) nenv++;
-    char **sargv = malloc(sizeof(char *) * (gargc + 1)), **senv = malloc(sizeof(char *) * (nenv + 5)), *sapple[32];
+    char **sargv = malloc(sizeof(char *) * (gargc + 1)), **senv = malloc(sizeof(char *) * (nenv + 6)), *sapple[32];
     char rootenv[4200], ep[4200];
     for (int i = 0; i < gargc; i++) sargv[i] = put_str(&top, gargv[i]);
     int ne = 0;
@@ -525,9 +526,19 @@ int a2x_fullguest_main(const char *gpath, int gargc, char **gargv, char **envp) 
     /* the host's own DYLD_* and A2X_* stay out; A2X_SIMENV_X=v reaches the guest as X=v (DYLD_PRINT_* for dyld_sim's
        own logging, without the host's dyld printing too) */
     if (getenv("ARM2X86_FG_ECHO_STDERR")) senv[ne++] = put_str(&top, "OS_ACTIVITY_DT_MODE=YES");   /* guest_sys.c */
+    /* THE PROGRAM'S OWN PATH FOR CoreFoundation. The kernel knows this process as this host, and CFBundle's main bundle
+       followed it: SpringBoard read no BSServiceDomains from its Info.plist ("must have a valid domain for
+       com.apple.frontboard.system-service", Domains = (empty)). CFProcessPath is CF's own override; a2x_fg_exec_rewrite
+       keeps it out of the children, which get their own here. */
+    {
+        char cpp[4200];
+        snprintf(cpp, sizeof cpp, "CFProcessPath=%s", gpath);
+        senv[ne++] = put_str(&top, cpp);
+    }
     for (int i = 0; i < nenv; i++) {
         if (!strncmp(envp[i], "A2X_SIMENV_", 11)) senv[ne++] = put_str(&top, envp[i] + 11);
-        else if (strncmp(envp[i], "A2X_", 4) && strncmp(envp[i], "DYLD_", 5)) senv[ne++] = put_str(&top, envp[i]);
+        else if (strncmp(envp[i], "A2X_", 4) && strncmp(envp[i], "DYLD_", 5) && strncmp(envp[i], "CFProcessPath=", 14))
+            senv[ne++] = put_str(&top, envp[i]);
     }
     /* THE APPLE STRINGS. The kernel puts more after the environment than the executable's path, and the guest's libSystem
        initializers read them: libpthread stops with "Token from the kernel is 0" without ptr_munge, libc takes its stack
@@ -720,7 +731,8 @@ int a2x_fg_exec_rewrite(a64 *s, long num) {
     if (!out) return 0;
     int k = 0;
     for (int i = 0; i < ne; i++)
-        if (strncmp(env[i], "A2X_GUEST=", 10) && strncmp(env[i], "A2X_FULLGUEST", 13) && strncmp(env[i], "A2X_SIM_ROOT=", 13))
+        if (strncmp(env[i], "A2X_GUEST=", 10) && strncmp(env[i], "A2X_FULLGUEST", 13) && strncmp(env[i], "A2X_SIM_ROOT=", 13) &&
+            strncmp(env[i], "CFProcessPath=", 14))
             out[k++] = env[i];
     char *g = malloc(strlen(path) + 16), *r = malloc(strlen(g_root) + 16);
     sprintf(g, "A2X_GUEST=%s", path);
