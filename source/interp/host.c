@@ -2321,6 +2321,11 @@ void a2x_stop_objc(const char *sel, const char *cls) { g_stop_sel = sel; g_stop_
 static void fault(int sig, siginfo_t *si, void *uc) {
     /* a native caller entering guest code is not a crash: it is a call that needs the interpreter */
     unsigned long fa = si ? (unsigned long)(uintptr_t)si->si_addr : 0;
+#if A2X_SLOTS
+    extern int slot_lazy; extern int slot_lazy_fault(unsigned long);
+    /* a lazy image's slots, run into for the first time (a64slot.c slot_lazy): converted now, and the access runs again */
+    if ((sig == SIGSEGV || sig == SIGBUS) && slot_lazy && fa) { if (slot_lazy_fault(fa)) return; }
+#endif
     { extern void a2x_exc_front_tick(void); a2x_exc_front_tick(); }   /* exc_front.c: the host's port ahead of a program's exception handler */
     if (a2x_sse_align_fixup(uc)) return;
     fault_lowstack_check(sig, fa, uc);   /* 11-02 1102g diag (patch_lowstack.py) */

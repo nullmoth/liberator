@@ -196,7 +196,18 @@ static void a2x_slots_init(void) {
       slot_learn = le ? atoi(le) > 0 : file_learn >= 0 ? file_learn > 0 : 1;
       if (slot_learn) slot_func_bounds = a2x_func_bounds;
       if (ht && atoi(ht) > 0) slot_hot_threshold = atoi(ht); }
-    if (on) fprintf(a2x_errf(), "[slots] on, options %d, %d code sections noted\n", slot_opt, a2x_nsr);
+    /* A2X_FG_SLOTS=<part of a program's path>,...: in full-guest mode, the slots for those programs, lazily (a64slot.c
+       slot_lazy): their images are found as they first run (a2x_fg_code_range) and converted a page at a time. The
+       simulator's busy processes are worth it (SpringBoard's work is the wait after a fold); a hundred idle daemons
+       are not worth the memory. */
+    { extern int a2x_fullguest_on(void); extern const char *a2x_fg_program(void);
+      const char *fl = getenv("A2X_FG_SLOTS"), *me = a2x_fg_program();
+      if (fl && fl[0] && a2x_fullguest_on() && me) {
+          char b[1024]; snprintf(b, sizeof b, "%s", fl);
+          for (char *sv = 0, *t = strtok_r(b, ",", &sv); t; t = strtok_r(0, ",", &sv))
+              if (t[0] && strstr(me, t)) { on = 1; slot_lazy = 1; a2x_sl_lo = 0x100000000ul; a2x_sl_hi = 0x400000000ul; break; }
+      } }
+    if (on) fprintf(a2x_errf(), "[slots] on%s, options %d, %d code sections noted\n", slot_lazy ? " (lazy)" : "", slot_opt, a2x_nsr);
     slot_census = getenv("ARM2X86_SLOTS_CENSUS") != 0;
     __atomic_store_n(&a2x_slots_on, on, __ATOMIC_RELEASE);
 }
@@ -213,6 +224,18 @@ static uint64_t a2x_slots_try(a64 *s) {
     if (r != SLOT_NONE) return r;
     int n = __atomic_load_n(&a2x_nsr, __ATOMIC_ACQUIRE), hit = -1;
     for (int i = 0; i < n; i++) if (pc - a2x_sr[i].lo < a2x_sr[i].hi - a2x_sr[i].lo) { hit = i; break; }
+    if (hit < 0 && slot_lazy) {
+        /* lazy: an image nobody noted yet - the cache's or a library's code range, from guest_load.c. A page that is
+           no image's (a trampoline in the heap) is remembered per thread, so the interpreter does not ask on every step. */
+        static __thread unsigned long notcode;
+        extern int a2x_fg_code_range(unsigned long pc, unsigned long *lo, unsigned long *hi);
+        unsigned long lo, hi;
+        if ((pc >> 12) == notcode) return SLOT_NONE;
+        if (!a2x_fg_code_range(pc, &lo, &hi)) { notcode = pc >> 12; return SLOT_NONE; }
+        a2x_slots_note(lo, hi);
+        n = __atomic_load_n(&a2x_nsr, __ATOMIC_ACQUIRE);
+        for (int i = 0; i < n; i++) if (pc - a2x_sr[i].lo < a2x_sr[i].hi - a2x_sr[i].lo) { hit = i; break; }
+    }
     if (hit < 0 || __atomic_load_n(&a2x_sr[hit].state, __ATOMIC_ACQUIRE)) return SLOT_NONE;
     pthread_mutex_lock(&a2x_slots_mu);
     if (!a2x_sr[hit].state) {
@@ -233,6 +256,8 @@ static void a2x_slots_report(void) {
             (unsigned long long)t.runs, (unsigned long long)t.helper, (unsigned long long)t.ilookup,
             (unsigned long long)t.k_template, (unsigned long long)t.k_helper, (unsigned long long)t.k_exit,
             (unsigned long long)t.overflow);
+    if (slot_lazy) fprintf(a2x_errf(), "[slots] lazy: %llu images reserved, %llu pages converted\n",
+                           (unsigned long long)t.lazy_images, (unsigned long long)t.lazy_pages);
     { struct slot_learnst L; slot_learn_stats(&L);
       fprintf(a2x_errf(), "[slots] learning: hot %llu skills %llu failed %llu no-bounds %llu too-big %llu labels patched %llu\n",
               (unsigned long long)L.hot, (unsigned long long)L.skills, (unsigned long long)L.failed,

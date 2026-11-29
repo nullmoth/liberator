@@ -70,7 +70,8 @@ static pthread_mutex_t g_sa_mu = PTHREAD_MUTEX_INITIALIZER;
 unsigned long a2x_guest_main_tsd;       /* guest_load.c: for a signal taken on a thread that never ran the guest */
 
 static int host_owned(int sig) {
-    return sig == SIGSEGV || sig == SIGBUS || sig == SIGILL || sig == SIGTRAP || sig == SIGABRT;
+    extern int a2x_prof_on;                     /* guest_load.c: A2X_PROF's ticks */
+    return sig == SIGSEGV || sig == SIGBUS || sig == SIGILL || sig == SIGTRAP || sig == SIGABRT || (sig == SIGPROF && a2x_prof_on);
 }
 
 extern int __arm2x86_interp_run(unsigned long target, unsigned long *xs, unsigned char *vs);

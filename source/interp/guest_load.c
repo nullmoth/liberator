@@ -40,6 +40,8 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
+#include <signal.h>
+#include <sys/time.h>
 #include <unistd.h>
 #include <libkern/OSAtomic.h>
 #include <mach-o/dyld.h>
@@ -89,6 +91,73 @@ static long arm64_slice(int fd) {
 
 /* maps every segment but __PAGEZERO at vmaddr + slide (MAP_FIXED, inside the guest range); returns the header's
    address, or 0. Nothing is bound or rebased: dyld_sim does that for the program, and for itself. */
+/* CODE RANGES FOR THE SLOT TRANSLATOR (a64_rt.c, lazy slots): where an address that runs belongs. The shared cache's
+   images by their __TEXT (a table built once, sorted, searched by halves), and code mapped outside it: the program,
+   dyld_sim, a library that is not in the cache. */
+static struct { unsigned long lo, hi; } g_code[256];
+static int g_ncode;
+static void fg_code_add(unsigned long lo, unsigned long n) {
+    if (g_ncode < 256) { g_code[g_ncode].lo = lo; g_code[g_ncode].hi = lo + n; __atomic_store_n(&g_ncode, g_ncode + 1, __ATOMIC_RELEASE); }
+}
+static unsigned long g_cache_hdr;
+static int fg_readable(unsigned long a, unsigned long n);
+struct crange { unsigned long lo, hi; };
+static int crange_cmp(const void *a, const void *b) {
+    const struct crange *x = a, *y = b;
+    return x->lo < y->lo ? -1 : x->lo > y->lo;
+}
+int a2x_fg_code_range(unsigned long pc, unsigned long *lo, unsigned long *hi) {
+    for (int i = 0, n = __atomic_load_n(&g_ncode, __ATOMIC_ACQUIRE); i < n; i++)
+        if (pc - g_code[i].lo < g_code[i].hi - g_code[i].lo) { *lo = g_code[i].lo; *hi = g_code[i].hi; return 1; }
+    static struct crange *tab;
+    static int ntab;
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    if (!__atomic_load_n(&tab, __ATOMIC_ACQUIRE)) {
+        if (!g_cache_hdr) return 0;
+        pthread_mutex_lock(&mu);
+        if (!tab) {
+            const unsigned char *h = (const unsigned char *)g_cache_hdr;
+            uint32_t off, cnt, moff; uint64_t m0;
+            memcpy(&off, h + 0x1c0, 4); memcpy(&cnt, h + 0x1c4, 4);
+            if (!cnt) { memcpy(&off, h + 24, 4); memcpy(&cnt, h + 28, 4); }
+            memcpy(&moff, h + 16, 4); memcpy(&m0, h + moff, 8);
+            unsigned long slide = g_cache_hdr - (unsigned long)m0;
+            struct crange *t = calloc(cnt + 1, sizeof *t);
+            int k = 0;
+            for (uint32_t i = 0; t && i < cnt; i++) {
+                uint64_t ia; memcpy(&ia, h + off + 32 * i, 8);
+                unsigned long mh = (unsigned long)ia + slide;
+                if (!fg_readable(mh, sizeof(struct mach_header_64))) continue;
+                const struct mach_header_64 *m = (const void *)mh;
+                if (m->magic != 0xfeedfacf || !fg_readable(mh, sizeof *m + m->sizeofcmds)) continue;
+                const unsigned char *lc = (const unsigned char *)(m + 1);
+                for (uint32_t c = 0; c < m->ncmds; c++, lc += ((const struct load_command *)lc)->cmdsize) {
+                    const struct segment_command_64 *sg = (const void *)lc;
+                    if (sg->cmd == LC_SEGMENT_64 && !strcmp(sg->segname, "__TEXT")) {
+                        t[k].lo = (unsigned long)sg->vmaddr + slide; t[k].hi = t[k].lo + (unsigned long)sg->vmsize; k++;
+                        break;
+                    }
+                }
+            }
+            if (t) qsort(t, (size_t)k, sizeof *t, crange_cmp);
+            ntab = k;
+            __atomic_store_n(&tab, t, __ATOMIC_RELEASE);
+            T("slots: %d cache images by their __TEXT\n", k);
+        }
+        pthread_mutex_unlock(&mu);
+        if (!tab) return 0;
+    }
+    int a = 0, b = ntab - 1;
+    while (a <= b) {
+        int c = (a + b) / 2;
+        if (pc < tab[c].lo) b = c - 1;
+        else if (pc >= tab[c].hi) a = c + 1;
+        else { *lo = tab[c].lo; *hi = tab[c].hi; return 1; }
+    }
+    return 0;
+}
+static char g_program[1024];
+const char *a2x_fg_program(void) { return g_program[0] ? g_program : 0; }
 static unsigned long map_image(const char *path, unsigned long slide, unsigned long *vmlo, unsigned long *vmhi) {
     int fd = open(path, O_RDONLY);
     if (fd < 0) { fprintf(stderr, "[fullguest] %s: %s\n", path, strerror(errno)); return 0; }
@@ -118,6 +187,7 @@ static unsigned long map_image(const char *path, unsigned long slide, unsigned l
            writable or read-only itself where it rebases */
         if (!(s->initprot & 2)) mprotect(m, s->vmsize, prot ? prot : PROT_READ);
         note(at, s->vmsize);
+        if (s->initprot & 4) fg_code_add(at, s->vmsize);
         if (s->fileoff == 0 && s->filesize) header = at;
         if (at < lo) lo = at;
         if (at + s->vmsize > hi) hi = at + s->vmsize;
@@ -193,7 +263,6 @@ static void rereserve(unsigned long a, unsigned long n) {
    as soon as the cache's mapping that holds them is in, before any of it has run. The /125 is a umulh with
    0x0624dd2f1a9fbe77 built in a register (movz + 3 movk), then sub, add .. lsr #1, lsr #6; the x3 is add Xd, Xn, Xn,
    lsl #1 just before or just after. */
-static unsigned long g_cache_hdr;
 static int g_ticks_done;
 static int fg_readable(unsigned long a, unsigned long n) {
     mach_vm_address_t r = a;
@@ -263,6 +332,7 @@ static void fg_swift_ticks(void) {
 }
 static void *fg_mmap(void *addr, size_t len, int prot, int flags, int fd, off_t off) {
     unsigned long a = (unsigned long)addr;
+    int want_x = (prot & PROT_EXEC) != 0;
     if (prot & PROT_EXEC) prot = (prot & ~PROT_EXEC) | PROT_READ;   /* the interpreter reads code; it never runs natively */
     pthread_mutex_lock(&g_almu);
     if (!(flags & MAP_FIXED) && (!a || !in_range(a, len) || overlaps(a, len))) { a = carve(len); flags |= MAP_FIXED; }
@@ -280,6 +350,10 @@ static void *fg_mmap(void *addr, size_t len, int prot, int flags, int fd, off_t 
         if (moff + 16 <= len && len >= m0n) g_cache_hdr = (unsigned long)r;
     }
     if (r != MAP_FAILED && fd >= 0) fg_swift_ticks();
+    if (r != MAP_FAILED && fd >= 0 && want_x) {           /* a library outside the cache: its own code range */
+        char fp[1024];
+        if (fcntl(fd, F_GETPATH, fp) == 0 && !strstr(fp, "dyld_sim_shared_cache")) fg_code_add((unsigned long)r, len);
+    }
     return r;
 }
 static int fg_open(const char *path, int flags, int mode) { int r = open(path, flags, mode); T("open(%s) = %d\n", path, r); return r; }
@@ -552,8 +626,42 @@ static char **exec_env(void) {
     return env;
 }
 
+/* A2X_PROF=<file, %d = pid> [A2X_PROF_ONLY=<part of the program's path>]: a sampling profile. Every millisecond of
+   the process's CPU (ITIMER_PROF) the thread that was running writes two words: the guest pc it was at and the host pc
+   the interpreter was at. /usr/bin/sample cannot do it here (on 27 it is arm64, itself a guest of the mac host). The
+   guest pcs say which iOS code the time went to (fgsim/cachedis.py names them), the host pcs which part of the
+   interpreter (nm). SIGPROF is the host's while this is on (guest_sys.c host_owned). */
+int a2x_prof_on;
+static int g_prof_fd = -1;
+static void prof_tick(int sig, siginfo_t *si, void *ucv) {
+    (void)sig; (void)si;
+    extern __thread const a64 *a64_cur_state;
+    const a64 *s = a64_cur_state;
+    const ucontext_t *uc = ucv;
+    uint64_t r[2] = { s ? s->pc : 0, uc && uc->uc_mcontext ? uc->uc_mcontext->__ss.__rip : 0 };
+    int e = errno;
+    (void)!write(g_prof_fd, r, sizeof r);
+    errno = e;
+}
+static void prof_start(const char *gpath) {
+    const char *p = getenv("A2X_PROF"), *only = getenv("A2X_PROF_ONLY");
+    if (!p || !p[0] || (only && only[0] && !strstr(gpath, only))) return;
+    char path[1024];
+    snprintf(path, sizeof path, p, getpid());
+    g_prof_fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0644);
+    if (g_prof_fd < 0) return;
+    a2x_prof_on = 1;
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = prof_tick; sa.sa_flags = SA_SIGINFO | SA_RESTART;
+    sigaction(SIGPROF, &sa, 0);
+    struct itimerval it = { { 0, 1000 }, { 0, 1000 } };
+    setitimer(ITIMER_PROF, &it, 0);
+}
 int a2x_fullguest_main(const char *gpath, int gargc, char **gargv, char **envp) {
     { extern void a2x_fg_identity(const char *path); a2x_fg_identity(gpath); }   /* guest_sys.c: who this process is */
+    snprintf(g_program, sizeof g_program, "%s", gpath);
+    prof_start(gpath);
     char **kenv = envp;                         /* the vector exec built: the apple strings follow its terminator */
     { char **ee = exec_env(); if (ee) envp = ee; }
     extern void a2x_fg_open_log(const char *pattern);

@@ -11,9 +11,11 @@
 #define OPT_NOZX    4                /* skip zero-extends a 32-bit op already did */
 extern int slot_opt;                 /* OPT_* applied to images added from now on */         /* | a64 event: an instruction run by the helper transferred control (pc set) */
 
-struct slot_stats { uint64_t runs, helper, ilookup, k_template, k_helper, k_exit, overflow; };
+struct slot_stats { uint64_t runs, helper, ilookup, k_template, k_helper, k_exit, overflow, lazy_images, lazy_pages; };
 
-int slot_image_add(uint64_t tb, uint64_t tlen);     /* convert an image's text (all of it, now) */
+int slot_image_add(uint64_t tb, uint64_t tlen);     /* convert an image's text (all of it, now; or reserve it, slot_lazy) */
+int slot_lazy_fault(unsigned long addr);            /* a fault in a lazy image's slots: convert that page (1) or not ours (0) */
+extern int slot_lazy;                               /* 1 = images are reserved and converted a page at a time */
 int slot_patch(uint64_t addr);                      /* reconvert one instruction */
 int slot_covers(uint64_t pc);
 uint64_t slot_run(a64 *s);                          /* run from s->pc until something must leave */

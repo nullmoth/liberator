@@ -221,6 +221,10 @@ typedef struct {
                                    2 = a backward direct branch (counts down in cnt[]) */
     uint32_t *cnt;              /* per instruction: the back-edge countdown */
     uint8_t *hcur, *hend;       /* the hot-call stubs */
+    uint8_t lazy;               /* slots converted a page at a time, on the first fault into the page (slot_lazy) */
+    uint64_t slen;              /* the slots' length, page-rounded when lazy */
+    uint8_t *pdone;             /* lazy: per slot page, converted */
+    uint8_t *scur, *send;       /* lazy: this image's own room for skills, within rel32 of its slots */
 } img_t;
 #define MAXIMG 256
 static img_t imgs[MAXIMG];
@@ -253,8 +257,16 @@ static const uint32_t *slot_words(uint64_t a, size_t n) {
     return buf;
 }
 
+/* which image a code address is in: asked on every entry from the interpreter and every indirect branch that leaves an
+   image (a call through a stub into another library), so with a simulator process's hundred-odd images a page cache
+   answers first: one word per entry, the page and the image index packed together so a racing reader sees one or
+   the other, never half of each (images are never removed) */
+static uint64_t img_cache[4096];
 static const img_t *img_find(uint64_t a) {
-    for (int i = 0, ni = __atomic_load_n(&nimg, __ATOMIC_ACQUIRE); i < ni; i++) if (a - imgs[i].tb < imgs[i].tlen) return &imgs[i];
+    uint64_t pg = a >> 12, e = __atomic_load_n(&img_cache[pg & 4095], __ATOMIC_RELAXED);
+    if ((e >> 9) == pg && (e & 511)) { const img_t *m = &imgs[(e & 511) - 1]; if (a - m->tb < m->tlen) return m; }
+    for (int i = 0, ni = __atomic_load_n(&nimg, __ATOMIC_ACQUIRE); i < ni; i++)
+        if (a - imgs[i].tb < imgs[i].tlen) { __atomic_store_n(&img_cache[pg & 4095], pg << 9 | (uint64_t)(i + 1), __ATOMIC_RELAXED); return &imgs[i]; }
     return 0;
 }
 
@@ -318,24 +330,39 @@ static struct slot_pair slot_lookup_c(uint64_t t) {
 /* ONE ARENA for all generated code: reserved once (1 GiB of address space; pages are only backed when written), handed
    out by a bump pointer, so any two pieces of generated code are within rel32 reach of each other. */
 #define ARENA (1ull << 30)
+/* LAZY SLOTS (11-29, the iOS simulator): its code is one 1.5 GB shared cache, of which a process runs a few percent, so
+   an image is reserved, not converted: its slots start PROT_NONE and a page of them (128 instructions) is converted
+   when something first runs into it (slot_lazy_fault, from host.c's fault handler). The arena is then 32 GiB of
+   address space (backed only where written), each image carries its own exit tail and skill room, so nothing in it
+   needs rel32 reach to anything outside it. */
+int slot_lazy;
+static uint64_t arena_size(void) { return slot_lazy ? 32ull << 30 : ARENA; }
 static uint8_t *arena, *arena_cur;
 static uint8_t *code_alloc(size_t n) {
     if (!arena) {
         /* MEASURED 11-16 on macOS 27.2 (Intel): a plain anonymous rwx mapping is refused (EACCES) with or without the
               cs entitlements; the same request with MAP_JIT is granted and executes. Tahoe grants both. */
-        void *p = mmap(0, ARENA, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
-        if (p == MAP_FAILED) p = mmap(0, ARENA, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANON, -1, 0);
+        void *p = mmap(0, arena_size(), PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
+        if (p == MAP_FAILED) p = mmap(0, arena_size(), PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANON, -1, 0);
         if (p == MAP_FAILED) return 0;
         arena = arena_cur = (uint8_t *)p;
     }
     n = (n + 4095) & ~(size_t)4095;
-    if ((size_t)(arena + ARENA - arena_cur) < n) return 0;
+    if ((size_t)(arena + arena_size() - arena_cur) < n) return 0;
     uint8_t *r = arena_cur; arena_cur += n;
     return r;
 }
 static uint8_t *place(E *e, uint8_t *at) { memcpy(at, e->buf, (size_t)e->n); return at + e->n; }
 static void call_c(E *e, uint64_t fn) { mov_ri(e, RAX, fn); b1(e, 0xff); b1(e, 0xd0); }   /* call rax */
 
+static const int SAVED_REGS[] = {RBX, RBP, R12, R13, R14, R15};
+/* leave the slots: the shared tail (one jmp), or the tail itself where a lazy image may sit beyond rel32 of it */
+static void exit_tail(E *e) {
+    if (!slot_lazy) { jmp_to(e, EXIT_TAIL); return; }
+    alu_ri(e, 0, 1, RSP, 8);
+    for (int i = 5; i >= 0; i--) { rex(e, 0, 0, 0, SAVED_REGS[i], 0); b1(e, 0x58 + (SAVED_REGS[i] & 7)); }
+    b1(e, 0xc3);
+}
 /* the two stubs every image shares: they touch no guest register */
 static int stubs_init(void) {
     if (code_lo) return 0;
@@ -435,7 +462,7 @@ static uint8_t *emit_image_stubs(img_t *m, uint8_t *p) {
     spill_all(&e);
     if (R) ld64(&e, RSP, mb(RBX, OFF_HOSTSP));
     mov_ri(&e, RAX, SLOT_EXIT);
-    jmp_to(&e, EXIT_TAIL);
+    exit_tail(&e);
     p = place(&e, p);
     /* helper: entered by `call` from a slot, rdx = the instruction's address; rsp is 8 off on entry */
     e.n = 0; e.va = (uint64_t)p; m->helper = e.va;
@@ -457,7 +484,7 @@ static uint8_t *emit_image_stubs(img_t *m, uint8_t *p) {
     else b1(&e, 0xc3);
     fix8(&e, j);
     if (!R) alu_ri(&e, 0, 1, RSP, 8);               /* drop the return address into the slot */
-    jmp_to(&e, EXIT_TAIL);
+    exit_tail(&e);
     p = place(&e, p);
     /* hot: a back-edge counter reached zero; the same entry as the helper, rdx = the branch's address */
     e.n = 0; e.va = (uint64_t)p; m->hot = e.va;
@@ -479,7 +506,7 @@ static uint8_t *emit_image_stubs(img_t *m, uint8_t *p) {
     else b1(&e, 0xc3);
     fix8(&e, jh);
     if (!R) alu_ri(&e, 0, 1, RSP, 8);               /* drop the return address into the slot */
-    jmp_to(&e, EXIT_TAIL);
+    exit_tail(&e);
     p = place(&e, p);
     /* indirect branch out of this image: rax = target, rdx = the branch's address */
     for (int call = 0; call < 2; call++) {
@@ -500,7 +527,7 @@ static uint8_t *emit_image_stubs(img_t *m, uint8_t *p) {
         fix8(&e, miss);
         st64(&e, mb(RBX, OFF_PC), RCX);             /* leave before the branch; the state is already written */
         mov_ri(&e, RAX, SLOT_EXIT);
-        jmp_to(&e, EXIT_TAIL);
+        exit_tail(&e);
         p = place(&e, p);
     }
     /* indirect branch: in this image and aligned -> straight to the slot; otherwise the lookup */
@@ -1420,7 +1447,7 @@ static int place_insn(img_t *m, uint64_t A, uint32_t insn) {
 
 int (*slot_func_bounds)(uint64_t a, uint64_t *lo, uint64_t *hi);
 int slot_learn;                          /* 1 = images added from now on carry labels and back-edge counters */
-static pthread_mutex_t slot_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t slot_mu = PTHREAD_RECURSIVE_MUTEX_INITIALIZER;   /* recursive: a lazy page can fault in under it */
 /* direct branch target of word w at A (B, BL, B.cond, CBZ/CBNZ, TBZ/TBNZ), or 0; *call = it is BL */
 static uint64_t direct_target(uint64_t A, uint32_t w, int *call) {
     struct a64_dec d; int id = a64_spec(w, &d);
@@ -1450,29 +1477,73 @@ static int image_add_locked(uint64_t tb, uint64_t tlen) {
             }
         }
     }
-    size_t sz = n * SLOT + n * 24 + 4096 + (1 << 16) + (lab ? n * 4 + 8 : 0) + nbe * 2 * 48 + 64;
+    /* lazy: the slots end on a page boundary (they start PROT_NONE, the stubs after them must not), and the image
+       carries its own skill room at the end */
+    size_t slen = slot_lazy ? (n * SLOT + 4095) & ~(size_t)4095 : n * SLOT;
+    size_t room = slot_lazy ? ((n * 8 < (1u << 20) ? (1u << 20) : n * 8 > (256u << 20) ? (256u << 20) : n * 8) + 4095) & ~(size_t)4095 : 0;
+    size_t sz = slen + n * 24 + 4096 + (1 << 16) + (lab ? n * 4 + 8 : 0) + nbe * 2 * 48 + 64 + room;
     uint8_t *p = code_alloc(sz);
     if (!p) { free(lab); return -1; }
     img_t *m = &imgs[nimg];
     memset(m, 0, sizeof *m);
     m->tb = tb; m->tlen = tlen; m->sb = (uint64_t)(uintptr_t)p;
     m->opt = slot_opt; OPT = slot_opt;
+    m->lazy = (uint8_t)slot_lazy; m->slen = slen;
     rmap_choose(&m->map, w, n);
-    uint8_t *after = emit_image_stubs(m, p + n * SLOT);
+    uint8_t *after = emit_image_stubs(m, p + slen);
     if (lab) {
         m->lab = lab;
         m->cnt = (uint32_t *)(uintptr_t)(((uintptr_t)after + 7) & ~(uintptr_t)7);
         after = (uint8_t *)(m->cnt + n);
-        for (size_t k = 0; k < n; k++) m->cnt[k] = (lab[k] & 6) ? (uint32_t)slot_hot_threshold : CNT_NEVER;
+        if (!m->lazy)                                   /* lazy: each page sets its own counters when it is converted */
+            for (size_t k = 0; k < n; k++) m->cnt[k] = (lab[k] & 6) ? (uint32_t)slot_hot_threshold : CNT_NEVER;
         m->hcur = after; m->hend = after + nbe * 2 * 48 + 64;
         after = m->hend;
     }
-    m->ovf = after; m->ovf_end = p + sz;
-    for (size_t k = 0; k < n; k++)
-        if (place_insn(m, tb + 4 * k, w[k])) return -2;
+    m->ovf = after; m->ovf_end = p + sz - room;
+    if (m->lazy) {
+        m->scur = p + sz - room; m->send = p + sz;
+        m->pdone = calloc(slen / 4096 + 1, 1);
+        if (!m->pdone || mprotect(p, slen, PROT_NONE)) { free(lab); return -1; }
+        st.lazy_images++;
+    } else
+        for (size_t k = 0; k < n; k++)
+            if (place_insn(m, tb + 4 * k, w[k])) return -2;
     if (mapf()) { fprintf(mapf(), "I %llx %llx %llx\n", (unsigned long long)m->sb, (unsigned long long)tb, (unsigned long long)tlen); fflush(mapf()); }
     /* counted only now: another thread may look images up while this one is being converted */
     __atomic_store_n(&nimg, nimg + 1, __ATOMIC_RELEASE);
+    return 0;
+}
+/* A fault into a lazy image's slots: convert that page of them (128 instructions) and let the faulting instruction
+   run again. host.c's fault handler asks first; 0 = not a slot page, the fault is someone else's. A data access to
+   an unconverted page (a patch, the learner reading a slot) lands here the same way. Another thread may be converting
+   the page right now: the lock, then the page's flag, decide. */
+int slot_lazy_fault(unsigned long a) {
+    if (!slot_lazy) return 0;
+    for (int i = 0, ni = __atomic_load_n(&nimg, __ATOMIC_ACQUIRE); i < ni; i++) {
+        img_t *m = &imgs[i];
+        if (!m->lazy || a - m->sb >= m->slen) continue;
+        uint64_t pg = a & ~4095ull, pi = (pg - m->sb) / 4096;
+        pthread_mutex_lock(&slot_mu);
+        if (!m->pdone[pi]) {
+            if (mprotect((void *)(uintptr_t)pg, 4096, PROT_READ | PROT_WRITE | PROT_EXEC)) {
+                pthread_mutex_unlock(&slot_mu);
+                return 0;
+            }
+            size_t n = (size_t)(m->tlen / 4), k0 = (size_t)((pg - m->sb) / SLOT), k1 = k0 + 4096 / SLOT;
+            if (k1 > n) k1 = n;
+            for (size_t k = k0; k < k1; k++) {
+                if (m->lab) m->cnt[k] = (m->lab[k] & 6) ? (uint32_t)slot_hot_threshold : CNT_NEVER;
+                place_insn(m, m->tb + 4 * k, slot_word(m->tb + 4 * k));
+            }
+            if (k1 * SLOT < (pg - m->sb) + 4096)                          /* past the last instruction: never run */
+                memset((void *)(uintptr_t)(m->sb + k1 * SLOT), 0xcc, (size_t)((pg - m->sb) + 4096 - k1 * SLOT));
+            __atomic_store_n(&m->pdone[pi], 1, __ATOMIC_RELEASE);
+            st.lazy_pages++;
+        }
+        pthread_mutex_unlock(&slot_mu);
+        return 1;
+    }
     return 0;
 }
 int slot_image_add(uint64_t tb, uint64_t tlen) {
@@ -1646,7 +1717,14 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
     }
     /* layout: stubs, thunks, then the body */
     size_t sz = n * 96 + 8192;
-    uint8_t *p = code_alloc(sz), *p0 = p;
+    uint8_t *p, *p0;
+    if (m->lazy) {                                                      /* the image's own room, in rel32 of its slots */
+        img_t *mw = (img_t *)m;
+        sz = (sz + 4095) & ~(size_t)4095;
+        p = (size_t)(mw->send - mw->scur) >= sz ? mw->scur : 0;
+        if (p) mw->scur += sz;
+    } else p = code_alloc(sz);
+    p0 = p;
     if (!p) return -2;
     p = emit_image_stubs(&sk, p);                                       /* exit/helper/lookup in the skill's map */
     E e;
