@@ -18,6 +18,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
+#include <mach/mach_time.h>
 #include "a64i.h"
 
 extern int a2x_raw_syscall(unsigned long num, const unsigned long a[8], unsigned long out[2]);
@@ -41,11 +43,6 @@ static const char *needs_translation(long n) {
     switch (n) {
     case 46: return "sigaction";
     case 184: return "sigreturn";
-    case 360: return "bsdthread_create";
-    case 361: return "bsdthread_terminate";
-    case 366: return "bsdthread_register";
-    case 367: return "workq_open";
-    case 368: return "workq_kernreturn";
     case 380: return "__mac_execve";
     case 59: return "execve";
     case 244: return "posix_spawn";
@@ -66,7 +63,8 @@ static void finish(a64 *s, int failed, const unsigned long out[2]) {
 }
 
 void a2x_guest_svc(a64 *s) {
-    long num = (long)s->x[16];
+    /* the kernel reads the number as a 32-bit int: `mov w16, #-3` leaves x16 = 0xfffffffd, which is trap -3 */
+    long num = (long)(int32_t)(uint32_t)s->x[16];
     const unsigned long *args = s->x;
     unsigned long out[2] = { 0, 0 };
 
@@ -92,6 +90,8 @@ void a2x_guest_svc(a64 *s) {
         for (int k = 0; k < 8; k++) a[k] = args[k];
     }
     if (num > 0) {
+        extern int a2x_guest_thread_svc(a64 *s, long num);   /* guest_thread.c: threads and the work queue */
+        if (a2x_guest_thread_svc(s, num)) return;
         const char *why = needs_translation(num);
         if (why) {
             fprintf(stderr, "[fullguest] %s (BSD %ld) at pc 0x%llx needs arm64 state translated, which is not built yet\n",
@@ -99,6 +99,11 @@ void a2x_guest_svc(a64 *s) {
             a2x_stop("a system call that carries arm64 machine state", why); abort();
         }
         cls = 0x2000000UL | (unsigned long)num;
+    } else if (num == -3 || num == -4) {
+        /* arm64's own fast traps, which x86 XNU does not have (SIGSYS): mach_absolute_time and mach_continuous_time, in
+           the units this kernel's mach_timebase_info gives the guest */
+        s->x[0] = num == -3 ? mach_absolute_time() : mach_continuous_time();
+        return;
     } else {
         /* a Mach trap returns its kern_return_t in rax and leaves the carry meaningless: flags untouched */
         a2x_raw_syscall(0x1000000UL | (unsigned long)(-num), a, out);
@@ -107,6 +112,7 @@ void a2x_guest_svc(a64 *s) {
         s->x[0] = out[0];
         return;
     }
+    if (trace_svc()) fprintf(stderr, "[fullguest] svc %ld -> at pc 0x%llx\n", num, (unsigned long long)s->pc - 4);
     int failed = a2x_raw_syscall(cls, a, out);
     if (trace_svc()) fprintf(stderr, "[fullguest] svc %ld(%#lx, %#lx, %#lx, %#lx) = %#lx%s at pc 0x%llx\n", num, a[0], a[1], a[2], a[3],
                              out[0], failed ? " (failed)" : "", (unsigned long long)s->pc - 4);
