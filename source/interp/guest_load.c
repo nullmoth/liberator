@@ -637,6 +637,10 @@ int a2x_fullguest_main(const char *gpath, int gargc, char **gargv, char **envp) 
     }
     for (int i = 0; i < nenv; i++) {
         if (!strncmp(envp[i], "A2X_SIMENV_", 11)) senv[ne++] = put_str(&top, envp[i] + 11);
+        /* what a simulator can run is arm64 here: CoreSimulator, on an Intel Mac, tells every process x86_64, and
+           macho_best_slice (installd) refused every app ("does not contain code for any platform and CPU architecture
+           combination that is runnable on this device") */
+        else if (!strncmp(envp[i], "SIMULATOR_ARCHS=", 16)) senv[ne++] = put_str(&top, "SIMULATOR_ARCHS=arm64");
         else if (strncmp(envp[i], "A2X_", 4) && strncmp(envp[i], "DYLD_", 5) && strncmp(envp[i], "CFProcessPath=", 14))
             senv[ne++] = put_str(&top, envp[i]);
     }
