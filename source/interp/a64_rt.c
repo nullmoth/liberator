@@ -33,6 +33,9 @@ extern __thread unsigned long __arm_sp;
 extern __thread unsigned long __arm_xr[96];
 extern unsigned long __arm_tsd_off;
 extern unsigned long __arm2x86_svc(unsigned long x16, unsigned long *a, unsigned long c, unsigned long addr);
+extern int a2x_fullguest_on(void);                 /* guest_sys.c */
+extern void a2x_guest_svc(a64 *s);
+extern __thread unsigned long a2x_guest_tsd;
 extern FILE *a2x_errf(void);
 /* 11-04 native C++ exceptions reach the guest's catch blocks (a64_eh.c, eh_guard.ll) */
 extern int __arm2x86_eh_guard(void *fn, unsigned long *out, unsigned long a, unsigned long b, unsigned long c,
@@ -474,6 +477,8 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
     unsigned long self = 0;
     __asm__ volatile("movq %%gs:0, %0" : "=r"(self));
     s.tsd = self + __arm_tsd_off;
+    /* full-guest mode: the guest's own libpthread set its thread pointer with the platform call (guest_sys.c) */
+    if (a2x_fullguest_on() && a2x_guest_tsd) s.tsd = a2x_guest_tsd;
 
     /* THE NATIVE CALL IS WHAT MAKES THIS AN OS FEATURE RATHER THAN A PER-APP TRICK. An interpreted
           program spends most of its life calling the real x86 frameworks; refusing at that boundary meant
@@ -868,6 +873,7 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
             continue;
         case A64_SVC: {
             a64_cur_pc = ipc; a64_cur_insn = 0; repub = 1;
+            if (a2x_fullguest_on()) { a2x_guest_svc(&s); continue; }   /* guest_sys.c: the trap is the boundary */
             unsigned long a[9];
             for (int k = 0; k < 9; k++) a[k] = s.x[k];
             unsigned long r = __arm2x86_svc(s.x[16], a, 0, s.pc - 4);
