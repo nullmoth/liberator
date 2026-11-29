@@ -156,7 +156,7 @@ static void fg_sigaction(a64 *s) {
     finish(s, 0, out);
 }
 
-/* ARM2X86_FG_ECHO_STDERR=1 (or =<part of a program's path>[,<another>...], for some processes of a device): what the
+/* ARM2X86_FG_ECHO_STDERR=1 (or =<part of a program's path>[,<another>...], or =@<file holding that>): what the
    guest writes to fd 2 is copied here too (with OS_ACTIVITY_DT_MODE in the guest's environment, guest_load.c, that
    includes its os_log messages); a daemon's fd 2 is /dev/null */
 int a2x_fg_echo;   /* set by guest_load.c, which knows the program */

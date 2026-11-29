@@ -610,6 +610,15 @@ int a2x_fullguest_main(const char *gpath, int gargc, char **gargv, char **envp) 
     {
         extern int a2x_fg_echo;   /* guest_sys.c */
         const char *v = getenv("ARM2X86_FG_ECHO_STDERR");
+        static char list[1024];               /* =@<file>: the list read as each process starts, so it can change */
+        if (v && v[0] == '@') {               /* while the device runs (and one daemon restarted to pick it up) */
+            int fd = open(v + 1, O_RDONLY);
+            ssize_t n = fd >= 0 ? read(fd, list, sizeof list - 1) : -1;
+            if (fd >= 0) close(fd);
+            list[n > 0 ? n : 0] = 0;
+            list[strcspn(list, "\r\n")] = 0;
+            v = list;
+        }
         a2x_fg_echo = v && !strcmp(v, "1");
         for (const char *w = v; w && *w && !a2x_fg_echo; w += strcspn(w, ","), w += *w == ',') {
             size_t n = strcspn(w, ",");
