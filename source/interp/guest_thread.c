@@ -285,7 +285,7 @@ static void wq_request(int n, unsigned long prio) {
 struct kqt { unsigned long self, top, stacklow; mach_port_t kport; jmp_buf jb; void *out; int nout, in_guest; };
 static __thread struct kqt *kq_me;
 
-static void kq_run(void **events, int *nevents, unsigned long kind) {
+static void kq_run(void **events, int *nevents, unsigned long kind, unsigned long given) {
     struct kqt *k = kq_me;
     int reuse = 1;
     if (!k) {
@@ -301,6 +301,10 @@ static void kq_run(void **events, int *nevents, unsigned long kind) {
        bound workloop thread (EINVAL, "_pthread_set_properties_self failed", backboardd). */
     unsigned long pp, hself;
     __asm__ volatile("movq %%gs:0x20, %0" : "=r"(pp));
+    /* A plain thread's priority as this host's libpthread passed it, flags and all: slot 4 keeps it without them, and a
+       thread of the cooperative pool came to the guest as an ordinary one, found no ordinary work and went back, so
+       Swift's tasks (the cooperative queues) never ran (11-29: every async function waited forever). */
+    if (given) pp = given;
     __asm__ volatile("movq %%gs:0, %0" : "=r"(hself));
     int outside = *(volatile unsigned char *)(uintptr_t)(hself + 0xa4) == 1;
     unsigned long xs[32]; _Alignas(16) unsigned char vs[32 * 16];
@@ -325,11 +329,11 @@ static void kq_run(void **events, int *nevents, unsigned long kind) {
     thread_stopped("kernel work queue thread", k->self, r);
 }
 
-static void kq_queue(unsigned long pp) { (void)pp; kq_run(0, 0, 0); }   /* the priority is in TSD slot 4 as well */
-static void kq_thread(void **events, int *nevents) { kq_run(events, nevents, WQ_FLAG_THREAD_KEVENT); }
+static void kq_queue(unsigned long pp) { kq_run(0, 0, 0, pp); }
+static void kq_thread(void **events, int *nevents) { kq_run(events, nevents, WQ_FLAG_THREAD_KEVENT, 0); }
 static void kq_workloop(uint64_t *id, void **events, int *nevents) {
     (void)id;                                      /* the guest finds it below the list, where the kernel put it */
-    kq_run(events, nevents, WQ_FLAG_THREAD_KEVENT | WQ_FLAG_THREAD_WORKLOOP);
+    kq_run(events, nevents, WQ_FLAG_THREAD_KEVENT | WQ_FLAG_THREAD_WORKLOOP, 0);
 }
 
 /* 1 = this host's libpthread now calls kq_queue, kq_thread and kq_workloop for the kernel's work queue threads */
