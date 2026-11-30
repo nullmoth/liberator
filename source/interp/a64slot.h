@@ -38,4 +38,6 @@ void slot_learn_stats(struct slot_learnst *o);
 int slot_learn_all(uint64_t tb, uint64_t tlen);     /* stress: learn every function of an image now */
 int slot_learn_function(uint64_t lo, uint64_t hi);  /* learn one function as a live process would (certifier) */
 extern uint64_t slot_force_lo, slot_force_hi;      /* debug: these addresses use the helper, not their templates */
+extern uint64_t slot_check_at[8], slot_check_mem;  /* debug: these instructions log the guest state first */
+extern int slot_eager;
 extern uint64_t slot_learned_ring[16]; extern unsigned slot_learned_n;   /* the last functions learned */

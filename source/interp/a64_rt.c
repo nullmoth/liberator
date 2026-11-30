@@ -206,6 +206,7 @@ static void a2x_slots_init(void) {
           char b[1024]; snprintf(b, sizeof b, "%s", fl);
           for (char *sv = 0, *t = strtok_r(b, ",", &sv); t; t = strtok_r(0, ",", &sv))
               if (t[0] && strstr(me, t)) { on = 1; slot_lazy = 1; a2x_sl_lo = 0x100000000ul; a2x_sl_hi = 0x400000000ul; break; }
+          slot_eager = getenv("A2X_FG_SLOTS_EAGER") != 0;
       } }
     if (on) fprintf(a2x_errf(), "[slots] on%s, options %d, %d code sections noted\n", slot_lazy ? " (lazy)" : "", slot_opt, a2x_nsr);
     slot_census = getenv("ARM2X86_SLOTS_CENSUS") != 0;
@@ -215,6 +216,10 @@ static void a2x_slots_init(void) {
       if (fr && sscanf(fr, "%llx-%llx", (unsigned long long *)&slot_force_lo, (unsigned long long *)&slot_force_hi) == 2)
           fprintf(a2x_errf(), "[slots] templates in 0x%llx-0x%llx go through the helper\n",
                   (unsigned long long)slot_force_lo, (unsigned long long)slot_force_hi); }
+    { const char *ck = getenv("ARM2X86_SLOTS_CHECK");          /* <address>,... (up to 8); ARM2X86_SLOTS_CHECK_MEM=<one of
+                                                                   them>: that one logs the 9 words at x20 too */
+      for (int i = 0; ck && *ck && i < 8; i++) { char *e2; slot_check_at[i] = strtoull(ck, &e2, 16); ck = *e2 == ',' ? e2 + 1 : 0; }
+      const char *cm = getenv("ARM2X86_SLOTS_CHECK_MEM"); if (cm) slot_check_mem = strtoull(cm, 0, 16); }
     __atomic_store_n(&a2x_slots_on, on, __ATOMIC_RELEASE);
 }
 /* MEASURED 11-16 on 27: with every image refused, asking the slots on each interpreter step cost 25% (awk 7.7 s ->

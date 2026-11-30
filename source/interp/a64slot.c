@@ -217,6 +217,7 @@ typedef struct {
     uint64_t konst;             /* tb, tlen, sb as data for RIP-relative operands */
     uint8_t *ovf, *ovf_end;     /* this image's overflow area (templates longer than a slot) */
     uint64_t hot;               /* a loop got hot: the engine learns its function (entered like the helper) */
+    uint64_t check;             /* debug (ARM2X86_SLOTS_CHECK): the state, logged from C, then the template */
     uint8_t *lab;               /* per instruction: 1 = a label (branch target / return point: patchable NOP first),
                                    2 = a backward direct branch (counts down in cnt[]) */
     uint32_t *cnt;              /* per instruction: the back-edge countdown */
@@ -295,12 +296,39 @@ void slot_census_dump(FILE *f, int top) {
     }
 }
 static uint64_t slot_hot_c(a64 *s, uint64_t A);
+/* ARM2X86_SLOTS_CHECK=<address>: that instruction's slot spills the registers and logs the guest state first, then
+   runs its template as usual (with ARM2X86_SLOTS_FORCE on it, the helper logs the same) - to tell a wrong template
+   from registers and state that disagree */
+uint64_t slot_check_at[8], slot_check_mem;
+static int is_check(uint64_t A) { for (int i = 0; i < 8 && slot_check_at[i]; i++) if (slot_check_at[i] == A) return 1; return 0; }
+static void check_log(const char *who, const a64 *s, uint64_t A) {
+    static unsigned long n;
+    unsigned long k = __atomic_add_fetch(&n, 1, __ATOMIC_RELAXED);
+    if (slot_check_mem && A == slot_check_mem) {                         /* the 9 words at x20 (a Swift Hasher) */
+        const uint64_t *w = (const uint64_t *)(uintptr_t)s->x[20];
+        fprintf(stderr, "[check] mem %llx #%lu %llx %llx %llx %llx %llx %llx %llx %llx %llx\n", (unsigned long long)A, k,
+                (unsigned long long)w[0], (unsigned long long)w[1], (unsigned long long)w[2], (unsigned long long)w[3],
+                (unsigned long long)w[4], (unsigned long long)w[5], (unsigned long long)w[6], (unsigned long long)w[7],
+                (unsigned long long)w[8]);
+        const uint64_t *o = (const uint64_t *)(uintptr_t)(s->x[21] & 0x00ffffffffffffffull);   /* and 0xa0 bytes of self (x21) */
+        fprintf(stderr, "[check] self #%lu", k);
+        for (int q = 0; q < 20; q++) fprintf(stderr, " %llx", (unsigned long long)o[q]);
+        fprintf(stderr, "\n");
+    }
+    if (k <= 400)
+        fprintf(stderr, "[check] %s %llx #%lu x8 %llx x22 %llx x23 %llx x0 %llx x1 %llx x21 %llx sp %llx nz %llx\n", who,
+                (unsigned long long)A, k, (unsigned long long)s->x[8], (unsigned long long)s->x[22], (unsigned long long)s->x[23],
+                (unsigned long long)s->x[0], (unsigned long long)s->x[1], (unsigned long long)s->x[21], (unsigned long long)s->sp,
+                (unsigned long long)s->nzcv);
+}
+static uint64_t slot_check_c(a64 *s, uint64_t A) { check_log("template", s, A); return 0; }
 __thread uint64_t slot_ev_pc;
 static uint64_t slot_helper_c(a64 *s, uint64_t A) {
     slot_ev_pc = A;
     uint32_t insn = slot_word(A);
     if (slot_census) census_hit(A, insn);
     unsigned gen = __atomic_load_n(&a64_code_gen, __ATOMIC_ACQUIRE);
+    if (is_check(A)) check_log("helper", s, A);
     img2arm(s);
     s->pc = A;
     int ev = a64_step(s, insn);
@@ -337,6 +365,7 @@ static struct slot_pair slot_lookup_c(uint64_t t) {
    address space (backed only where written), each image carries its own exit tail and skill room, so nothing in it
    needs rel32 reach to anything outside it. */
 int slot_lazy;
+int slot_eager;                          /* debug (A2X_FG_SLOTS_EAGER): images found lazily, each converted whole */
 static uint64_t arena_size(void) { return slot_lazy ? 32ull << 30 : ARENA; }
 static uint8_t *arena, *arena_cur;
 static uint8_t *code_alloc(size_t n) {
@@ -487,8 +516,10 @@ static uint8_t *emit_image_stubs(img_t *m, uint8_t *p) {
     if (!R) alu_ri(&e, 0, 1, RSP, 8);               /* drop the return address into the slot */
     exit_tail(&e);
     p = place(&e, p);
-    /* hot: a back-edge counter reached zero; the same entry as the helper, rdx = the branch's address */
-    e.n = 0; e.va = (uint64_t)p; m->hot = e.va;
+    /* hot: a back-edge counter reached zero; the same entry as the helper, rdx = the branch's address. check: the
+       same, for ARM2X86_SLOTS_CHECK */
+    for (int ck = 0; ck < 2; ck++) {
+    e.n = 0; e.va = (uint64_t)p; if (ck) m->check = e.va; else m->hot = e.va;
     spill_all(&e);
     if (R) {                                        /* entered by jmp, resume address in rcx; the host stack from here */
         ld64(&e, RSP, mb(RBX, OFF_HOSTSP));
@@ -497,7 +528,7 @@ static uint8_t *emit_image_stubs(img_t *m, uint8_t *p) {
     }
     mov_rr(&e, 1, RDI, RBX); mov_rr(&e, 1, RSI, RDX);
     if (!R) alu_ri(&e, 5, 1, RSP, 8);
-    call_c(&e, (uint64_t)(uintptr_t)slot_hot_c);
+    call_c(&e, (uint64_t)(uintptr_t)(ck ? slot_check_c : slot_hot_c));
     alu_ri(&e, 0, 1, RSP, 8);
     if (R) b1(&e, 0x59);                            /* pop rcx */
     alu_rr(&e, 0x85, 1, RAX, RAX);
@@ -509,6 +540,7 @@ static uint8_t *emit_image_stubs(img_t *m, uint8_t *p) {
     if (!R) alu_ri(&e, 0, 1, RSP, 8);               /* drop the return address into the slot */
     exit_tail(&e);
     p = place(&e, p);
+    }
     /* indirect branch out of this image: rax = target, rdx = the branch's address */
     for (int call = 0; call < 2; call++) {
         e.n = 0; e.va = (uint64_t)p;
@@ -561,6 +593,12 @@ static void emit_hot_call(E *e, const img_t *m, uint64_t A) {
     if (!(m->opt & OPT_RSP)) { mov_ri(e, RDX, A); call_to(e, m->hot); return; }
     b1(e, 0x48); b1(e, 0x8d); b1(e, 0x0d); int at = e->n; b4(e, 0);   /* lea rcx, [rip + resume] */
     mov_ri(e, RDX, A); jmp_to(e, m->hot);
+    uint32_t disp = (uint32_t)(e->n - (at + 4)); memcpy(e->buf + at, &disp, 4);
+}
+static void emit_check_call(E *e, const img_t *m, uint64_t A) {
+    if (!(m->opt & OPT_RSP)) { mov_ri(e, RDX, A); call_to(e, m->check); return; }
+    b1(e, 0x48); b1(e, 0x8d); b1(e, 0x0d); int at = e->n; b4(e, 0);   /* lea rcx, [rip + resume] */
+    mov_ri(e, RDX, A); jmp_to(e, m->check);
     uint32_t disp = (uint32_t)(e->n - (at + 4)); memcpy(e->buf + at, &disp, 4);
 }
 static void emit_helper_call(E *e, const img_t *m, uint64_t A) {
@@ -1425,6 +1463,7 @@ static int place_insn(img_t *m, uint64_t A, uint32_t insn) {
     E e; e.n = 0; e.va = (uint64_t)(uintptr_t)slot;
     emit_label_nop(&e, m, A);
     emit_backedge_count(&e, m, A);
+    if (is_check(A)) emit_check_call(&e, m, A);
     int pre = e.n;
     int fall, k = emit_insn(&e, m, A, insn, &fall);
     if (A >= slot_force_lo && A < slot_force_hi && k == K_TEMPLATE) { k = K_HELPER; e.n = pre; st.k_template--; }
@@ -1441,6 +1480,7 @@ static int place_insn(img_t *m, uint64_t A, uint32_t insn) {
     uint8_t *ovf = m->ovf;
     E o; o.n = 0; o.va = (uint64_t)(uintptr_t)ovf;
     emit_backedge_count(&o, m, A);
+    if (is_check(A)) emit_check_call(&o, m, A);
     int opre = o.n;
     int fall2; int k2 = emit_insn(&o, m, A, insn, &fall2);
     if (k2 == K_HELPER) { o.n = opre; emit_helper_call(&o, m, A); fall2 = 1; }
@@ -1500,7 +1540,7 @@ static int image_add_locked(uint64_t tb, uint64_t tlen) {
     memset(m, 0, sizeof *m);
     m->tb = tb; m->tlen = tlen; m->sb = (uint64_t)(uintptr_t)p;
     m->opt = slot_opt; OPT = slot_opt;
-    m->lazy = (uint8_t)slot_lazy; m->slen = slen;
+    m->lazy = (uint8_t)(slot_lazy && !slot_eager); m->slen = slen;
     rmap_choose(&m->map, w, n);
     uint8_t *after = emit_image_stubs(m, p + slen);
     if (lab) {
