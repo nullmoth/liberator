@@ -1019,8 +1019,10 @@ static int sim_program(const char *path) {
    hook to its ordinary interpreter, which binds to native libraries and cannot run a simulator program. So posix_spawn,
    execve and __mac_execve of one are rewritten to start this host instead, in dispatched mode (the program in A2X_GUEST,
    argv untouched, argv[0] included) with full-guest mode and the runtime root in the environment, and this host's own
-   switches (ARM2X86_*, A2X_FULLGUEST_TRACE, A2X_FG_LOG) carried over. Anything else is left to the kernel. Returns 1 if the call's
-   arguments in s were rewritten; the caller performs the call either way. */
+   switches (ARM2X86_*, A2X_FULLGUEST_TRACE, A2X_FG_LOG, A2X_FG_SLOTS*) carried over, after the program's own environment so
+   a value the guest set (launchctl setenv, SIMCTL_CHILD_) wins. Without A2X_FG_SLOTS here a switch given to launchd_sim's
+   host never reached the program it names (11-30: SpringBoard ran interpreted on a fresh boot). Anything else is left
+   to the kernel. Returns 1 if the call's arguments in s were rewritten; the caller performs the call either way. */
 int a2x_fg_exec_rewrite(a64 *s, long num) {
     int pi = num == 244 ? 1 : 0, ei = num == 244 ? 4 : 2;
     const char *path = (const char *)(uintptr_t)s->x[pi];
@@ -1065,7 +1067,7 @@ int a2x_fg_exec_rewrite(a64 *s, long num) {
     out[k++] = g; out[k++] = r; out[k++] = "A2X_FULLGUEST=1";
     for (int i = 0; i < nh; i++)
         if (!strncmp(environ[i], "ARM2X86_", 8) || !strncmp(environ[i], "A2X_FULLGUEST_TRACE=", 20) ||
-            !strncmp(environ[i], "A2X_FG_LOG=", 11)) out[k++] = environ[i];
+            !strncmp(environ[i], "A2X_FG_LOG=", 11) || !strncmp(environ[i], "A2X_FG_SLOTS", 12)) out[k++] = environ[i];
     out[k] = 0;
     T("%s %s -> this host (full-guest)\n", num == 244 ? "posix_spawn" : "exec", path);
     s->x[pi] = (unsigned long)self;
