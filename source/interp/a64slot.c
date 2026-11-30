@@ -570,9 +570,17 @@ static void emit_helper_call(E *e, const img_t *m, uint64_t A) {
     uint32_t disp = (uint32_t)(e->n - (at + 4)); memcpy(e->buf + at, &disp, 4);
 }
 
+/* TOP BYTE IGNORE (a64_priv.h tbi). arm64 Darwin leaves bits 63:56 out of a data address and Swift keeps tags there:
+      Music's HermesClient configuration was read through 0xc000000222621d40 in the iOS 27.2 simulator (11-29), and on
+      x86 that is a non-canonical address, a general-protection fault the moment the slots ran it. The base drops its
+      top byte in rcx before the access (shl/shr by 8; EFLAGS are free here, nothing fuses across a load or a store).
+      sp and the frame pointer never carry a tag. A writeback adds to the base as the guest had it, tag and all. */
+static int tbi_base(int rn) { return rn != 31 && rn != 29; }
+static void tbi_rcx(E *e) { sh_ri(e, 4, 1, RCX, 8); sh_ri(e, 5, 1, RCX, 8); }
 /* load/store address -> M; may load rcx (base) and rdx (index) */
 static M ldst_addr(E *e, const struct a64_dec *d, int pair, int64_t *wboff, int *wb) {
     gld(e, RCX, d->rn, 1);
+    if (tbi_base(d->rn)) tbi_rcx(e);
     int64_t imm = (int64_t)d->imm;
     *wb = 0; *wboff = 0;
     if (pair) {
@@ -597,6 +605,7 @@ static M ldst_addr(E *e, const struct a64_dec *d, int pair, int64_t *wboff, int 
 }
 static void wback(E *e, const struct a64_dec *d, int wb, int64_t off) {
     if (!wb) return;
+    if (tbi_base(d->rn)) gld(e, RCX, d->rn, 1);                     /* the base with its tag (rcx lost it) */
     if (off) lea(e, RCX, mb(RCX, (int32_t)off));
     gst(e, d->rn, RCX, 1, 1);
 }
@@ -744,6 +753,8 @@ static int emit_inplace(E *e, const img_t *m, uint64_t A, int id, const struct a
         int hb = hreg(d.rn, 1);
         if (hb < 0) { if (wb) return -1; gld(e, RCX, d.rn, 1); hb = RCX; }
         if (wb && is_load && d.rd == d.rn) return -1;
+        int ha = hb;                                                    /* the address base: hb without its tag */
+        if (tbi_base(d.rn)) { mov_rr(e, 1, RCX, hb); tbi_rcx(e); ha = RCX; }
         M a;
         if (d.op == 3) {
             int hi;
@@ -753,8 +764,8 @@ static int emit_inplace(E *e, const img_t *m, uint64_t A, int id, const struct a
             else if (d.ra == 6) { int x = opnd(e, d.rm, 0, RDX); op_r(e, 1, 0, 0x63, -1, RDX, x); hi = RDX; }
             else return -1;
             if (hi == RSP) return -1;
-            a = hi < 0 ? mb(hb, 0) : (M){hb, hi, d.S, 0};
-        } else a = mb(hb, d.op == 1 ? 0 : (int32_t)(int64_t)d.imm);
+            a = hi < 0 ? mb(ha, 0) : (M){ha, hi, d.S, 0};
+        } else a = mb(ha, d.op == 1 ? 0 : (int32_t)(int64_t)d.imm);
         if (is_load) {
             int ht = hreg(d.rd, 0);
             if (ht >= 0) { argmark(e, d.rd); load_n(e, ht, a, d.sf, sign, to64); }
@@ -1053,7 +1064,7 @@ static int emit_insn(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall) {
     int id = a64_spec(i, &d), sf = d.sf;
     *fall = 1;
     ZXD = 0;
-    if (OPT & OPT_INPLACE) { int r = emit_inplace(e, m, A, id, &d, i); if (r >= 0) return r; }
+    if (OPT & OPT_INPLACE) { int n0 = e->n, r = emit_inplace(e, m, A, id, &d, i); if (r >= 0) return r; e->n = n0; }
     switch (id) {
     case A64X_ADR: {
         uint64_t v = d.op ? ((A & ~0xfffULL) + (d.imm << 12)) : (A + d.imm);
@@ -1528,7 +1539,12 @@ int slot_lazy_fault(unsigned long a) {
         uint64_t pg = a & ~4095ull, pi = (pg - m->sb) / 4096;
         pthread_mutex_lock(&slot_mu);
         if (!m->pdone[pi]) {
-            if (mprotect((void *)(uintptr_t)pg, 4096, PROT_READ | PROT_WRITE | PROT_EXEC)) {
+            /* WRITABLE BEFORE IT IS EXECUTABLE. Made RWX first, another thread that reached the page while it was
+                  being filled ran half-written slots instead of faulting: two of Music's threads in Collection.split
+                  at once, a jump onto a slot that was not finished and a store through a register that never got its
+                  value (11-29). Not executable until full, that thread faults like the first, waits on slot_mu here,
+                  finds the page done and runs it. */
+            if (mprotect((void *)(uintptr_t)pg, 4096, PROT_READ | PROT_WRITE)) {
                 pthread_mutex_unlock(&slot_mu);
                 return 0;
             }
@@ -1540,6 +1556,10 @@ int slot_lazy_fault(unsigned long a) {
             }
             if (k1 * SLOT < (pg - m->sb) + 4096)                          /* past the last instruction: never run */
                 memset((void *)(uintptr_t)(m->sb + k1 * SLOT), 0xcc, (size_t)((pg - m->sb) + 4096 - k1 * SLOT));
+            if (mprotect((void *)(uintptr_t)pg, 4096, PROT_READ | PROT_WRITE | PROT_EXEC)) {
+                pthread_mutex_unlock(&slot_mu);
+                return 0;
+            }
             __atomic_store_n(&m->pdone[pi], 1, __ATOMIC_RELEASE);
             st.lazy_pages++;
         }
