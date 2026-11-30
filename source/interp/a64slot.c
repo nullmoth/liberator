@@ -250,9 +250,10 @@ static uint32_t slot_word(uint64_t a) {
 static uint32_t slot_word(uint64_t a) { uint32_t w; memcpy(&w, (const void *)(uintptr_t)a, 4); return w; }
 #endif
 /* n words from a into one buffer the converter reuses (conversion is single-threaded: the host holds its lock) */
+static uint32_t *words_buf; static size_t words_cap;
 static const uint32_t *slot_words(uint64_t a, size_t n) {
-    static uint32_t *buf; static size_t cap;
-    if (n > cap) { free(buf); cap = n; buf = malloc(n * 4); if (!buf) { cap = 0; return 0; } }
+    uint32_t *buf = words_buf;
+    if (n > words_cap) { free(words_buf); words_cap = n; buf = words_buf = malloc(n * 4); if (!buf) { words_cap = 0; return 0; } }
     for (size_t k = 0; k < n; k++) buf[k] = slot_word(a + 4 * k);
     return buf;
 }
@@ -1506,6 +1507,7 @@ static int image_add_locked(uint64_t tb, uint64_t tlen) {
         m->pdone = calloc(slen / 4096 + 1, 1);
         if (!m->pdone || mprotect(p, slen, PROT_NONE)) { free(lab); return -1; }
         st.lazy_images++;
+        free(words_buf); words_buf = 0; words_cap = 0;  /* a whole framework's words, needed only for this pass */
     } else
         for (size_t k = 0; k < n; k++)
             if (place_insn(m, tb + 4 * k, w[k])) return -2;
