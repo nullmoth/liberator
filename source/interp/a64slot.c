@@ -1562,6 +1562,7 @@ int slot_lazy_fault(unsigned long a) {
             }
             __atomic_store_n(&m->pdone[pi], 1, __ATOMIC_RELEASE);
             st.lazy_pages++;
+            if (mapf()) { fprintf(mapf(), "P %llx\n", (unsigned long long)(m->tb + 4 * k0)); fflush(mapf()); }
         }
         pthread_mutex_unlock(&slot_mu);
         return 1;

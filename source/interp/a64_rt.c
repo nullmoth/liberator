@@ -209,6 +209,12 @@ static void a2x_slots_init(void) {
       } }
     if (on) fprintf(a2x_errf(), "[slots] on%s, options %d, %d code sections noted\n", slot_lazy ? " (lazy)" : "", slot_opt, a2x_nsr);
     slot_census = getenv("ARM2X86_SLOTS_CENSUS") != 0;
+    /* ARM2X86_SLOTS_FORCE=<lo>-<hi> (hex): those instructions' templates replaced by the helper, to find a wrong one
+       by halves (with ARM2X86_SLOTS_LEARN=0: a learned skill emits its own copies) */
+    { const char *fr = getenv("ARM2X86_SLOTS_FORCE");
+      if (fr && sscanf(fr, "%llx-%llx", (unsigned long long *)&slot_force_lo, (unsigned long long *)&slot_force_hi) == 2)
+          fprintf(a2x_errf(), "[slots] templates in 0x%llx-0x%llx go through the helper\n",
+                  (unsigned long long)slot_force_lo, (unsigned long long)slot_force_hi); }
     __atomic_store_n(&a2x_slots_on, on, __ATOMIC_RELEASE);
 }
 /* MEASURED 11-16 on 27: with every image refused, asking the slots on each interpreter step cost 25% (awk 7.7 s ->

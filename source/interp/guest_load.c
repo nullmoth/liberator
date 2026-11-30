@@ -101,10 +101,24 @@ static void fg_code_add(unsigned long lo, unsigned long n) {
 }
 static unsigned long g_cache_hdr;
 static int fg_readable(unsigned long a, unsigned long n);
-struct crange { unsigned long lo, hi; };
+struct crange { unsigned long lo, hi; int skip; };
 static int crange_cmp(const void *a, const void *b) {
     const struct crange *x = a, *y = b;
     return x->lo < y->lo ? -1 : x->lo > y->lo;
+}
+/* A2X_FG_SLOTS_SKIP=<part of a path>,...: cache images left to the interpreter in a program that runs on slots;
+   A2X_FG_SLOTS_ONLY=...: the only cache images that get slots (to find which image a slot bug is in, by halves) */
+static int fg_path_in(const char *list, const char *path) {
+    char b[2048]; snprintf(b, sizeof b, "%s", list);
+    for (char *sv = 0, *t = strtok_r(b, ",", &sv); t; t = strtok_r(0, ",", &sv))
+        if (t[0] && strstr(path, t)) return 1;
+    return 0;
+}
+static int fg_slots_skip(const char *path) {
+    const char *sk = getenv("A2X_FG_SLOTS_SKIP"), *on = getenv("A2X_FG_SLOTS_ONLY");
+    int skip = (sk && sk[0] && fg_path_in(sk, path)) || (on && on[0] && !fg_path_in(on, path));
+    if (skip) T("slots: %s left to the interpreter\n", path);
+    return skip;
 }
 int a2x_fg_code_range(unsigned long pc, unsigned long *lo, unsigned long *hi) {
     for (int i = 0, n = __atomic_load_n(&g_ncode, __ATOMIC_ACQUIRE); i < n; i++)
@@ -134,7 +148,10 @@ int a2x_fg_code_range(unsigned long pc, unsigned long *lo, unsigned long *hi) {
                 for (uint32_t c = 0; c < m->ncmds; c++, lc += ((const struct load_command *)lc)->cmdsize) {
                     const struct segment_command_64 *sg = (const void *)lc;
                     if (sg->cmd == LC_SEGMENT_64 && !strcmp(sg->segname, "__TEXT")) {
-                        t[k].lo = (unsigned long)sg->vmaddr + slide; t[k].hi = t[k].lo + (unsigned long)sg->vmsize; k++;
+                        t[k].lo = (unsigned long)sg->vmaddr + slide; t[k].hi = t[k].lo + (unsigned long)sg->vmsize;
+                        uint32_t po; memcpy(&po, h + off + 32 * i + 24, 4);
+                        t[k].skip = fg_slots_skip((const char *)h + po);
+                        k++;
                         break;
                     }
                 }
@@ -152,7 +169,7 @@ int a2x_fg_code_range(unsigned long pc, unsigned long *lo, unsigned long *hi) {
         int c = (a + b) / 2;
         if (pc < tab[c].lo) b = c - 1;
         else if (pc >= tab[c].hi) a = c + 1;
-        else { *lo = tab[c].lo; *hi = tab[c].hi; return 1; }
+        else { *lo = tab[c].lo; *hi = tab[c].hi; return !tab[c].skip; }
     }
     return 0;
 }
