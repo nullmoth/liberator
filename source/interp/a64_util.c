@@ -127,6 +127,18 @@ uint64_t a64_rmw(uint64_t a, unsigned n, unsigned op, uint64_t v) {
 }
 #undef RMW_BODY
 
+/* STLR / STLLR / STLUR: a store-release is ordered before a later LDAR, and C++ and Swift seq_cst atomics on arm64
+      are exactly that pair. On x86 a plain store may be passed by a later load from another address (the store
+      buffer), so the release store is a seq_cst one: xchg, as x86 compilers emit seq_cst stores. */
+void a64_st_sc(uint64_t a, uint64_t v, unsigned n) {
+    a = tbi(a);
+    switch (n) {
+    case 1: __atomic_store_n((uint8_t *)(uintptr_t)a, (uint8_t)v, __ATOMIC_SEQ_CST); break;
+    case 2: __atomic_store_n((uint16_t *)(uintptr_t)a, (uint16_t)v, __ATOMIC_SEQ_CST); break;
+    case 4: __atomic_store_n((uint32_t *)(uintptr_t)a, (uint32_t)v, __ATOMIC_SEQ_CST); break;
+    default: __atomic_store_n((uint64_t *)(uintptr_t)a, v, __ATOMIC_SEQ_CST); break;
+    }
+}
 uint64_t a64_swp(uint64_t a, unsigned n, uint64_t v) {
     a = tbi(a);
     switch (n) {

@@ -1618,6 +1618,16 @@ static int emit_insn(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall) {
         ZXD = opc == 0; gst(e, (int)rd, RAX, opc != 0, 0);
         return K_TEMPLATE;
     }
+    /* LDAR LDLAR / STLR STLLR: the acquire load is a plain one; the release store is xchg, a seq_cst store, because it must
+       stay ordered before a later LDAR from another address and a plain x86 store can be passed by that load (a64_st_sc) */
+    if (B(i, 29, 24) == 0x08 && BIT(i, 23) && !BIT(i, 21) && B(i, 20, 16) == 0x1f && B(i, 14, 10) == 0x1f) {
+        unsigned n = 1u << B(i, 31, 30);
+        gld(e, RCX, (int)rn, 1);
+        if (tbi_base((int)rn)) tbi_rcx(e);
+        if (BIT(i, 22)) { load_n(e, RAX, mb(RCX, 0), n, 0, 0); ZXD = n < 8; gst(e, (int)rd, RAX, n == 8, 0); }
+        else { gld(e, RAX, (int)rd, 0); op_m(e, n == 2, n == 8, 0, n == 1 ? 0x86 : 0x87, -1, RAX, mb(RCX, 0)); }
+        return K_TEMPLATE;
+    }
     if (B(i, 29, 24) == 0x08 && BIT(i, 23) && BIT(i, 21) && B(i, 14, 10) == 0x1f) {   /* CAS / CASA / CASL / CASAL, every size */
         unsigned sz = B(i, 31, 30);
         gld(e, RCX, (int)rn, 1);
@@ -1648,6 +1658,11 @@ static int emit_insn(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall) {
     if ((op0 & 0xe) == 0xa) {                                       /* branches, exceptions, system */
         if (B(i, 31, 24) == 0xd4) return K_EXIT;                    /* SVC BRK HLT */
         if (B(i, 30, 26) == 0x05 || B(i, 30, 25) == 0x1a || B(i, 30, 25) == 0x1b || B(i, 31, 25) == 0x2a) return K_EXIT;
+        if ((i & 0xfffff09f) == 0xd503309f && (B(i, 7, 5) == 4 || B(i, 7, 5) == 5)) {   /* DSB / DMB */
+            unsigned dom = B(i, 9, 8);                              /* the CRm option's low bits: 01 LD, 10 ST, 11 or 00 full */
+            if (dom == 3 || dom == 0) { b1(e, 0x0f); b1(e, 0xae); b1(e, 0xf0); }   /* mfence: x86 lets a load pass an older store */
+            return K_TEMPLATE;                                      /* LD-only / ST-only: TSO orders those already */
+        }
         if ((i & 0xffffffe0) == 0xd53bd060) {                       /* MRS Xt, TPIDRRO_EL0: the TSD base (a64_brsys), 9-16% of the helper */
             ld64(e, RAX, mb(RBX, (int32_t)offsetof(a64, tsd)));
             gst(e, (int)rd, RAX, 1, 0);

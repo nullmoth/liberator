@@ -82,6 +82,7 @@ _Float16 a64_vmaxnmh(_Float16, _Float16); _Float16 a64_vminnmh(_Float16, _Float1
 uint64_t a64_rmw(uint64_t a, unsigned n, unsigned op, uint64_t v);
 uint64_t a64_swp(uint64_t a, unsigned n, uint64_t v);
 uint64_t a64_cas(uint64_t a, unsigned n, uint64_t expect, uint64_t nw);
+void a64_st_sc(uint64_t a, uint64_t v, unsigned n);     /* STLR: a seq_cst store (xchg on x86) */
 int a64_casp(uint64_t a, unsigned n, uint64_t *e0, uint64_t *e1, uint64_t n0, uint64_t n1);
 
 /* the decode groups; each returns an A64_* event or A64_UNDEF */

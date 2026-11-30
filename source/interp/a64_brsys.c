@@ -119,9 +119,12 @@ int a64_br_sys(a64 *s, uint32_t i) {
             if (crn == 2) return A64_NEXT;
             if (crn == 3) {                                          /* barriers */
                 if (op2 == 2) { s->excl_size = 0; return A64_NEXT; } /* CLREX drops the reservation */
-                /* DSB/DMB/ISB/SB need no fence on x86: TSO is strictly stronger than arm64's model, which is
-                      why the lifter drops them too. On an arm64 host (where the instruction tests run
-                      their reference side) the compiler's own seq_cst atomics above carry the ordering. */
+                /* x86's TSO orders everything arm64's barriers do EXCEPT a store followed by a load from another
+                      address: the load can pass the store while it sits in the store buffer. A full DMB/DSB (option
+                      bits 11, or 00) forbids that, and the "publish, then check whether the other thread sleeps"
+                      handshakes rely on it, so those are an mfence. The LD-only (01) and ST-only (10) forms, ISB
+                      and SB need nothing on x86. (11-30: the old comment called TSO strictly stronger; it is not.) */
+                if ((op2 == 4 || op2 == 5) && ((crm & 3) == 3 || (crm & 3) == 0)) __atomic_thread_fence(__ATOMIC_SEQ_CST);
                 if (op2 >= 4) return A64_NEXT;
                 return A64_UNDEF;
             }

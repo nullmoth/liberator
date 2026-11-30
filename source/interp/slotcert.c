@@ -47,6 +47,9 @@ static const struct form F[] = {
     {"sra", 0x0f001400, K_RND, 0, 0x607f03ff}, {"shll", 0x0f00a400, K_RND, 0, 0x607f03ff},
     {"mla-mls", 0x0e209400, K_RND, 0, 0x60df03ff}, {"mul", 0x0e209c00, K_RND, 0, 0x60df03ff},
     {"max", 0x0e206400, K_RND, 0, 0x60df03ff}, {"min", 0x0e206c00, K_RND, 0, 0x60df03ff},
+    {"stlr-ldar", 0x089ffc00, K_RNDB, 0, 0xc04003ff},           /* size, L, Rn, Rt: STLR STLRB STLRH, LDAR... */
+    {"stllr-ldlar", 0x089f7c00, K_RNDB, 0, 0xc04003ff},
+    {"dmb-dsb", 0xd503309f, K_RND, 0, 0x00000f20},              /* every option, DSB and DMB (op2 4, 5) */
     {"ld1-lane", 0x0d400000, K_RNDB, 0, 0x4000ffff}, {"st1-lane", 0x0d000000, K_RNDB, 0, 0x4000ffff},
     {"ld1-lane-post", 0x0dc00000, K_RNDB, 0, 0x401fffff}, {"st1-lane-post", 0x0d800000, K_RNDB, 0, 0x401fffff},
 };

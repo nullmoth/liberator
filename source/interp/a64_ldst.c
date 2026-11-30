@@ -205,7 +205,7 @@ int a64_ldst(a64 *s, uint32_t i) {
         if (o2 && !o1) {                                    /* LDAR/LDLAR, STLR/STLLR — no reservation */
             if (rs != 0x1f || rt2 != 0x1f) return A64_UNDEF;
             if (L) { ldwrite(s, rt, mld(a, n), n, 0, 0); return A64_NEXT; }
-            mst(a, trw(rz(s, rt), size == 3), n);
+            a64_st_sc(a, trw(rz(s, rt), size == 3), n);         /* ordered before a later LDAR: see a64_st_sc */
             return A64_NEXT;
         }
 
@@ -244,7 +244,7 @@ int a64_ldst(a64 *s, uint32_t i) {
         unsigned size = B(i, 31, 30), opc = B(i, 23, 22), n = 1u << size;
         uint64_t a = rsp(s, rn) + (uint64_t)(int64_t)sx(B(i, 20, 12), 9);
         switch (opc) {
-        case 0: mst(a, trw(rz(s, rt), size == 3), n); break;            /* STLUR */
+        case 0: a64_st_sc(a, trw(rz(s, rt), size == 3), n); break;      /* STLUR */
         case 1: ldwrite(s, rt, mld(a, n), n, 0, 0); break;              /* LDAPUR */
         case 2: if (size == 3) return A64_UNDEF; ldwrite(s, rt, mld(a, n), n, 1, 1); break;   /* LDAPURSB/SH/SW -> X */
         default: if (size >= 2) return A64_UNDEF; ldwrite(s, rt, mld(a, n), n, 1, 0); break;  /* LDAPURSB/SH -> W */
