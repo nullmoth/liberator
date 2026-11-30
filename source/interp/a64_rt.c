@@ -208,6 +208,11 @@ static void a2x_slots_init(void) {
               if (t[0] && strstr(me, t)) { on = 1; slot_lazy = 1; a2x_sl_lo = 0x100000000ul; a2x_sl_hi = 0x400000000ul; break; }
           slot_eager = getenv("A2X_FG_SLOTS_EAGER") != 0;
       } }
+    /* LAZY SLOTS RUN ON THE HOST STACK. With OPT_RSP the guest sp is the host rsp inside slots, so the fault that converts
+          a lazy page - and any other signal the host takes there - pushed its frame and ran fault() and the converter on
+          the guest thread's own stack; on a small one the kernel could not deliver it and killed the process with SIGILL
+          (SpringBoard, 11-30: four crashes in a row once all of its 345 images had slots). OPT_RSP measured ~0 gain. */
+    if (slot_lazy && !o) slot_opt &= ~OPT_RSP;
     if (on) fprintf(a2x_errf(), "[slots] on%s, options %d, %d code sections noted\n", slot_lazy ? " (lazy)" : "", slot_opt, a2x_nsr);
     slot_census = getenv("ARM2X86_SLOTS_CENSUS") != 0;
     /* ARM2X86_SLOTS_FORCE=<lo>-<hi> (hex): those instructions' templates replaced by the helper, to find a wrong one
