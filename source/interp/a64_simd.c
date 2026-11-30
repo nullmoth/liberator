@@ -58,8 +58,9 @@ int a64_simd(a64 *s, uint32_t i) {
     /* ───────── copy: DUP (element/general), SMOV, UMOV, INS (element/general) ───────── */
     if (B(i, 28, 21) == (scalar ? 0xf0u : 0x70u) && !BIT(i, 15) && BIT(i, 10)) {
         unsigned imm5 = B(i, 20, 16), imm4 = B(i, 14, 11), op = BIT(i, 29);
-        if (!(imm5 & 0x1f)) return A64_UNDEF;
-        unsigned size = (unsigned)__builtin_ctz(imm5 & 0x1f);   /* the lowest set bit names the element size */
+        /* imm5 = x0000 is reserved: 10000 named a 16-byte "element", and lrd read 16 bytes into a uint64_t (slotcert, 11-30) */
+        if (!(imm5 & 0xf)) return A64_UNDEF;
+        unsigned size = (unsigned)__builtin_ctz(imm5 & 0xf);    /* the lowest set bit names the element size */
         unsigned eb = 1u << size;
         unsigned index = imm5 >> (size + 1);
 
