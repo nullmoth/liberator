@@ -2780,13 +2780,41 @@ static void a2x_sigtramp(void *catcher, int style, int sig, siginfo_t *si, void 
     ssize_t ig = write(2, b, (size_t)n); (void)ig;
     a2x_stop("returning from a signal handler failed", ""); __builtin_trap();
 }
+/* AN ALTERNATE SIGNAL STACK FOR EVERY THREAD THAT RUNS GUEST CODE. The fault handler converts lazy slot pages and recovers
+      native->guest calls; on the thread's own stack it ran wherever rsp happened to be, and where the kernel could not
+      push the frame it ended the process with SIGILL and not a line of ours (SpringBoard on lazy slots, 11-30: a dozen
+      deaths, "last terminating signal = Illegal instruction"). 1 MB, a guard page under it, touched only as used, and
+      unmapped when the thread ends. */
+#define A2X_ALTSTACK (1u << 20)
+static pthread_key_t g_alt_key;
+static pthread_once_t g_alt_once = PTHREAD_ONCE_INIT;
+static void alt_free(void *p) {
+    stack_t ss; memset(&ss, 0, sizeof ss); ss.ss_flags = SS_DISABLE; sigaltstack(&ss, 0);
+    munmap(p, A2X_ALTSTACK + 4096);
+}
+static void alt_key(void) { pthread_key_create(&g_alt_key, alt_free); }
+void a2x_altstack(void) {
+    static __thread int have;
+    if (have) return;
+    have = 1;
+    extern void a2x_prof_thread(void); a2x_prof_thread();     /* guest_load.c: the profiler may read this thread now */
+    pthread_once(&g_alt_once, alt_key);
+    void *p = mmap(0, A2X_ALTSTACK + 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (p == MAP_FAILED) return;
+    mprotect(p, 4096, PROT_NONE);
+    stack_t ss; memset(&ss, 0, sizeof ss);
+    ss.ss_sp = (char *)p + 4096; ss.ss_size = A2X_ALTSTACK;
+    if (sigaltstack(&ss, 0)) { munmap(p, A2X_ALTSTACK + 4096); return; }
+    pthread_setspecific(g_alt_key, p);
+}
 static void install_fault_handler(void) {
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_sigaction = fault;
+    a2x_altstack();
     /* SA_NODEFER: a recovered call runs guest code INSIDE the handler, and that guest code may itself
           call back out into another guest function. Without it the second fault kills the process. */
-    sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+    sa.sa_flags = SA_SIGINFO | SA_NODEFER | SA_ONSTACK;
     g_trace_tramp = A2X_DBGENV("ARM2X86_TRACE_TRAMP") ? 1 : 0;
     sigaction(SIGSEGV, &sa, 0);
     sigaction(SIGBUS, &sa, 0);

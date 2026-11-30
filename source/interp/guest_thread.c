@@ -101,7 +101,9 @@ static void thread_stopped(const char *what, unsigned long self, int r) {
     abort();
 }
 
+extern void a2x_altstack(void);   /* host.c: this thread's signal stack */
 static void *native_main(void *p) {
+    a2x_altstack();
     struct gthread g = *(struct gthread *)p;
     free(p);
     unsigned long xs[32]; _Alignas(16) unsigned char vs[32 * 16];
@@ -251,6 +253,7 @@ static int wq_park(unsigned long *prio) {
    frame: the guest's old frames are abandoned with its stack, as the kernel abandons them, and the native stack does not
    grow with every reuse. */
 static void *wq_main(void *p) {
+    a2x_altstack();
     unsigned long prio = (unsigned long)p;
     struct wqt *w = calloc(1, sizeof *w);
     w->kport = mach_thread_self();
@@ -299,6 +302,7 @@ struct kqt { unsigned long self, top, stacklow; mach_port_t kport; jmp_buf jb; v
 static __thread struct kqt *kq_me;
 
 static void kq_run(void **events, int *nevents, unsigned long kind, unsigned long given) {
+    a2x_altstack();
     struct kqt *k = kq_me;
     int reuse = 1;
     if (!k) {

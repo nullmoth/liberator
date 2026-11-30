@@ -650,10 +650,19 @@ static char **exec_env(void) {
    interpreter (nm). SIGPROF is the host's while this is on (guest_sys.c host_owned). */
 int a2x_prof_on;
 static int g_prof_fd = -1;
+/* The tick finds the running thread's guest state through a pthread key, set once a thread's thread-locals exist
+      (a2x_prof_thread, from each thread's start): the first touch of a __thread variable allocates them, and a tick that
+      landed inside malloc and allocated again took malloc's lock twice - os_unfair_lock_recursive_abort, SIGILL. That
+      was every SpringBoard death of 11-30 morning (all profiled), not the slots. A thread without the key counts 0. */
+static pthread_key_t g_prof_key;
+void a2x_prof_thread(void) {
+    extern __thread const a64 *a64_cur_state;
+    if (a2x_prof_on) pthread_setspecific(g_prof_key, (const void *)&a64_cur_state);
+}
 static void prof_tick(int sig, siginfo_t *si, void *ucv) {
     (void)sig; (void)si;
-    extern __thread const a64 *a64_cur_state;
-    const a64 *s = a64_cur_state;
+    const a64 *const *pp = (const a64 *const *)pthread_getspecific(g_prof_key);
+    const a64 *s = pp ? *pp : 0;
     const ucontext_t *uc = ucv;
     uint64_t r[2] = { s ? s->pc : 0, uc && uc->uc_mcontext ? uc->uc_mcontext->__ss.__rip : 0 };
     int e = errno;
@@ -667,7 +676,9 @@ static void prof_start(const char *gpath) {
     snprintf(path, sizeof path, p, getpid());
     g_prof_fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0644);
     if (g_prof_fd < 0) return;
+    pthread_key_create(&g_prof_key, 0);
     a2x_prof_on = 1;
+    a2x_prof_thread();
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_sigaction = prof_tick; sa.sa_flags = SA_SIGINFO | SA_RESTART;
