@@ -280,7 +280,17 @@ static const img_t *img_find(uint64_t a) {
 int slot_census;
 #define CEN_N 4096
 static struct { uint64_t a, n; uint32_t w; } cen[CEN_N];
+void slot_census_dump(FILE *f, int top);
+/* a long-lived process (SpringBoard) never reaches the dump at exit: every 2^24 helper calls the census so far goes to
+   the log and starts over, so the log reads as what the helper ran in each stretch (an unfold, a fold) */
 static void census_hit(uint64_t A, uint32_t w) {
+    static unsigned long calls;
+    if (!(__atomic_add_fetch(&calls, 1, __ATOMIC_RELAXED) & ((1ul << 24) - 1))) {
+        extern FILE *a2x_errf(void);
+        fprintf(a2x_errf(), "[census] after %lu helper calls:\n", calls);
+        slot_census_dump(a2x_errf(), 40);
+        memset(cen, 0, sizeof cen);         /* racing hits only lose a count: it is a census */
+    }
     for (unsigned h = (unsigned)(A >> 2) & (CEN_N - 1), k = 0; k < 16; k++, h = (h + 1) & (CEN_N - 1)) {
         if (cen[h].a == A) { cen[h].n++; return; }
         if (!cen[h].a) { cen[h].a = A; cen[h].w = w; cen[h].n = 1; return; }
