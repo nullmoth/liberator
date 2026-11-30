@@ -227,7 +227,7 @@ typedef struct {
     uint8_t *pdone;             /* lazy: per slot page, converted */
     uint8_t *scur, *send;       /* lazy: this image's own room for skills, within rel32 of its slots */
 } img_t;
-#define MAXIMG 256
+#define MAXIMG 2048                         /* SpringBoard runs code from ~260 images, the cache has 1785 */
 static img_t imgs[MAXIMG];
 static int nimg;
 static uint64_t ENTER, EXIT_TAIL;
@@ -266,9 +266,9 @@ static const uint32_t *slot_words(uint64_t a, size_t n) {
 static uint64_t img_cache[4096];
 static const img_t *img_find(uint64_t a) {
     uint64_t pg = a >> 12, e = __atomic_load_n(&img_cache[pg & 4095], __ATOMIC_RELAXED);
-    if ((e >> 9) == pg && (e & 511)) { const img_t *m = &imgs[(e & 511) - 1]; if (a - m->tb < m->tlen) return m; }
+    if ((e >> 12) == pg && (e & 4095)) { const img_t *m = &imgs[(e & 4095) - 1]; if (a - m->tb < m->tlen) return m; }
     for (int i = 0, ni = __atomic_load_n(&nimg, __ATOMIC_ACQUIRE); i < ni; i++)
-        if (a - imgs[i].tb < imgs[i].tlen) { __atomic_store_n(&img_cache[pg & 4095], pg << 9 | (uint64_t)(i + 1), __ATOMIC_RELAXED); return &imgs[i]; }
+        if (a - imgs[i].tb < imgs[i].tlen) { __atomic_store_n(&img_cache[pg & 4095], pg << 12 | (uint64_t)(i + 1), __ATOMIC_RELAXED); return &imgs[i]; }
     return 0;
 }
 
@@ -1510,7 +1510,10 @@ static uint64_t direct_target(uint64_t A, uint32_t w, int *call) {
 }
 static int is_blr(uint32_t w) { return B(w, 31, 25) == 0x6b && B(w, 24, 21) == 1; }
 static int image_add_locked(uint64_t tb, uint64_t tlen) {
-    if (stubs_init() || nimg >= MAXIMG || (tb & 3) || (tlen & 3)) return -1;
+    /* -1 only when the code area itself cannot be had (a64_rt.c then turns the slots off for the process); a full image
+       table refuses this image alone: SpringBoard's 257th image switched off every slot it had (11-30) */
+    if (stubs_init()) return -1;
+    if (nimg >= MAXIMG || (tb & 3) || (tlen & 3)) return -3;
     size_t n = (size_t)(tlen / 4);
     const uint32_t *w = slot_words(tb, n);
     if (!w) return -1;
@@ -1535,7 +1538,7 @@ static int image_add_locked(uint64_t tb, uint64_t tlen) {
     size_t room = slot_lazy ? ((n * 8 < (1u << 20) ? (1u << 20) : n * 8 > (256u << 20) ? (256u << 20) : n * 8) + 4095) & ~(size_t)4095 : 0;
     size_t sz = slen + n * 24 + 4096 + (1 << 16) + (lab ? n * 4 + 8 : 0) + nbe * 2 * 48 + 64 + room;
     uint8_t *p = code_alloc(sz);
-    if (!p) { free(lab); return -1; }
+    if (!p) { free(lab); return arena ? -3 : -1; }                   /* a full arena refuses this image alone */
     img_t *m = &imgs[nimg];
     memset(m, 0, sizeof *m);
     m->tb = tb; m->tlen = tlen; m->sb = (uint64_t)(uintptr_t)p;

@@ -141,7 +141,7 @@ static int a2x_slots_on = -1;
 /* the crash reporter's annotation record (CrashReporterClient's layout, version 5): `message` shows in the report */
 struct a2x_crashinfo { uint64_t version, message, signature, backtrace, message2, thread, dialog_mode, abort_cause; };
 __attribute__((section("__DATA,__crash_info"), used)) struct a2x_crashinfo a2x_crash_info = {5, 0, 0, 0, 0, 0, 0, 0};
-#define A2X_SLOT_RANGES 512
+#define A2X_SLOT_RANGES 2048
 static struct { unsigned long lo, hi; int state; } a2x_sr[A2X_SLOT_RANGES];   /* state 0 noted, 1 converted, 2 refused */
 static int a2x_nsr;
 static pthread_mutex_t a2x_slots_mu = PTHREAD_MUTEX_INITIALIZER;
