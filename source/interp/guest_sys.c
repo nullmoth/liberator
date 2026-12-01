@@ -250,9 +250,12 @@ static void put_name(char *dst, size_t n, const char *path) {   /* a NUL-padded 
 /* after a successful proc_info or sysctl: the identity of our guests as theirs. pre = what the call was given. */
 static void fix_identity(long num, const unsigned long a[8], unsigned long cap) {
     char path[1100];
-    if (num == 336 && a[0] == 2 && a[4]) {                     /* proc_info(PROC_INFO_CALL_PIDINFO, pid, flavor, arg, buf, size) */
-        int pid = (int)a[1]; unsigned long flavor = a[2], size = a[5];
-        char *b = (char *)(uintptr_t)a[4];
+    /* proc_info(PROC_INFO_CALL_PIDINFO, pid, flavor, arg, buf, size), and proc_info_extended_id(callnum, pid, flavor,
+       flags, ext_id, arg, buf, size), which libproc's *_audittoken calls use (proc_pidpath_audittoken answered this
+       host's path for every guest) */
+    if ((num == 336 && a[0] == 2 && a[4]) || (num == 545 && a[0] == 2 && a[6])) {
+        int pid = (int)a[1]; unsigned long flavor = a[2], size = num == 545 ? a[7] : a[5];
+        char *b = (char *)(uintptr_t)(num == 545 ? a[6] : a[4]);
         if (!fg_path_of(pid, path, sizeof path)) return;
         if (flavor == PROC_PIDPATHINFO && size) { snprintf(b, size, "%s", path); }
         else if ((flavor == PROC_PIDTBSDINFO || flavor == PROC_PIDTASKALLINFO) && size >= sizeof(struct proc_bsdinfo)) {
@@ -521,7 +524,15 @@ void a2x_guest_svc(a64 *s) {
     }
     unsigned long cap = (num == 202 && a[3]) ? *(const size_t *)(uintptr_t)a[3] : 0;   /* sysctl: the buffer's room */
     int failed = a2x_raw_syscall(cls, a, out);
-    if (!failed && (num == 336 || num == 202)) fix_identity(num, a, cap);
+    /* flock(fd, LOCK_NB | ...) that finds the lock taken: an interpreted holder keeps it many times longer than on the
+       device, and a program that tries a few times and then gives up fails where it would not there (several
+       MercuryPosterExtension instances at a simulator's boot, sharing their Metal shader cache's lock). So it is tried
+       again for up to 2 s before the guest hears EWOULDBLOCK. */
+    for (int i = 0; num == 131 && (a[1] & 4) && failed && out[0] == 35 && i < 400; i++) {
+        usleep(5000);
+        failed = a2x_raw_syscall(cls, a, out);
+    }
+    if (!failed && (num == 336 || num == 545 || num == 202)) fix_identity(num, a, cap);
     if ((failed && out[0] == 35) || ((num == 515 || num == 544) && (long)out[0] == -35)) {   /* EDEADLK, from anything */
         unsigned long tsd3 = s->tsd ? *(const unsigned long *)(uintptr_t)(s->tsd + 0x18) : 0, self = 0;
         __asm__ volatile("movq %%gs:0x18, %0" : "=r"(self));
