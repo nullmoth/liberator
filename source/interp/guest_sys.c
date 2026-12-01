@@ -21,6 +21,7 @@
 #include <stdint.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <sys/time.h>
 #include <mach/mach_time.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
@@ -481,6 +482,18 @@ void a2x_guest_svc(a64 *s) {
             const char *why = (const char *)(uintptr_t)a[4];
             fprintf(stderr, "[fullguest] %s namespace %lu code %#lx: %s\n", num == 521 ? "abort_with_payload" : "terminate_with_payload",
                     a[0], a[1], why ? why : "(no reason)");
+        }
+        if (num == 116) {
+            /* gettimeofday(tp, tzp, mach_time): the guest's comm page carries no time of day, so its libc trapped every
+               time (~350 ns here; 5% of the iPhone Duo's Music app's CPU in a tab switch, 12-01). The host's libc answers
+               from its own comm page (~20 ns); the layouts are the same on both. */
+            struct timeval tv; struct timezone tz;
+            uint64_t mt = a[2] ? mach_absolute_time() : 0;
+            gettimeofday(&tv, a[1] ? &tz : 0);
+            if (a[0]) *(struct timeval *)(uintptr_t)a[0] = tv;
+            if (a[1]) *(struct timezone *)(uintptr_t)a[1] = tz;
+            if (a[2]) *(uint64_t *)(uintptr_t)a[2] = mt;
+            out[0] = 0; out[1] = 0; finish(s, 0, out); return;
         }
         const char *why = needs_translation(num);
         if (why) {
