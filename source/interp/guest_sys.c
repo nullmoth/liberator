@@ -483,6 +483,28 @@ void a2x_guest_svc(a64 *s) {
             fprintf(stderr, "[fullguest] %s namespace %lu code %#lx: %s\n", num == 521 ? "abort_with_payload" : "terminate_with_payload",
                     a[0], a[1], why ? why : "(no reason)");
         }
+        if (num == 75 && (a[2] == 5 || a[2] == 7)) {
+            /* madvise(MADV_FREE / MADV_FREE_REUSABLE): malloc telling the kernel freed pages may go. On this VM each is a
+               TLB shootdown on every vCPU: 29% of the iPhone Duo's backboardd CPU in a tab switch, 4% of an app's (12-01).
+               A range under ARM2X86_MADV_KEEP bytes is kept instead (the call succeeds, the pages stay resident until malloc
+               reuses them, as a machine with memory to spare would). MADV_FREE_REUSE always goes to the kernel: after a
+               real REUSABLE, skipping it would let the kernel drop pages malloc is using again. ARM2X86_MADV_STATS=1 logs the
+               calls each 512 of them, by size. Measured 12-01: 99% of the calls are 16-64 KB slabs, and keeping them
+               (ARM2X86_MADV_KEEP=65536) gained nothing measurable for the Duo's app or backboardd, so it is off. */
+            static long keep = -1; static int stats = -1;
+            if (keep < 0) { const char *e = getenv("ARM2X86_MADV_KEEP"); keep = e ? atol(e) : 0; }
+            if (stats < 0) stats = getenv("ARM2X86_MADV_STATS") != 0;
+            if (stats) {
+                static unsigned long n, bysz[8], kept;          /* sizes: <16K <64K <256K <1M <4M <16M <64M more */
+                int b = 0; for (unsigned long l = a[1] >> 14; l && b < 7; l >>= 2) b++;
+                __atomic_add_fetch(&bysz[b], 1, __ATOMIC_RELAXED);
+                if ((long)a[1] < keep) __atomic_add_fetch(&kept, 1, __ATOMIC_RELAXED);
+                if (!(__atomic_add_fetch(&n, 1, __ATOMIC_RELAXED) & 511))
+                    fprintf(stderr, "[madvise] %lu calls: <16K %lu <64K %lu <256K %lu <1M %lu <4M %lu <16M %lu <64M %lu more %lu; kept %lu\n",
+                            n, bysz[0], bysz[1], bysz[2], bysz[3], bysz[4], bysz[5], bysz[6], bysz[7], kept);
+            }
+            if ((long)a[1] < keep) { out[0] = 0; out[1] = 0; finish(s, 0, out); return; }
+        }
         if (num == 116) {
             /* gettimeofday(tp, tzp, mach_time): the guest's comm page carries no time of day, so its libc trapped every
                time (~350 ns here; 5% of the iPhone Duo's Music app's CPU in a tab switch, 12-01). The host's libc answers
