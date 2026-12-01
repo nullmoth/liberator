@@ -25,7 +25,7 @@ static uint64_t r64(void) { rs ^= rs << 13; rs ^= rs >> 7; rs ^= rs << 17; retur
 static unsigned rb(unsigned bits) { return (unsigned)(r64() & ((1ull << bits) - 1)); }
 
 /* kind: what the fields mean and how the state is set up for them */
-enum { K_PLAIN, K_BASE, K_LIT, K_CAS, K_BFM, K_IMM12, K_RND, K_RNDB };
+enum { K_PLAIN, K_BASE, K_LIT, K_CAS, K_BFM, K_IMM12, K_RND, K_RNDB, K_EXCL };
 struct form { const char *name; uint32_t fixed; int kind; unsigned size; uint32_t rnd; };   /* rnd: bits drawn at random (K_RND, K_RNDB) */
 static const struct form F[] = {
     {"mrs-tpidrro", 0xd53bd060, K_PLAIN, 0},
@@ -50,6 +50,10 @@ static const struct form F[] = {
     {"stlr-ldar", 0x089ffc00, K_RNDB, 0, 0xc04003ff},           /* size, L, Rn, Rt: STLR STLRB STLRH, LDAR... */
     {"stllr-ldlar", 0x089f7c00, K_RNDB, 0, 0xc04003ff},
     {"dmb-dsb", 0xd503309f, K_RND, 0, 0x00000f20},              /* every option, DSB and DMB (op2 4, 5) */
+    {"xtn-sat", 0x0e214800, K_RND, 0, 0x60c003ff},             /* SQXTN UQXTN (10100), every Q size U */
+    {"sqxtun", 0x2e212800, K_RND, 0, 0x40c003ff},
+    {"ldxr", 0x085f7c00, K_EXCL, 0, 0xc04083ff},                /* size, L=1, o0 (LDAXR), Rn, Rt */
+    {"stxr", 0x08007c00, K_EXCL, 0, 0xc01f83ff},                /* size, Rs, o0 (STLXR), Rn, Rt */
     {"ld1-lane", 0x0d400000, K_RNDB, 0, 0x4000ffff}, {"st1-lane", 0x0d000000, K_RNDB, 0, 0x4000ffff},
     {"ld1-lane-post", 0x0dc00000, K_RNDB, 0, 0x401fffff}, {"st1-lane-post", 0x0d800000, K_RNDB, 0, 0x401fffff},
 };
@@ -95,6 +99,18 @@ static uint32_t make(const struct form *f, a64 *s, uint8_t *data, uint32_t *code
         if (BIT(i, 23) && rm != 31 && rm != rn) s->x[rm] = (uint64_t)((int64_t)(r64() % 512) - 256);   /* post-index by Xm */
         break;
     }
+    case K_EXCL: {                                          /* half the STXRs find their reservation, half of those intact */
+        i |= (uint32_t)r64() & f->rnd;
+        rn = B(i, 9, 5);
+        unsigned n = 1u << B(i, 31, 30);
+        uint64_t off = (r64() % (DLEN - 16)) & ~(uint64_t)(n - 1), a = DATA + off;
+        if (rn != 31 && rn != 29 && rb(1)) a |= (uint64_t)rb(8) << 56;
+        if (rn == 31) s->sp = a; else s->x[rn] = a;
+        s->excl_addr = rb(1) ? a : r64(); s->excl_size = rb(2) ? (int)n : (int)(1u << rb(2)); s->excl_pair = rb(3) == 0;
+        uint64_t v = 0; memcpy(&v, data + off, n); s->excl_val[0] = rb(1) ? v : r64() & (n == 8 ? ~0ull : (1ull << 8 * n) - 1);
+        s->excl_val[1] = r64();
+        break;
+    }
     case K_BFM: {
         unsigned immr = f->size == 8 ? rb(6) : rb(5), imms = f->size == 8 ? rb(6) : rb(5);
         i |= rt | rn << 5 | immr << 16 | imms << 10;
@@ -110,6 +126,9 @@ static int same(const a64 *a, const a64 *b, const uint8_t *da, const uint8_t *db
     if (a->nzcv != b->nzcv) { snprintf(why, wn, "nzcv %llx vs %llx", (unsigned long long)a->nzcv, (unsigned long long)b->nzcv); return 0; }
     if (a->fpsr != b->fpsr) { snprintf(why, wn, "fpsr"); return 0; }
     if (memcmp(a->v, b->v, sizeof a->v)) { snprintf(why, wn, "v registers"); return 0; }
+    if (a->excl_size != b->excl_size || (a->excl_size && (a->excl_addr != b->excl_addr || a->excl_val[0] != b->excl_val[0] || a->excl_pair != b->excl_pair))) {
+        snprintf(why, wn, "reservation %d/%llx/%llx/%d vs %d/%llx/%llx/%d", a->excl_size, (unsigned long long)a->excl_addr, (unsigned long long)a->excl_val[0],
+                 a->excl_pair, b->excl_size, (unsigned long long)b->excl_addr, (unsigned long long)b->excl_val[0], b->excl_pair); return 0; }
     unsigned wa = a->argw | a->argwx[0] | a->argwx[1] << 1, wb = b->argw | b->argwx[0] | b->argwx[1] << 1;
     if (wa != wb) { snprintf(why, wn, "x6/x7 marks %u vs %u", wa, wb); return 0; }
     for (unsigned k = 0; k < DLEN; k++) if (da[k] != db[k]) { snprintf(why, wn, "memory at +%#x: %02x vs %02x", k, da[k], db[k]); return 0; }

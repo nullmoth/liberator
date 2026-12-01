@@ -1181,11 +1181,24 @@ static int emit_simd_vimage(E *e, const img_t *m, uint64_t A, uint32_t i) {
             vst(e, (int)rd, XMM0);
             return K_TEMPLATE;
         }
-        if (!U && opc == 0x12 && size <= 2) {                       /* XTN / XTN2: each element's low half, no saturation */
+        /* XTN / SQXTUN (opcode 10010) and SQXTN / UQXTN (10100), and their 2 forms. The interpreter keeps no FPSR.QC for
+              integer saturation, so a template only has to saturate the same way: SSE's packs are exactly SQXTUN (packus,
+              signed in) and SQXTN (packss); UQXTN clamps to the narrow maximum first (pminuw / pminud), then packs. */
+        int sat = (opc == 0x12 && U) || opc == 0x14, sse41 = slot_has_sse41();
+        if ((opc == 0x12 || opc == 0x14) && (sat ? size <= 1 && (size == 0 || sse41) && (opc != 0x14 || !U || sse41) : size <= 2)) {
             vld(e, XMM0, (int)rn);
-            if (size == 0) { vop(e, 0x75, XMM1, XMM1); vsh(e, 0x71, 2, XMM1, 8); vop(e, 0xdb, XMM0, XMM1); vop(e, 0x67, XMM0, XMM0); }
-            else if (size == 1) { vsh(e, 0x72, 6, XMM0, 16); vsh(e, 0x72, 4, XMM0, 16); vop(e, 0x6b, XMM0, XMM0); }   /* the low 16 sign-extended, so packssdw cannot saturate */
-            else { vop(e, 0x70, XMM0, XMM0); b1(e, 0x08); }         /* pshufd: dwords 0 and 2 */
+            if (!sat) {
+                if (size == 0) { vop(e, 0x75, XMM1, XMM1); vsh(e, 0x71, 2, XMM1, 8); vop(e, 0xdb, XMM0, XMM1); vop(e, 0x67, XMM0, XMM0); }
+                else if (size == 1) { vsh(e, 0x72, 6, XMM0, 16); vsh(e, 0x72, 4, XMM0, 16); vop(e, 0x6b, XMM0, XMM0); }   /* the low 16 sign-extended, so packssdw cannot saturate */
+                else { vop(e, 0x70, XMM0, XMM0); b1(e, 0x08); }     /* pshufd: dwords 0 and 2 */
+            } else if (opc == 0x12 || !U) {                         /* SQXTUN: packuswb / packusdw; SQXTN: packsswb / packssdw */
+                if (opc == 0x12) { if (size == 0) vop(e, 0x67, XMM0, XMM0); else vop38(e, 0x2b, XMM0, XMM0); }
+                else vop(e, size == 0 ? 0x63 : 0x6b, XMM0, XMM0);
+            } else {                                                /* UQXTN: min with 0x00ff / 0x0000ffff, then the unsigned pack */
+                vop(e, size == 0 ? 0x75 : 0x76, XMM1, XMM1); vsh(e, size == 0 ? 0x71 : 0x72, 2, XMM1, size == 0 ? 8 : 16);
+                vop38(e, size == 0 ? 0x3a : 0x3b, XMM0, XMM1);
+                if (size == 0) vop(e, 0x67, XMM0, XMM0); else vop38(e, 0x2b, XMM0, XMM0);
+            }
             if (!Q) { vzhi(e, XMM0); vst(e, (int)rd, XMM0); }
             else { vld(e, XMM1, (int)rd); vop(e, 0x6c, XMM1, XMM0); vst(e, (int)rd, XMM1); }   /* XTN2: the top half, the bottom kept */
             return K_TEMPLATE;
@@ -1626,6 +1639,45 @@ static int emit_insn(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall) {
         if (tbi_base((int)rn)) tbi_rcx(e);
         if (BIT(i, 22)) { load_n(e, RAX, mb(RCX, 0), n, 0, 0); ZXD = n < 8; gst(e, (int)rd, RAX, n == 8, 0); }
         else { gld(e, RAX, (int)rd, 0); op_m(e, n == 2, n == 8, 0, n == 1 ? 0x86 : 0x87, -1, RAX, mb(RCX, 0)); }
+        return K_TEMPLATE;
+    }
+    /* LDXR LDAXR / STXR STLXR (one register): the interpreter's reservation, kept in the same state fields (a64_ldst.c):
+       LDXR records the tagged address, the value, the size and pair = 0; STXR succeeds only if all of them match and
+       memory still holds the value, decided by one lock cmpxchg (which also orders it like STLXR); either way the
+       reservation is gone after, and Ws = 0 on success, 1 on failure */
+    if (B(i, 29, 24) == 0x08 && !BIT(i, 23) && !BIT(i, 21)) {
+        unsigned n = 1u << B(i, 31, 30);
+        int32_t xa = (int32_t)offsetof(a64, excl_addr), xv = (int32_t)offsetof(a64, excl_val), xs = (int32_t)offsetof(a64, excl_size),
+                xp = (int32_t)offsetof(a64, excl_pair);
+        if (BIT(i, 22)) {
+            if (rm != 0x1f) return K_HELPER;                        /* LDXR with Rs != 31 is unallocated: the interpreter says so */
+            gld(e, RCX, (int)rn, 1);
+            st64(e, mb(RBX, xa), RCX);
+            if (tbi_base((int)rn)) tbi_rcx(e);
+            load_n(e, RAX, mb(RCX, 0), n, 0, 0);
+            st64(e, mb(RBX, xv), RAX);
+            op_m(e, 0, 0, 0, 0xc7, -1, 0, mb(RBX, xs)); b4(e, n);  /* mov dword [excl_size], n */
+            op_m(e, 0, 0, 0, 0xc7, -1, 0, mb(RBX, xp)); b4(e, 0);  /* mov dword [excl_pair], 0 */
+            ZXD = n < 8; gst(e, (int)rd, RAX, n == 8, 0);
+            return K_TEMPLATE;
+        }
+        gld(e, RCX, (int)rn, 1);
+        op_m(e, 0, 1, 0, 0x39, -1, RCX, mb(RBX, xa)); int j1 = jcc8(e, 5);              /* the address */
+        op_m(e, 0, 0, 0, 0x81, -1, 7, mb(RBX, xs)); b4(e, n); int j2 = jcc8(e, 5);       /* the size */
+        op_m(e, 0, 0, 0, 0x83, -1, 7, mb(RBX, xp)); b1(e, 0); int j3 = jcc8(e, 5);       /* not a pair */
+        if (tbi_base((int)rn)) tbi_rcx(e);
+        ld64(e, RAX, mb(RBX, xv));
+        gld(e, RDX, (int)rd, 0);
+        b1(e, 0xf0); op_m(e, n == 2, n == 8, 0, 0x0f, n == 1 ? 0xb0 : 0xb1, RDX, mb(RCX, 0));   /* lock cmpxchg */
+        op_m(e, 0, 0, 0, 0xc7, -1, 0, mb(RBX, xs)); b4(e, 0);  /* the reservation is gone (mov keeps ZF) */
+        b1(e, 0x0f); b1(e, 0x95); b1(e, 0xc0);                  /* setne al */
+        op_r(e, 0, 0, 0x0f, 0xb6, RAX, RAX);                    /* movzx eax, al: 0 stored, 1 not */
+        int jd = jcc8(e, -1);
+        fix8(e, j1); fix8(e, j2); fix8(e, j3);
+        op_m(e, 0, 0, 0, 0xc7, -1, 0, mb(RBX, xs)); b4(e, 0);
+        mov_ri(e, RAX, 1);
+        fix8(e, jd);
+        ZXD = 1; gst(e, (int)rm, RAX, 0, 0);
         return K_TEMPLATE;
     }
     if (B(i, 29, 24) == 0x08 && BIT(i, 23) && BIT(i, 21) && B(i, 14, 10) == 0x1f) {   /* CAS / CASA / CASL / CASAL, every size */
