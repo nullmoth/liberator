@@ -524,14 +524,6 @@ void a2x_guest_svc(a64 *s) {
     }
     unsigned long cap = (num == 202 && a[3]) ? *(const size_t *)(uintptr_t)a[3] : 0;   /* sysctl: the buffer's room */
     int failed = a2x_raw_syscall(cls, a, out);
-    /* flock(fd, LOCK_NB | ...) that finds the lock taken: an interpreted holder keeps it many times longer than on the
-       device, and a program that tries a few times and then gives up fails where it would not there (several
-       MercuryPosterExtension instances at a simulator's boot, sharing their Metal shader cache's lock). So it is tried
-       again for up to 2 s before the guest hears EWOULDBLOCK. */
-    for (int i = 0; num == 131 && (a[1] & 4) && failed && out[0] == 35 && i < 400; i++) {
-        usleep(5000);
-        failed = a2x_raw_syscall(cls, a, out);
-    }
     if (!failed && (num == 336 || num == 545 || num == 202)) fix_identity(num, a, cap);
     if ((failed && out[0] == 35) || ((num == 515 || num == 544) && (long)out[0] == -35)) {   /* EDEADLK, from anything */
         unsigned long tsd3 = s->tsd ? *(const unsigned long *)(uintptr_t)(s->tsd + 0x18) : 0, self = 0;
