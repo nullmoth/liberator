@@ -418,8 +418,11 @@ static void check_log(const char *who, const a64 *s, uint64_t A) {
 /* debug (ARM2X86_SLOTS_VERIFY=1): every template of the vector groups 1 and 2 (slot_nov) runs between two calls of the
    check stub: before it the interpreter runs the same instruction on a copy of the state, after it the two results are
    compared and a difference logged with the inputs ([verify] lines, at most 4 per instruction, 400 in all) */
-static int slot_verify = -1;
-static int verify_on(void) { if (slot_verify < 0) slot_verify = getenv("ARM2X86_SLOTS_VERIFY") != 0; return slot_verify; }
+static int slot_verify = -1;                 /* 1: groups 1 and 2; 2: every data-processing template (no memory, no branch) */
+static int verify_on(void) {
+    if (slot_verify < 0) { const char *v = getenv("ARM2X86_SLOTS_VERIFY"); slot_verify = v ? (atoi(v) == 2 ? 2 : 1) : 0; }
+    return slot_verify;
+}
 static __thread a64 *vexp; static __thread int vexp_ok; static __thread uint64_t vexp_A;
 static __thread uint8_t (*vpre)[16];
 static uint64_t slot_check_c(a64 *s, uint64_t A) {
@@ -1443,8 +1446,16 @@ static int slot_nov(void) {
 static int emit_fpsimd(E *e, const img_t *m, uint64_t A, uint32_t i);
 static int emit_simd_vimage(E *e, const img_t *m, uint64_t A, uint32_t i);
 /* verify: is this instruction's template one of groups 1 and 2? (it is when it has one with them on and none without) */
+static int emit_stubfold(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall);
 static int verify_this(const img_t *m, uint64_t A, uint32_t i) {
     if (!verify_on() || X.tgt) return 0;
+    if (slot_verify == 2) {
+        /* the data-processing classes (op0 = bits 28:25): 100x immediate, x101 register, x111 SIMD and FP */
+        unsigned op0 = (i >> 25) & 15;
+        if (!((op0 & 14) == 8 || (op0 & 7) == 5 || (op0 & 7) == 7)) return 0;
+        E t; t.n = 0; t.va = m->sb + (A - m->tb) * 8; int f;
+        return emit_stubfold(&t, m, A, i, &f) < 0;           /* a folded stub's adrp writes the pointer, not the page */
+    }
     E t; t.n = 0; t.va = m->sb + (A - m->tb) * 8;                     /* its slot: rel32 from there reaches the stubs */
     if (emit_fpsimd(&t, m, A, i) >= 0) return 0;
     t.n = 0; int on = emit_simd_vimage(&t, m, A, i);
