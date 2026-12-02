@@ -347,6 +347,43 @@ static void fg_swift_ticks(void) {
     }
     if (n != 2) fprintf(stderr, "[host] swift ticks: %d of libswift_Concurrency's 2 conversions rewritten\n", n);
 }
+/* ARM2X86_CACHE_PATCH=<part of a program's path>@<address>=<word>[,<word>...][;...]: those arm64 words written over the
+   shared cache's code at that address (the cache's own, unslid), in that program only, once the mapping that holds it
+   is in. For a look a debugger would give: 12-01, os_log_type_enabled answering yes (mov w0, #1; ret) in SpringBoard, so
+   its debug-level messages reach the log. */
+static int g_patch_done;
+static void fg_cache_patch(void) {
+    static const char *spec = (const char *)1;
+    if (spec == (const char *)1) spec = getenv("ARM2X86_CACHE_PATCH");
+    if (g_patch_done || !spec || !*spec || !g_cache_hdr) return;
+    const unsigned char *h = (const unsigned char *)g_cache_hdr;
+    uint32_t moff; uint64_t m0;
+    memcpy(&moff, h + 16, 4); memcpy(&m0, h + moff, 8);
+    unsigned long slide = g_cache_hdr - (unsigned long)m0;
+    const char *prog = a2x_fg_program();
+    int left = 0;
+    for (const char *e = spec; *e; ) {
+        const char *end = strchr(e, ';'); if (!end) end = e + strlen(e);
+        const char *at = memchr(e, '@', (size_t)(end - e));
+        char who[256] = "";
+        if (at && (size_t)(at - e) < sizeof who) { memcpy(who, e, (size_t)(at - e)); who[at - e] = 0; }
+        if (at && prog && strstr(prog, who)) {
+            char *q; unsigned long a = strtoul(at + 1, &q, 16) + slide;
+            uint32_t w[16]; int n = 0;
+            if (*q == '=') for (q++; n < 16 && q < end; ) { w[n++] = (uint32_t)strtoul(q, &q, 16); if (*q == ',') q++; else break; }
+            if (n && fg_readable(a, 4u * n)) {
+                unsigned long pg = a & ~0xfffUL, pe = (a + 4u * n + 0xfff) & ~0xfffUL;
+                if (!mprotect((void *)pg, pe - pg, PROT_READ | PROT_WRITE)) {
+                    memcpy((void *)a, w, 4u * n);
+                    mprotect((void *)pg, pe - pg, PROT_READ);
+                    fprintf(stderr, "[host] cache patch: %d words at 0x%lx\n", n, a);
+                } else left++;
+            } else if (n) left++;
+        }
+        e = *end ? end + 1 : end;
+    }
+    if (!left) g_patch_done = 1;
+}
 static void *fg_mmap(void *addr, size_t len, int prot, int flags, int fd, off_t off) {
     unsigned long a = (unsigned long)addr;
     int want_x = (prot & PROT_EXEC) != 0;
@@ -367,6 +404,7 @@ static void *fg_mmap(void *addr, size_t len, int prot, int flags, int fd, off_t 
         if (moff + 16 <= len && len >= m0n) g_cache_hdr = (unsigned long)r;
     }
     if (r != MAP_FAILED && fd >= 0) fg_swift_ticks();
+    if (r != MAP_FAILED && fd >= 0) fg_cache_patch();
     if (r != MAP_FAILED && fd >= 0 && want_x) {           /* a library outside the cache: its own code range */
         char fp[1024];
         if (fcntl(fd, F_GETPATH, fp) == 0 && !strstr(fp, "dyld_sim_shared_cache")) fg_code_add((unsigned long)r, len);

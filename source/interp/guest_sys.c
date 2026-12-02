@@ -22,6 +22,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/time.h>
+#include <os/lock.h>
 #include <mach/mach_time.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
@@ -415,6 +416,66 @@ static void finish(a64 *s, int failed, const unsigned long out[2]) {
     if (failed) s->nzcv |= CARRY; else s->nzcv &= ~CARRY;
 }
 
+/* ARM2X86_TRACE_PATH=<part of a path>: each system call naming a path that has it, with its result, and the calls on a
+   descriptor opened from one (fstat64, fgetattrlist, fcntl, mmap, close), into this process's log: what a program does
+   with a file, without tracing every call it makes (12-01: how SpringBoard learns a snapshot file's inode: getattrlist's
+   ATTR_CMNEXT_LINKID, as it does on a device, where each snapshot is a new file too). */
+static const char *trace_path_pat = (const char *)1;
+static int trace_fds[64]; static int trace_nfds;
+static os_unfair_lock trace_lk = OS_UNFAIR_LOCK_INIT;            /* the table is every thread's */
+static int trace_fd_known(long fd) { for (int k = 0; k < trace_nfds; k++) if (trace_fds[k] == fd) return k; return -1; }
+void a2x_trace_path(long num, const unsigned long *a, int failed, const unsigned long *out) {
+    if (trace_path_pat == (const char *)1) { const char *e = getenv("ARM2X86_TRACE_PATH"); trace_path_pat = e && e[0] ? e : 0; }
+    if (!trace_path_pat) return;
+    int pi = -1, pj = -1;                               /* which arguments are paths */
+    switch (num) {
+    case 5: case 398: case 338: case 340: case 220: case 221: case 10: case 33: case 136: case 137: case 15: case 200:
+    case 234: case 236: case 238: case 240: case 345: case 242: case 138: case 58: case 191: pi = 0; break;
+    case 128: case 223: case 9: pi = 0; pj = 1; break;
+    case 463: case 464: case 470: case 476: case 472: case 466: case 475: case 467: pi = 1; break;
+    case 465: case 488: pi = 1; pj = 3; break;
+    case 462: pi = 1; pj = 3; break;                    /* clonefileat(srcfd, src, dstfd, dst, flags) */
+    }
+    if (pi >= 0) {
+        const char *p1 = (const char *)(uintptr_t)a[pi], *p2 = pj >= 0 ? (const char *)(uintptr_t)a[pj] : 0;
+        int hit = (p1 && strstr(p1, trace_path_pat)) || (p2 && strstr(p2, trace_path_pat));
+        if (!hit) return;
+        char extra[96] = "";
+        if (!failed && (num == 338 || num == 340 || num == 470)) {
+            const uint8_t *st = (const uint8_t *)(uintptr_t)(num == 470 ? a[2] : a[1]);
+            unsigned long long ino; memcpy(&ino, st + 8, 8); snprintf(extra, sizeof extra, " ino %llu", ino);
+        }
+        char big[400] = "";
+        if (!failed && (num == 220 || num == 476)) {
+            const uint32_t *al = (const uint32_t *)(uintptr_t)(num == 476 ? a[2] : a[1]);
+            const uint8_t *buf = (const uint8_t *)(uintptr_t)(num == 476 ? a[3] : a[2]);
+            unsigned long opts = num == 476 ? a[5] : a[4];
+            int n = snprintf(big, sizeof big, " attrs common %#x vol %#x dir %#x file %#x fork %#x opts %#lx buf", al[1], al[2], al[3], al[4], al[5], opts);
+            uint32_t len; memcpy(&len, buf, 4);
+            for (uint32_t k = 0; k < len && k < 48 && n < (int)sizeof big - 3; k++) n += snprintf(big + n, sizeof big - n, "%s%02x", k % 4 ? "" : " ", buf[k]);
+        }
+        os_unfair_lock_lock(&trace_lk);
+        if (!failed && (num == 5 || num == 398 || num == 463 || num == 464) && trace_nfds < 64) trace_fds[trace_nfds++] = (int)out[0];
+        os_unfair_lock_unlock(&trace_lk);
+        fprintf(stderr, "[path] svc %ld %s%s%s -> %s%#lx%s%s\n", num, p1 ? p1 : "", p2 ? " , " : "", p2 ? p2 : "",
+                failed ? "error " : "", out[0], extra, big);
+        return;
+    }
+    long fd = (num == 197) ? (long)a[4] : (long)a[0];
+    if (num != 339 && num != 228 && num != 92 && num != 197 && num != 6 && num != 235 && num != 237) return;
+    os_unfair_lock_lock(&trace_lk);
+    int k = trace_fd_known(fd);
+    if (k >= 0 && num == 6) trace_fds[k] = trace_fds[--trace_nfds];
+    os_unfair_lock_unlock(&trace_lk);
+    if (k < 0) return;
+    char extra[96] = "";
+    if (!failed && num == 339) { unsigned long long ino; memcpy(&ino, (const uint8_t *)(uintptr_t)a[1] + 8, 8); snprintf(extra, sizeof extra, " ino %llu", ino); }
+    if (!failed && num == 228) { const uint32_t *al = (const uint32_t *)(uintptr_t)a[1];
+        snprintf(extra, sizeof extra, " attrs common %#x vol %#x dir %#x file %#x", al[1], al[2], al[3], al[4]); }
+    if (num == 92) snprintf(extra, sizeof extra, " cmd %lu", a[1]);
+    fprintf(stderr, "[path] svc %ld on fd %ld -> %s%#lx%s\n", num, fd, failed ? "error " : "", out[0], extra);
+}
+
 void a2x_guest_svc(a64 *s) {
     /* the kernel reads the number as a 32-bit int: `mov w16, #-3` leaves x16 = 0xfffffffd, which is trap -3 */
     long num = (long)(int32_t)(uint32_t)s->x[16];
@@ -560,6 +621,8 @@ void a2x_guest_svc(a64 *s) {
     unsigned long cap = (num == 202 && a[3]) ? *(const size_t *)(uintptr_t)a[3] : 0;   /* sysctl: the buffer's room */
     int failed = a2x_raw_syscall(cls, a, out);
     if (!failed && (num == 336 || num == 545 || num == 202)) fix_identity(num, a, cap);
+    { extern void a2x_trace_path(long num, const unsigned long *a, int failed, const unsigned long *out);
+      a2x_trace_path(num, a, failed, out); }
     if ((failed && out[0] == 35) || ((num == 515 || num == 544) && (long)out[0] == -35)) {   /* EDEADLK, from anything */
         unsigned long tsd3 = s->tsd ? *(const unsigned long *)(uintptr_t)(s->tsd + 0x18) : 0, self = 0;
         __asm__ volatile("movq %%gs:0x18, %0" : "=r"(self));

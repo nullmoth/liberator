@@ -470,6 +470,16 @@ static void a64_guest_trap_die(unsigned long pc, unsigned insn, unsigned long lr
         if (mach_vm_read_overwrite(mach_task_self(), (mach_vm_address_t)x0, sizeof w, (mach_vm_address_t)(uintptr_t)w, &got) == KERN_SUCCESS)
             fprintf(a2x_errf(), "[host]   [x0] %08x %08x %08x %08x\n", w[0], w[1], w[2], w[3]);
     }
+    /* the trapping frame's locals, the 0x80 bytes below fp: what a checked call left there (12-01: the vImage error,
+          buffer and format of a vImageCreateCGImageFromBuffer that answered NULL to Accelerate's Swift wrapper) */
+    if (fp > 0x100000080UL && !(fp & 7)) {
+        unsigned long w[16]; mach_vm_size_t got = 0;
+        if (mach_vm_read_overwrite(mach_task_self(), fp - 0x80, sizeof w, (mach_vm_address_t)(uintptr_t)w, &got) == KERN_SUCCESS) {
+            fprintf(a2x_errf(), "[host]   [fp-0x80]");
+            for (int k = 0; k < 16; k++) fprintf(a2x_errf(), " %lx", w[k]);
+            fprintf(a2x_errf(), "\n");
+        }
+    }
     /* and who called: the frame-pointer chain (a cold path's own caller is only in lr) */
     fprintf(a2x_errf(), "[host]   frames:");
     for (int k = 0; k < 24 && fp > 0x100000000UL && !(fp & 7); k++) {
