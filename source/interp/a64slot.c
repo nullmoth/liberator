@@ -415,7 +415,62 @@ static void check_log(const char *who, const a64 *s, uint64_t A) {
                 (unsigned long long)s->x[0], (unsigned long long)s->x[1], (unsigned long long)s->x[21], (unsigned long long)s->sp,
                 (unsigned long long)s->nzcv);
 }
-static uint64_t slot_check_c(a64 *s, uint64_t A) { check_log("template", s, A); return 0; }
+/* debug (ARM2X86_SLOTS_VERIFY=1): every template of the vector groups 1 and 2 (slot_nov) runs between two calls of the
+   check stub: before it the interpreter runs the same instruction on a copy of the state, after it the two results are
+   compared and a difference logged with the inputs ([verify] lines, at most 4 per instruction, 400 in all) */
+static int slot_verify = -1;
+static int verify_on(void) { if (slot_verify < 0) slot_verify = getenv("ARM2X86_SLOTS_VERIFY") != 0; return slot_verify; }
+static __thread a64 *vexp; static __thread int vexp_ok; static __thread uint64_t vexp_A;
+static __thread uint8_t (*vpre)[16];
+static uint64_t slot_check_c(a64 *s, uint64_t A) {
+    if (!verify_on()) { check_log("template", s, A); return 0; }
+    if (!vexp) { vexp = malloc(sizeof *vexp); vpre = malloc(32 * 16); if (!vexp || !vpre) { slot_verify = 0; return 0; } }
+    if (!(A & 1)) {
+        static unsigned long checks;
+        if (!(__atomic_add_fetch(&checks, 1, __ATOMIC_RELAXED) & ((1ul << 12) - 1))) {
+            extern FILE *a2x_errf(void); fprintf(a2x_errf(), "[verify] %lu checks\n", checks); fflush(a2x_errf()); }
+        memcpy(vexp, s, sizeof *s); memcpy(vpre, s->v, 32 * 16);
+        img2arm(vexp); vexp->pc = A;
+        vexp_ok = a64_step(vexp, slot_word(A)) == A64_NEXT; vexp_A = A;
+        return 0;
+    }
+    A &= ~1ull;
+    if (!vexp_ok || vexp_A != A) return 0;
+    static unsigned total; static uint64_t seen[256]; static uint8_t cnt[256];
+    {   /* the general registers, sp and the flags: a template may only write its vector register */
+        arm2img(vexp);
+        int bad = -1;
+        for (int r = 0; r < 31 && bad < 0; r++) if (s->x[r] != vexp->x[r]) bad = r;
+        if (bad < 0 && s->sp != vexp->sp) bad = 31;
+        if (bad < 0 && ((uint32_t)s->nzcv ^ (uint32_t)vexp->nzcv) & 0xc101) bad = 32;   /* N Z !C V; lahf's AF and PF are noise */
+        if (bad >= 0 && total < 400) {
+            total++;
+            extern FILE *a2x_errf(void);
+            fprintf(a2x_errf(), "[verify] %llx %08x %s%d got %016llx want %016llx\n", (unsigned long long)A, slot_word(A),
+                    bad == 32 ? "nzcv" : bad == 31 ? "sp" : "x", bad, (unsigned long long)(bad == 32 ? s->nzcv : bad == 31 ? s->sp : s->x[bad]),
+                    (unsigned long long)(bad == 32 ? vexp->nzcv : bad == 31 ? vexp->sp : vexp->x[bad]));
+            fflush(a2x_errf());
+        }
+    }
+    for (int r = 0; r < 32; r++) {
+        if (!memcmp(s->v[r], vexp->v[r], 16)) continue;
+        unsigned h = (unsigned)((A >> 2) * 2654435761u) >> 24;
+        if (seen[h] != A) { seen[h] = A; cnt[h] = 0; }
+        if (cnt[h] >= 4 || total >= 400) return 0;
+        cnt[h]++; total++;
+        uint32_t w = slot_word(A);
+        unsigned rd = w & 31, rn = (w >> 5) & 31, rm = (w >> 16) & 31;
+        uint64_t g[2], x[2], pn[2], pm[2], pd[2];
+        memcpy(g, s->v[r], 16); memcpy(x, vexp->v[r], 16); memcpy(pn, vpre[rn], 16); memcpy(pm, vpre[rm], 16); memcpy(pd, vpre[rd], 16);
+        extern FILE *a2x_errf(void);
+        fprintf(a2x_errf(), "[verify] %llx %08x v%d got %016llx:%016llx want %016llx:%016llx | n %016llx:%016llx m %016llx:%016llx d %016llx:%016llx\n",
+                (unsigned long long)A, w, r, (unsigned long long)g[1], (unsigned long long)g[0], (unsigned long long)x[1], (unsigned long long)x[0],
+                (unsigned long long)pn[1], (unsigned long long)pn[0], (unsigned long long)pm[1], (unsigned long long)pm[0],
+                (unsigned long long)pd[1], (unsigned long long)pd[0]);
+        fflush(a2x_errf());
+    }
+    return 0;
+}
 __thread uint64_t slot_ev_pc;
 static uint64_t slot_helper_c(a64 *s, uint64_t A) {
     slot_ev_pc = A;
@@ -1162,8 +1217,10 @@ static void slow_tail(E *e, const img_t *m, uint64_t A, int jslow) {
     emit_helper_call(e, m, A);
     fix8(e, jd);
 }
+static int slot_nov(void);
 static int emit_fpsimd(E *e, const img_t *m, uint64_t A, uint32_t i) {
     unsigned rd = B(i, 4, 0), rn = B(i, 9, 5), rm = B(i, 20, 16);
+    if (slot_nov() & 8) return -1;
     /* hints (NOP, YIELD, the PAC-on-LR and BTI hints): the interpreter's a64_brsys.c returns A64_NEXT for crn == 2 */
     if (B(i, 31, 22) == 0x354 && B(i, 20, 19) == 0 && B(i, 4, 0) == 0x1f && B(i, 15, 12) == 2) return K_TEMPLATE;
     /* CLREX drops the reservation (a64_brsys.c: excl_size = 0). 12-02: the helper's second most frequent instruction in
@@ -1371,15 +1428,39 @@ static void vbcast(E *e, unsigned n) {
     if (n == 2) op_r(e, 0, 0, 0x69, -1, RAX, RAX), b4(e, 0x00010001u);
     sse_r(e, 0x66, 0, 0x6e, XMM0, RAX); vop(e, 0x70, XMM0, XMM0); b1(e, 0);                   /* movd; pshufd 0 */
 }
+/* debug (ARM2X86_SLOTS_NOV=<mask>): groups of vector templates back to the helper, to find a wrong one by groups. 1 the
+   floating-point forms, 2 the compositor's second batch, 4 the rest of emit_simd_vimage, 8 emit_fpsimd; single forms
+   of the first two: 0x10 FMLA/FMLS/FMUL by element, 0x20 FMADD family, 0x40 FMOV #imm, 0x80 three-same FP, 0x100
+   FCMxx #0, 0x200 FADDP scalar, 0x400 SXTL .2D, 0x800 CMxx #0 / MVN, 0x1000 FABS/FNEG, 0x2000 FCVTL, 0x4000
+   xMAXP/xMINP, 0x8000 ZIP, 0x10000 DUP to a scalar, 0x20000 SCVTF/UCVTF in a vector register */
+static int nov_force = -1;                  /* verify: the groups' membership test */
+static int slot_nov(void) {
+    static int v = -1;
+    if (nov_force >= 0) return nov_force;
+    if (v < 0) { const char *e = getenv("ARM2X86_SLOTS_NOV"); v = e ? (int)strtol(e, 0, 0) : 0; }
+    return v;
+}
+static int emit_fpsimd(E *e, const img_t *m, uint64_t A, uint32_t i);
+static int emit_simd_vimage(E *e, const img_t *m, uint64_t A, uint32_t i);
+/* verify: is this instruction's template one of groups 1 and 2? (it is when it has one with them on and none without) */
+static int verify_this(const img_t *m, uint64_t A, uint32_t i) {
+    if (!verify_on() || X.tgt) return 0;
+    E t; t.n = 0; t.va = m->sb + (A - m->tb) * 8;                     /* its slot: rel32 from there reaches the stubs */
+    if (emit_fpsimd(&t, m, A, i) >= 0) return 0;
+    t.n = 0; int on = emit_simd_vimage(&t, m, A, i);
+    nov_force = 3; t.n = 0; int off = emit_simd_vimage(&t, m, A, i); nov_force = -1;
+    return on == K_TEMPLATE && off != K_TEMPLATE;
+}
 static int emit_simd_vimage(E *e, const img_t *m, uint64_t A, uint32_t i) {
     (void)m; (void)A;
     unsigned rd = B(i, 4, 0), rn = B(i, 9, 5), rm = B(i, 20, 16), Q = BIT(i, 30), U = BIT(i, 29);
+    int nov = slot_nov();
     /* FLOATING POINT, the forms a compositor's matrices run on (12-02, backboardd's helper census over tab switches:
           FMLA .2D by element 27%, FMADD 14%, FMOV #imm 14%, FCMGT .2D 8%, FMUL by element 7%, BSL / BIF 11%). Each is the
           interpreter's definition: FMLA and FMADD fused (one rounding: FMA3, which this needs), a NaN anywhere in a
           result goes to the helper before anything is written (the architecture's NaN choice is not x86's), the
           compares are ordered (false on a NaN, as FCMxx is) and need no check. */
-    {
+    if (!(nov & 1)) {
         unsigned sz = BIT(i, 22);
         int fma = slot_has_fma();
         /* the NaN check of xmm2: pd/ps unordered with itself, the mask, jnz to the helper */
@@ -1388,7 +1469,7 @@ static int emit_simd_vimage(E *e, const img_t *m, uint64_t A, uint32_t i) {
                         alu_rr(e, 0x85, 0, RAX, RAX), jcc8(e, 5)) \
                      : (sse_r(e, (dbl) ? 0x66 : 0, 0, 0x2e, 2, 2), jcc8(e, 0xa)))
         /* vector x indexed element: 0 Q U 01111 1 sz L M Rm opcode H 0 Rn Rd; FMLA 0001 FMLS 0101 FMUL 1001 (U 0) */
-        if ((i & 0x9f800400) == 0x0f800000 && !U && (B(i, 15, 12) == 1 || B(i, 15, 12) == 5 || B(i, 15, 12) == 9) &&
+        if (!(nov & 0x10) && (i & 0x9f800400) == 0x0f800000 && !U && (B(i, 15, 12) == 1 || B(i, 15, 12) == 5 || B(i, 15, 12) == 9) &&
             (Q || !sz) && !(sz && BIT(i, 21))) {
             unsigned opc = B(i, 15, 12), L = BIT(i, 21), H = BIT(i, 11), vm = B(i, 20, 16);
             unsigned idx = sz ? H : (H << 1 | L);
@@ -1406,7 +1487,7 @@ static int emit_simd_vimage(E *e, const img_t *m, uint64_t A, uint32_t i) {
             return K_TEMPLATE;
         }
         /* FMADD FMSUB FNMADD FNMSUB: 0001 1111 type o1 Rm o0 Ra Rn Rd (single, double) */
-        if ((i & 0xff800000) == 0x1f000000 && fma) {
+        if (!(nov & 0x20) && (i & 0xff800000) == 0x1f000000 && fma) {
             unsigned ty = BIT(i, 22), o1 = BIT(i, 21), o0 = BIT(i, 15), ra = B(i, 14, 10);
             static const unsigned OPS[2][2] = {{0xb9, 0xbd}, {0xbf, 0xbb}};   /* [o1][o0]: a+nm, a-nm, -a-nm, -a+nm */
             unsigned pfx = ty ? 0xf2 : 0xf3;
@@ -1419,7 +1500,7 @@ static int emit_simd_vimage(E *e, const img_t *m, uint64_t A, uint32_t i) {
             return K_TEMPLATE;
         }
         /* FMOV Sd / Dd, #imm: 0001 1110 type 1 imm8 100 00000 Rd, the constant expanded here (VFPExpandImm) */
-        if ((i & 0xff201fe0) == 0x1e201000 && B(i, 23, 22) <= 1) {
+        if (!(nov & 0x40) && (i & 0xff201fe0) == 0x1e201000 && B(i, 23, 22) <= 1) {
             unsigned ty = B(i, 23, 22), imm8 = B(i, 20, 13), a = imm8 >> 7, bb = (imm8 >> 6) & 1, cd = (imm8 >> 4) & 3, f4 = imm8 & 15;
             uint64_t v;
             if (ty) v = (uint64_t)a << 63 | (uint64_t)(!bb) << 62 | (bb ? 0xffull : 0) << 54 | (uint64_t)cd << 52 | (uint64_t)f4 << 48;
@@ -1429,7 +1510,7 @@ static int emit_simd_vimage(E *e, const img_t *m, uint64_t A, uint32_t i) {
             return K_TEMPLATE;
         }
         /* three same, floating point: 0 Q U 01110 E sz 1 Rm opcode 1 Rn Rd (E = bit 23). FADD FSUB FMUL, FCMEQ FCMGE FCMGT */
-        if ((i & 0x9f200400) == 0x0e200400 && (Q || !sz)) {
+        if (!(nov & 0x80) && (i & 0x9f200400) == 0x0e200400 && (Q || !sz)) {
             unsigned E = BIT(i, 23), opc = B(i, 15, 11), pfx = sz ? 0x66 : 0;
             if (opc == 0x18 && !U) {                                 /* FMAXNM (E0) FMINNM (E1), no NaN in either input */
                 /* where the inputs are equal (the zeros of both signs among them) the result is their bits ANDed (max:
@@ -1470,7 +1551,7 @@ static int emit_simd_vimage(E *e, const img_t *m, uint64_t A, uint32_t i) {
             }
         }
         /* FCMGT FCMGE FCMEQ FCMLE FCMLT against #0.0: 0 Q U 01110 1 sz 10000 011xx 10 Rn Rd (opcodes 01100 01101 01110) */
-        if ((i & 0x9fbe0c00) == 0x0ea00800 && (Q || !sz) && B(i, 16, 14) == 3 && B(i, 13, 12) != 3 && !(U && B(i, 13, 12) == 2)) {
+        if (!(nov & 0x100) && (i & 0x9fbe0c00) == 0x0ea00800 && (Q || !sz) && B(i, 16, 14) == 3 && B(i, 13, 12) != 3 && !(U && B(i, 13, 12) == 2)) {
             unsigned op2 = B(i, 13, 12), pfx = sz ? 0x66 : 0;
             /* gt: 0 < n, ge: 0 <= n, eq: n == 0, le: n <= 0, lt: n < 0 */
             unsigned pred = op2 == 0 ? (U ? 2 : 1) : op2 == 1 ? (U ? 2 : 0) : 1;
@@ -1482,7 +1563,7 @@ static int emit_simd_vimage(E *e, const img_t *m, uint64_t A, uint32_t i) {
             return K_TEMPLATE;
         }
         /* FADDP Dd, Vn.2D / Sd, Vn.2S: 0111 1110 0 sz 11000 01101 10 Rn Rd */
-        if ((i & 0xffbffc00) == 0x7e30d800) {
+        if (!(nov & 0x200) && (i & 0xffbffc00) == 0x7e30d800) {
             unsigned pfx = sz ? 0xf2 : 0xf3;
             sse_m(e, pfx, 0x10, 2, mb(RBX, OFF_V(rn)));
             sse_m(e, pfx, 0x10, 1, mb(RBX, OFF_V(rn) + (sz ? 8 : 4)));
@@ -1496,10 +1577,10 @@ static int emit_simd_vimage(E *e, const img_t *m, uint64_t A, uint32_t i) {
     }
     /* MORE OF THE COMPOSITOR'S FORMS (12-02, backboardd's census after the floating-point templates: SXTL .2D 11%,
        CMLE / CMEQ #0 .2S 14%, UMAXP .2S 7%, UCVTF 6%, FCVTL 5%, ZIP1 / ZIP2 .2D 7%, MVN, FNEG, the element MOV) */
-    {
+    if (!(nov & 2)) {
         int sse41 = slot_has_sse41();
         /* SXTL UXTL (SSHLL USHLL) .2D from .2S, and the 2 forms: pmovsxdq / pmovzxdq, then the shift */
-        if ((i & 0x9f80fc00) == 0x0f00a400 && B(i, 22, 21) == 1 && sse41) {
+        if (!(nov & 0x400) && (i & 0x9f80fc00) == 0x0f00a400 && B(i, 22, 21) == 1 && sse41) {
             unsigned sh = B(i, 20, 16);
             vld(e, 0, (int)rn);
             if (Q) vsh(e, 0x73, 3, 0, 8);
@@ -1511,7 +1592,7 @@ static int emit_simd_vimage(E *e, const img_t *m, uint64_t A, uint32_t i) {
         /* two-register miscellaneous, integer: CMGT CMGE #0 (01000), CMEQ CMLE #0 (01001), CMLT #0 (01010), MVN (00101 U1 size 0) */
         if ((i & 0x9f3e0c00) == 0x0e200800) {
             unsigned size = B(i, 23, 22), op = B(i, 16, 12);
-            if ((op == 0x08 || op == 0x09 || (op == 0x0a && !U)) && (Q || size < 3) && (size < 3 || slot_has_sse42())) {
+            if (!(nov & 0x800) && (op == 0x08 || op == 0x09 || (op == 0x0a && !U)) && (Q || size < 3) && (size < 3 || slot_has_sse42())) {
                 static const unsigned GT[3] = {0x64, 0x65, 0x66}, EQ[3] = {0x74, 0x75, 0x76};
                 vld(e, 0, (int)rn); vop(e, 0xef, 1, 1);             /* xmm1 = 0 */
                 #define GTQ(d, s) (size == 3 ? (b1(e, 0x66), b1(e, 0x0f), b1(e, 0x38), b1(e, 0x37), b1(e, 0xc0 | (d) << 3 | (s))) : vop(e, GT[size], d, s))
@@ -1528,14 +1609,14 @@ static int emit_simd_vimage(E *e, const img_t *m, uint64_t A, uint32_t i) {
                 vst(e, (int)rd, res);
                 return K_TEMPLATE;
             }
-            if (op == 0x05 && U && size == 0) {                     /* MVN (NOT) */
+            if (!(nov & 0x800) && op == 0x05 && U && size == 0) {   /* MVN (NOT) */
                 vld(e, 0, (int)rn); vop(e, 0x76, 1, 1); vop(e, 0xef, 0, 1);
                 if (!Q) vzhi(e, 0);
                 vst(e, (int)rd, 0);
                 return K_TEMPLATE;
             }
             /* FABS (U0) FNEG (U1) vector, opcode 01111 with size<1> set: the sign bits, as the interpreter's */
-            if (op == 0x0f && BIT(i, 23) && (Q || !BIT(i, 22))) {
+            if (!(nov & 0x1000) && op == 0x0f && BIT(i, 23) && (Q || !BIT(i, 22))) {
                 unsigned dbl = BIT(i, 22);
                 vld(e, 0, (int)rn); vop(e, 0x76, 1, 1); vsh(e, dbl ? 0x73 : 0x72, 6, 1, dbl ? 63 : 31);
                 if (U) { vop(e, 0xef, 0, 1); if (!Q) vzhi(e, 0); vst(e, (int)rd, 0); }
@@ -1543,7 +1624,7 @@ static int emit_simd_vimage(E *e, const img_t *m, uint64_t A, uint32_t i) {
                 return K_TEMPLATE;
             }
             /* FCVTL / FCVTL2: half to single (vcvtph2ps, F16C), single to double (cvtps2pd) */
-            if (op == 0x17 && !U && !BIT(i, 23) && (BIT(i, 22) || slot_has_f16c())) {
+            if (!(nov & 0x2000) && op == 0x17 && !U && !BIT(i, 23) && (BIT(i, 22) || slot_has_f16c())) {
                 sse_m(e, 0xf3, 0x7e, 0, mb(RBX, OFF_V(rn) + (Q ? 8 : 0)));   /* movq: the half used */
                 if (BIT(i, 22)) sse_r(e, 0, 0, 0x5a, 0, 0);                  /* cvtps2pd */
                 else { b1(e, 0xc4); b1(e, 0xe2); b1(e, 0x79); b1(e, 0x13); b1(e, 0xc0); }   /* vcvtph2ps xmm0, xmm0 */
@@ -1558,7 +1639,7 @@ static int emit_simd_vimage(E *e, const img_t *m, uint64_t A, uint32_t i) {
             }
         }
         /* UMAXP UMINP SMAXP SMINP .2S / .4S (three same, opcodes 10100 10101): the evens against the odds */
-        if (!BIT(i, 31) && B(i, 28, 24) == 0x0e && BIT(i, 21) && BIT(i, 10) && B(i, 23, 22) == 2 &&
+        if (!(nov & 0x4000) && !BIT(i, 31) && B(i, 28, 24) == 0x0e && BIT(i, 21) && BIT(i, 10) && B(i, 23, 22) == 2 &&
             (B(i, 15, 11) == 0x14 || B(i, 15, 11) == 0x15) && sse41) {
             int mn = B(i, 15, 11) == 0x15;
             unsigned op = U ? (mn ? 0x3b : 0x3f) : (mn ? 0x39 : 0x3d);
@@ -1571,7 +1652,7 @@ static int emit_simd_vimage(E *e, const img_t *m, uint64_t A, uint32_t i) {
             return K_TEMPLATE;
         }
         /* ZIP1 ZIP2: 0 Q 0 01110 size 0 Rm 0 opc 10 Rn Rd, opc 011 / 111: the unpacks */
-        if ((i & 0xbf208c00) == 0x0e000800 && (B(i, 14, 12) == 3 || B(i, 14, 12) == 7) && (Q || B(i, 23, 22) < 3)) {
+        if (!(nov & 0x8000) && (i & 0xbf208c00) == 0x0e000800 && (B(i, 14, 12) == 3 || B(i, 14, 12) == 7) && (Q || B(i, 23, 22) < 3)) {
             unsigned size = B(i, 23, 22), z2 = B(i, 14, 12) == 7;
             static const unsigned LO[4] = {0x60, 0x61, 0x62, 0x6c}, HI[4] = {0x68, 0x69, 0x6a, 0x6d};
             vld(e, 0, (int)rn); vld(e, 1, (int)rm);
@@ -1581,7 +1662,7 @@ static int emit_simd_vimage(E *e, const img_t *m, uint64_t A, uint32_t i) {
             return K_TEMPLATE;
         }
         /* DUP (element) to a scalar, "MOV Dd, Vn.D[i]": 01011110000 imm5 000001 Rn Rd, the rest of Vd zero */
-        if ((i & 0xffe0fc00) == 0x5e000400 && B(i, 20, 16) & 15) {
+        if (!(nov & 0x10000) && (i & 0xffe0fc00) == 0x5e000400 && B(i, 20, 16) & 15) {
             unsigned imm5 = B(i, 20, 16), lg = imm5 & 1 ? 0 : imm5 & 2 ? 1 : imm5 & 4 ? 2 : 3, n = 1u << lg, idx = imm5 >> (lg + 1);
             load_n(e, RAX, mb(RBX, OFF_V(rn) + (int32_t)(idx * n)), n, 0, 1);
             v_set_gp(e, (int)rd, RAX);
@@ -1589,7 +1670,7 @@ static int emit_simd_vimage(E *e, const img_t *m, uint64_t A, uint32_t i) {
         }
         /* SCVTF UCVTF (scalar, integer in a vector register): 01 U 11110 0 sz 10000 11101 10 Rn Rd. A 32-bit source
            through a 64-bit conversion is exact; a 64-bit unsigned one with the top bit set goes to the helper */
-        if ((i & 0xdfbffc00) == 0x5e21d800) {
+        if (!(nov & 0x20000) && (i & 0xdfbffc00) == 0x5e21d800) {
             unsigned dbl = BIT(i, 22);
             load_n(e, RAX, mb(RBX, OFF_V(rn)), dbl ? 8 : 4, !U && !dbl, 1);   /* sign- or zero-extended to 64 bits */
             int jt = -1;
@@ -1601,6 +1682,7 @@ static int emit_simd_vimage(E *e, const img_t *m, uint64_t A, uint32_t i) {
             return K_TEMPLATE;
         }
     }
+    if (nov & 4) return -1;
     /* BSL BIT BIF: 0 Q 1 01110 size(01 10 11) 1 Rm 00011 1 Rn Rd, by xor and and: BSL d = m ^ ((n ^ m) & d),
        BIT d = d ^ ((n ^ d) & m), BIF d = d ^ ((n ^ d) & ~m) */
     if ((i & 0xbf20fc00) == 0x2e201c00 && B(i, 23, 22)) {
@@ -2449,7 +2531,9 @@ static int place_insn(img_t *m, uint64_t A, uint32_t insn) {
     if (k == K_HELPER) { e.n = pre; emit_helper_call(&e, m, A); fall = 1; st.k_helper++; }
     else if (k == K_EXIT) { e.n = pre; emit_exit(&e, m, A); fall = 0; st.k_exit++; }
     else st.k_template++;
-    if (e.n <= SLOT) {
+    int vf = k == K_TEMPLATE && verify_this(m, A, insn);
+    if (vf) { static unsigned long nv; if (!(++nv & 255)) { extern FILE *a2x_errf(void); fprintf(a2x_errf(), "[verify] %lu templates wrapped\n", nv); } }
+    if (e.n <= SLOT && !vf) {
         memcpy(slot, e.buf, (size_t)e.n);
         nopfill(slot + e.n, SLOT - e.n);                            /* fall through the padding into the next slot */
         return 0;
@@ -2460,10 +2544,12 @@ static int place_insn(img_t *m, uint64_t A, uint32_t insn) {
     E o; o.n = 0; o.va = (uint64_t)(uintptr_t)ovf;
     emit_backedge_count(&o, m, A);
     if (is_check(A)) emit_check_call(&o, m, A);
+    if (vf) emit_check_call(&o, m, A);                                  /* verify: the interpreter's result first */
     int opre = o.n;
     int fall2; int k2 = emit_insn(&o, m, A, insn, &fall2);
     if (k2 == K_HELPER) { o.n = opre; emit_helper_call(&o, m, A); fall2 = 1; }
     else if (k2 == K_EXIT) { o.n = opre; emit_exit(&o, m, A); fall2 = 0; }
+    if (vf && fall2) emit_check_call(&o, m, A | 1);                     /* ...and compared with the template's */
     if (fall2) jmp_to(&o, (uint64_t)(uintptr_t)slot + SLOT);
     memcpy(ovf, o.buf, (size_t)o.n);
     if (mapf()) fprintf(mapf(), "O %llx %llx %x %08x\n", (unsigned long long)(uintptr_t)ovf, (unsigned long long)A, o.n, insn);
