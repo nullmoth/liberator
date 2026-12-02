@@ -136,6 +136,9 @@ static void jcc_to(E *e, int cc, uint64_t t) { b1(e, 0x0f); b1(e, 0x80 + (unsign
 /* short forward jump, patched by fix8() */
 static int jcc8(E *e, int cc) { b1(e, cc < 0 ? 0xeb : 0x70 + (unsigned)cc); b1(e, 0); return e->n; }
 static void fix8(E *e, int at) { e->buf[at - 1] = (uint8_t)(e->n - at); }
+/* the same with a 32-bit displacement, for a jump over more than 127 bytes */
+static int jcc32(E *e, int cc) { b1(e, 0x0f); b1(e, 0x80 + (unsigned)cc); b4(e, 0); return e->n; }
+static void fix32(E *e, int at) { int32_t r = e->n - at; memcpy(e->buf + at - 4, &r, 4); }
 
 /* ───────────────────────── guest registers and flags ───────────────────────── */
 /* THE EMISSION CONTEXT. Ordinary slots: every field 0. A learned skill (slot_consolidate) sets them per instruction:
@@ -227,6 +230,7 @@ typedef struct {
     uint64_t slen;              /* the slots' length, page-rounded when lazy */
     uint8_t *pdone;             /* lazy: per slot page, converted */
     uint8_t *scur, *send;       /* lazy: this image's own room for skills, within rel32 of its slots */
+    uint32_t mapid;             /* the same for images whose maps are the same (a branch between them needs no remap) */
 } img_t;
 #define MAXIMG 2048                         /* SpringBoard runs code from ~260 images, the cache has 1785 */
 static img_t imgs[MAXIMG];
@@ -407,8 +411,8 @@ struct slot_pair { uint64_t slot, enter; };
    every time (objc_msgSend, swift_retain and their returns: 12-02, img_find and this were 13% of the Music app's
    running time while it switched tabs). A slot never moves once placed, so an entry stays right. The image's lookj and
    lookc stubs read the same table first (s->lk, set here on a run's first miss) and come here only on a miss. */
-struct lk_ent { uint64_t t, slot, enter; };
-#define LK_N 1024                      /* the stubs index it as (t >> 2) & 1023, three words an entry */
+struct lk_ent { uint64_t t, slot, enter, mapid; };
+#define LK_N 1024                      /* the stubs index it as ((t >> 2) & 1023) * 32 */
 static __thread struct lk_ent lk_tab[LK_N];
 static struct slot_pair slot_lookup_c(uint64_t t, a64 *s) {
     struct lk_ent *tab = s->lk;
@@ -420,7 +424,7 @@ static struct slot_pair slot_lookup_c(uint64_t t, a64 *s) {
     st.ilookup++;
     if (!m || (t & 3)) return r;
     r.slot = m->sb + (t - m->tb) * 8; r.enter = m->enter;
-    en->t = t; en->slot = r.slot; en->enter = r.enter;
+    en->t = 0; en->slot = r.slot; en->enter = r.enter; en->mapid = m->mapid; en->t = t;
     return r;
 }
 
@@ -537,7 +541,20 @@ static void rmap_choose_w(struct rmap *mp, const uint32_t *w, size_t n, const ui
     if (OPT & OPT_RSP) { mp->g2h[GSP] = RSP; mp->g[mp->n] = GSP; mp->h[mp->n] = RSP; mp->n++; }
 }
 
-static void rmap_choose(struct rmap *mp, const uint32_t *w, size_t n) { rmap_choose_w(mp, w, n, 0); }
+/* ARM2X86_SLOTS_MAP=fixed: every image the same map (the busiest registers of whole programs, M6's census and x22), so
+   a call into another library and its return need no spill and no reload; hot loops still get their own map when
+   they are learned (12-02: the spill and the reload were 11% of an app's time while it switched tabs). */
+static void rmap_choose(struct rmap *mp, const uint32_t *w, size_t n) {
+    static int fixed = -1;
+    if (fixed < 0) { const char *e = getenv("ARM2X86_SLOTS_MAP"); fixed = e && !strcmp(e, "fixed"); }
+    if (!fixed || (OPT & OPT_RSP)) { rmap_choose_w(mp, w, n, 0); return; }
+    static const int8_t G[] = {0, 8, 19, 20, GSP, 1, 21, 30, 9, 2, 22};
+    memset(mp->g2h, -1, sizeof mp->g2h);
+    mp->n = 0;
+    for (int k = 0; k < NHOST && k < (int)sizeof G; k++) {
+        mp->g2h[G[k]] = (int8_t)HOSTREGS[k]; mp->g[mp->n] = G[k]; mp->h[mp->n] = (int8_t)HOSTREGS[k]; mp->n++;
+    }
+}
 
 /* the stubs that spill or reload: one set per image, because each image has its own map */
 static uint8_t *emit_image_stubs(img_t *m, uint8_t *p) {
@@ -613,23 +630,29 @@ static uint8_t *emit_image_stubs(img_t *m, uint8_t *p) {
     for (int call = 0; call < 2; call++) {
         e.n = 0; e.va = (uint64_t)p;
         if (call) m->lookc = e.va; else m->lookj = e.va;
+        /* the thread's table first (slot_lookup_c), before anything is spilled: rax = target, rdx = the branch, rcx is
+           free. A target in an image with this image's map: straight into its slot, every register where it is. Another
+           map: the spill, then the target image's enter stub. Not in the table: the C lookup below. */
+        op_m(&e, 0, 1, 0, 0x83, -1, 7, mb(RBX, OFF_LK)); b1(&e, 0);          /* cmp qword [lk], 0 */
+        int nt = jcc32(&e, 4);                                              /* je: no table yet */
+        mov_rr(&e, 1, RCX, RAX);
+        sh_ri(&e, 5, 1, RCX, 2);                                            /* shr rcx, 2 */
+        alu_ri(&e, 4, 0, RCX, LK_N - 1);                                    /* and ecx, 1023 */
+        sh_ri(&e, 4, 0, RCX, 5);                                            /* shl ecx, 5: 32 bytes an entry */
+        op_m(&e, 0, 1, 0, 0x03, -1, RCX, mb(RBX, OFF_LK));                  /* add rcx, [lk] */
+        op_m(&e, 0, 1, 0, 0x3b, -1, RAX, mb(RCX, 0));                       /* cmp rax, [rcx] */
+        int ne = jcc32(&e, 5);                                              /* jne: another target */
+        op_m(&e, 0, 0, 0, 0x81, -1, 7, mb(RCX, 24)); b4(&e, m->mapid);      /* cmp dword [rcx + 24], mapid */
+        int om = jcc8(&e, 5);                                               /* jne: another map */
+        if (call) { lea(&e, RDX, mb(RDX, 4)); set_lr(&e, RDX); }            /* x30 where this map (and the target's) has it */
+        op_m(&e, 0, 0, 0, 0xff, -1, 4, mb(RCX, 8));                         /* jmp [rcx + 8]: the slot */
+        fix8(&e, om);
         spill_all(&e);
-        /* the thread's table first (slot_lookup_c): every guest register is in the state now, so rcx, rsi and rdi are
-           free; a hit goes straight to the target image's enter stub, as the C answer would */
-        ld64(&e, RCX, mb(RBX, OFF_LK));
-        alu_rr(&e, 0x85, 1, RCX, RCX);                                /* test rcx, rcx */
-        int nt = jcc8(&e, 4);                                         /* jz: no table yet */
-        mov_rr(&e, 1, RSI, RAX);
-        b1(&e, 0x48); b1(&e, 0xc1); b1(&e, 0xee); b1(&e, 2);          /* shr rsi, 2 */
-        b1(&e, 0x81); b1(&e, 0xe6); b4(&e, LK_N - 1);                 /* and esi, 1023 */
-        { M t3 = {RSI, RSI, 1, 0}; lea(&e, RSI, t3); }                /* rsi *= 3: three words an entry */
-        { M k = {RCX, RSI, 3, 0}; op_m(&e, 0, 1, 0, 0x3b, -1, RAX, k); }   /* cmp rax, [rcx + rsi*8] */
-        int ne = jcc8(&e, 5);                                         /* jnz: another target */
-        if (call) { lea(&e, RDI, mb(RDX, 4)); st64(&e, mb(RBX, goff(30)), RDI); }   /* x30, in the state */
-        { M en = {RCX, RSI, 3, 16}; ld64(&e, RDX, en); }              /* the target image's enter stub */
-        { M sl = {RCX, RSI, 3, 8}; ld64(&e, RAX, sl); }               /* the target's slot */
-        b1(&e, 0xff); b1(&e, 0xe2);                                   /* jmp rdx */
-        fix8(&e, nt); fix8(&e, ne);
+        if (call) { lea(&e, RDX, mb(RDX, 4)); st64(&e, mb(RBX, goff(30)), RDX); }
+        ld64(&e, RAX, mb(RCX, 8));
+        op_m(&e, 0, 0, 0, 0xff, -1, 4, mb(RCX, 16));                        /* jmp [rcx + 16]: its enter stub */
+        fix32(&e, nt); fix32(&e, ne);
+        spill_all(&e);
         if (R) ld64(&e, RSP, mb(RBX, OFF_HOSTSP));
         b1(&e, 0x52);                               /* push rdx: the branch's address (8 + 8 keeps alignment) */
         alu_ri(&e, 5, 1, RSP, 8);
@@ -1999,6 +2022,8 @@ static int image_add_locked(uint64_t tb, uint64_t tlen) {
     m->opt = slot_opt; OPT = slot_opt;
     m->lazy = (uint8_t)(slot_lazy && !slot_eager); m->slen = slen;
     rmap_choose(&m->map, w, n);
+    m->mapid = (uint32_t)nimg + 1;
+    for (int j = 0; j < nimg; j++) if (!memcmp(&imgs[j].map, &m->map, sizeof m->map)) { m->mapid = imgs[j].mapid; break; }
     uint8_t *after = emit_image_stubs(m, p + slen);
     if (lab) {
         m->lab = lab;
