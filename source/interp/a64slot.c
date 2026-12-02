@@ -47,6 +47,7 @@ static int32_t goff(int g) { return g == GSP ? (int32_t)offsetof(a64, sp) : (int
 #define OFF_NZ   ((int32_t)offsetof(a64, nzcv))
 #define OFF_ARGW ((int32_t)offsetof(a64, argw))
 #define OFF_HOSTSP ((int32_t)offsetof(a64, hostsp))
+#define OFF_LK   ((int32_t)offsetof(a64, lk))
 #define OFF_ARGWX ((int32_t)offsetof(a64, argwx))
 int slot_opt;                           /* OPT_* for images added from now on (a64slot.h) */
 static int OPT;                         /* the options of the image being emitted */
@@ -260,16 +261,60 @@ static const uint32_t *slot_words(uint64_t a, size_t n) {
 }
 
 /* which image a code address is in: asked on every entry from the interpreter and every indirect branch that leaves an
-   image (a call through a stub into another library), so with a simulator process's hundred-odd images a page cache
-   answers first: one word per entry, the page and the image index packed together so a racing reader sees one or
-   the other, never half of each (images are never removed) */
-static uint64_t img_cache[4096];
+   image (a call through a stub into another library). A page cache answers first: one word per entry, the page and
+   the image index packed together so a racing reader sees one or the other, never half of each (images are never
+   removed); then a binary search of the images by address. 12-02: the cache was 4096 entries at the page number's
+   low bits, so in a 1.5 GB shared cache code 16 MB apart took turns in one entry, and each miss walked the ~190
+   images: slot_lookup_c was 9% of the Music app's running time while it switched tabs. */
+#define IMGC 4096                      /* 32 KB a table: a bigger one missed the CPU's caches (12-02: 2 x 512 KB was slower) */
+static uint64_t img_cache[IMGC];
+static uint64_t img_none[IMGC];        /* page << 16 | the image count then: a page in no image, while no image is added
+                                          (native code, the host's own: every call out of the guest asks) */
+static int *img_order;                 /* [count, image indices by tb...], rebuilt whole on each add and published at
+                                          once; an old one stays valid (a reader may still hold it) */
+static int img_last_at_or_below(const int *ord, uint64_t a) {   /* an index into ord, 0 = none */
+    int lo = 1, hi = ord[0];
+    while (lo <= hi) { int mid = (lo + hi) >> 1; if (imgs[ord[mid]].tb <= a) lo = mid + 1; else hi = mid - 1; }
+    return hi;
+}
 static const img_t *img_find(uint64_t a) {
-    uint64_t pg = a >> 12, e = __atomic_load_n(&img_cache[pg & 4095], __ATOMIC_RELAXED);
+    uint64_t pg = a >> 12;
+    unsigned h = (unsigned)((pg * 0x9e3779b97f4a7c15ull) >> 52);
+    uint64_t e = __atomic_load_n(&img_cache[h], __ATOMIC_RELAXED);
     if ((e >> 12) == pg && (e & 4095)) { const img_t *m = &imgs[(e & 4095) - 1]; if (a - m->tb < m->tlen) return m; }
-    for (int i = 0, ni = __atomic_load_n(&nimg, __ATOMIC_ACQUIRE); i < ni; i++)
-        if (a - imgs[i].tb < imgs[i].tlen) { __atomic_store_n(&img_cache[pg & 4095], pg << 12 | (uint64_t)(i + 1), __ATOMIC_RELAXED); return &imgs[i]; }
-    return 0;
+    int ni = __atomic_load_n(&nimg, __ATOMIC_ACQUIRE);
+    if (__atomic_load_n(&img_none[h], __ATOMIC_RELAXED) == (pg << 16 | (uint64_t)ni)) return 0;
+    const int *ord = __atomic_load_n(&img_order, __ATOMIC_ACQUIRE);
+    int found = -1;
+    if (ord && ord[0] == ni) {
+        int k = img_last_at_or_below(ord, a);
+        if (k >= 1 && a - imgs[ord[k]].tb < imgs[ord[k]].tlen) found = ord[k];
+        else {
+            /* in no image: remembered for the page only when no image touches any of it (one image's tail and the
+               next one's head can share a page) */
+            uint64_t p0 = pg << 12;
+            int j = img_last_at_or_below(ord, p0 + 4095);
+            if (j < 1 || imgs[ord[j]].tb + imgs[ord[j]].tlen <= p0)
+                __atomic_store_n(&img_none[h], pg << 16 | (uint64_t)ni, __ATOMIC_RELAXED);
+            return 0;
+        }
+    } else                             /* the index is behind (an image is being added): the walk */
+        for (int i = 0; i < ni; i++) if (a - imgs[i].tb < imgs[i].tlen) { found = i; break; }
+    if (found < 0) return 0;
+    __atomic_store_n(&img_cache[h], pg << 12 | (uint64_t)(found + 1), __ATOMIC_RELAXED);
+    return &imgs[found];
+}
+static int img_by_tb(const void *x, const void *y) {
+    uint64_t a = imgs[*(const int *)x].tb, b = imgs[*(const int *)y].tb;
+    return a < b ? -1 : a > b;
+}
+static void img_order_rebuild(void) {  /* under slot_mu, after an image is counted */
+    int n = nimg, *o = malloc((size_t)(n + 1) * sizeof *o);
+    if (!o) return;
+    o[0] = n;
+    for (int i = 0; i < n; i++) o[i + 1] = i;
+    qsort(o + 1, (size_t)n, sizeof *o, img_by_tb);
+    __atomic_store_n(&img_order, o, __ATOMIC_RELEASE);
 }
 
 /* C side of a helper slot: run one instruction through the interpreter. 0 = carry on with the next slot;
@@ -357,12 +402,24 @@ static uint64_t slot_helper_c(a64 *s, uint64_t A) {
 /* C side of an indirect branch that left its own image: {slot of the target, that image's enter stub}, or {0, 0}.
    Two words come back in rax:rdx. */
 struct slot_pair { uint64_t slot, enter; };
-static struct slot_pair slot_lookup_c(uint64_t t) {
+/* Each thread remembers the targets it went to, exactly: a call into another library and the return from it come here
+   every time (objc_msgSend, swift_retain and their returns: 12-02, img_find and this were 13% of the Music app's
+   running time while it switched tabs). A slot never moves once placed, so an entry stays right. The image's lookj and
+   lookc stubs read the same table first (s->lk, set here on a run's first miss) and come here only on a miss. */
+struct lk_ent { uint64_t t, slot, enter; };
+#define LK_N 1024                      /* the stubs index it as (t >> 2) & 1023, three words an entry */
+static __thread struct lk_ent lk_tab[LK_N];
+static struct slot_pair slot_lookup_c(uint64_t t, a64 *s) {
+    struct lk_ent *tab = s->lk;
+    if (!tab) s->lk = tab = lk_tab;
+    struct lk_ent *en = &tab[(t >> 2) & (LK_N - 1)];
+    if (en->t == t && t) return (struct slot_pair){en->slot, en->enter};
     const img_t *m = img_find(t);
     struct slot_pair r = {0, 0};
     st.ilookup++;
     if (!m || (t & 3)) return r;
     r.slot = m->sb + (t - m->tb) * 8; r.enter = m->enter;
+    en->t = t; en->slot = r.slot; en->enter = r.enter;
     return r;
 }
 
@@ -556,10 +613,27 @@ static uint8_t *emit_image_stubs(img_t *m, uint8_t *p) {
         e.n = 0; e.va = (uint64_t)p;
         if (call) m->lookc = e.va; else m->lookj = e.va;
         spill_all(&e);
+        /* the thread's table first (slot_lookup_c): every guest register is in the state now, so rcx, rsi and rdi are
+           free; a hit goes straight to the target image's enter stub, as the C answer would */
+        ld64(&e, RCX, mb(RBX, OFF_LK));
+        alu_rr(&e, 0x85, 1, RCX, RCX);                                /* test rcx, rcx */
+        int nt = jcc8(&e, 4);                                         /* jz: no table yet */
+        mov_rr(&e, 1, RSI, RAX);
+        b1(&e, 0x48); b1(&e, 0xc1); b1(&e, 0xee); b1(&e, 2);          /* shr rsi, 2 */
+        b1(&e, 0x81); b1(&e, 0xe6); b4(&e, LK_N - 1);                 /* and esi, 1023 */
+        { M t3 = {RSI, RSI, 1, 0}; lea(&e, RSI, t3); }                /* rsi *= 3: three words an entry */
+        { M k = {RCX, RSI, 3, 0}; op_m(&e, 0, 1, 0, 0x3b, -1, RAX, k); }   /* cmp rax, [rcx + rsi*8] */
+        int ne = jcc8(&e, 5);                                         /* jnz: another target */
+        if (call) { lea(&e, RDI, mb(RDX, 4)); st64(&e, mb(RBX, goff(30)), RDI); }   /* x30, in the state */
+        { M en = {RCX, RSI, 3, 16}; ld64(&e, RDX, en); }              /* the target image's enter stub */
+        { M sl = {RCX, RSI, 3, 8}; ld64(&e, RAX, sl); }               /* the target's slot */
+        b1(&e, 0xff); b1(&e, 0xe2);                                   /* jmp rdx */
+        fix8(&e, nt); fix8(&e, ne);
         if (R) ld64(&e, RSP, mb(RBX, OFF_HOSTSP));
         b1(&e, 0x52);                               /* push rdx: the branch's address (8 + 8 keeps alignment) */
         alu_ri(&e, 5, 1, RSP, 8);
         mov_rr(&e, 1, RDI, RAX);
+        mov_rr(&e, 1, RSI, RBX);                    /* the state: its table */
         call_c(&e, (uint64_t)(uintptr_t)slot_lookup_c);   /* rax = slot, rdx = its image's enter stub */
         alu_ri(&e, 0, 1, RSP, 8);
         b1(&e, 0x59);                               /* pop rcx */
@@ -1876,9 +1950,18 @@ static int image_add_locked(uint64_t tb, uint64_t tlen) {
     } else
         for (size_t k = 0; k < n; k++)
             if (place_insn(m, tb + 4 * k, w[k])) return -2;
-    if (mapf()) { fprintf(mapf(), "I %llx %llx %llx\n", (unsigned long long)m->sb, (unsigned long long)tb, (unsigned long long)tlen); fflush(mapf()); }
+    if (mapf()) {
+        fprintf(mapf(), "I %llx %llx %llx\n", (unsigned long long)m->sb, (unsigned long long)tb, (unsigned long long)tlen);
+        /* its stubs and overflow area, so a profiler can tell the engine's own traffic from the image's code */
+        fprintf(mapf(), "T %llx enter %llx exit %llx helper %llx ijmp %llx icall %llx lookj %llx lookc %llx hot %llx ovf %llx %llx\n",
+                (unsigned long long)tb, (unsigned long long)m->enter, (unsigned long long)m->exit, (unsigned long long)m->helper,
+                (unsigned long long)m->ijmp, (unsigned long long)m->icall, (unsigned long long)m->lookj, (unsigned long long)m->lookc,
+                (unsigned long long)m->hot, (unsigned long long)(uintptr_t)m->ovf, (unsigned long long)(uintptr_t)m->ovf_end);
+        fflush(mapf());
+    }
     /* counted only now: another thread may look images up while this one is being converted */
     __atomic_store_n(&nimg, nimg + 1, __ATOMIC_RELEASE);
+    img_order_rebuild();
     return 0;
 }
 /* A fault into a lazy image's slots: convert that page of them (128 instructions) and let the faulting instruction
