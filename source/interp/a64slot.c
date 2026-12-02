@@ -412,16 +412,43 @@ struct slot_pair { uint64_t slot, enter; };
    running time while it switched tabs). A slot never moves once placed, so an entry stays right. The image's lookj and
    lookc stubs read the same table first (s->lk, set here on a run's first miss) and come here only on a miss. */
 struct lk_ent { uint64_t t, slot, enter, mapid; };
-#define LK_N 1024                      /* the stubs index it as ((t >> 2) & 1023) * 32 */
+/* 4096 entries (128 KB a thread), at Knuth's multiplicative hash of the target's low 32 bits (the top 12 bits of the
+   32-bit product: the stubs' imul ecx, eax, imm32 and shr ecx, 20). 12-02: 1024 entries at (t >> 2) & 1023 missed
+   ~600,000 times a second in an app switching tabs, nearly all collisions: function entries are 16-byte aligned, so a
+   quarter of the entries took everything. (The top bits of a 64-bit product with a 32-bit multiplier were worse: they
+   moved once every 2 MB of address.) */
+#define LK_N 4096
+#define LK_MUL 0x9e3779b1u
+static inline unsigned lk_index(uint64_t t) { return ((uint32_t)t * LK_MUL) >> 20; }
 static __thread struct lk_ent lk_tab[LK_N];
 static struct slot_pair slot_lookup_c(uint64_t t, a64 *s) {
     struct lk_ent *tab = s->lk;
     if (!tab) s->lk = tab = lk_tab;
-    struct lk_ent *en = &tab[(t >> 2) & (LK_N - 1)];
+    struct lk_ent *en = &tab[lk_index(t)];
     if (en->t == t && t) return (struct slot_pair){en->slot, en->enter};
     const img_t *m = img_find(t);
     struct slot_pair r = {0, 0};
     st.ilookup++;
+    /* ARM2X86_SLOTS_LKSTATS=1: every 2^20 misses, how many were in an image (a table collision) and how many in none
+       (a native target: a slot exit each time), and the commonest targets of the latter */
+    { static int on = -1; if (on < 0) on = getenv("ARM2X86_SLOTS_LKSTATS") != 0;
+      if (on) {
+          static uint64_t n_img, n_none, tg[64], tn[64];
+          if (m) __atomic_add_fetch(&n_img, 1, __ATOMIC_RELAXED);
+          else {
+              __atomic_add_fetch(&n_none, 1, __ATOMIC_RELAXED);
+              unsigned hh = (unsigned)((t >> 2) * 2654435761u) >> 26;
+              if (tg[hh] == t || !tg[hh]) { tg[hh] = t; tn[hh]++; }
+          }
+          if (!((n_img + n_none) & ((1u << 20) - 1))) {
+              extern FILE *a2x_errf(void);
+              fprintf(a2x_errf(), "[lk] misses: %llu in an image, %llu in none; top native targets:", (unsigned long long)n_img, (unsigned long long)n_none);
+              for (int r2 = 0; r2 < 6; r2++) { int b = -1; for (int j = 0; j < 64; j++) if (tn[j] && (b < 0 || tn[j] > tn[b])) b = j;
+                  if (b < 0) break; fprintf(a2x_errf(), " %#llx %llu", (unsigned long long)tg[b], (unsigned long long)tn[b]); tn[b] = 0; }
+              fprintf(a2x_errf(), "\n");
+              memset(tg, 0, sizeof tg); memset(tn, 0, sizeof tn);
+          }
+      } }
     if (!m || (t & 3)) return r;
     r.slot = m->sb + (t - m->tb) * 8; r.enter = m->enter;
     en->t = 0; en->slot = r.slot; en->enter = r.enter; en->mapid = m->mapid; en->t = t;
@@ -635,9 +662,8 @@ static uint8_t *emit_image_stubs(img_t *m, uint8_t *p) {
            map: the spill, then the target image's enter stub. Not in the table: the C lookup below. */
         op_m(&e, 0, 1, 0, 0x83, -1, 7, mb(RBX, OFF_LK)); b1(&e, 0);          /* cmp qword [lk], 0 */
         int nt = jcc32(&e, 4);                                              /* je: no table yet */
-        mov_rr(&e, 1, RCX, RAX);
-        sh_ri(&e, 5, 1, RCX, 2);                                            /* shr rcx, 2 */
-        alu_ri(&e, 4, 0, RCX, LK_N - 1);                                    /* and ecx, 1023 */
+        b1(&e, 0x69); b1(&e, 0xc8); b4(&e, LK_MUL);                         /* imul ecx, eax, LK_MUL */
+        sh_ri(&e, 5, 0, RCX, 20);                                           /* shr ecx, 20: lk_index */
         sh_ri(&e, 4, 0, RCX, 5);                                            /* shl ecx, 5: 32 bytes an entry */
         op_m(&e, 0, 1, 0, 0x03, -1, RCX, mb(RBX, OFF_LK));                  /* add rcx, [lk] */
         op_m(&e, 0, 1, 0, 0x3b, -1, RAX, mb(RCX, 0));                       /* cmp rax, [rcx] */
