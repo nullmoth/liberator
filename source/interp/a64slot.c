@@ -1230,6 +1230,28 @@ static int slot_has_sse41(void) {
     if (v < 0) { unsigned a = 1, b, c, d; __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d) : "c"(0)); v = (c >> 19) & 1; }
     return v;
 }
+/* FMA3 with the OS saving the AVX state (CPUID.1 ECX: FMA 12, OSXSAVE 27, AVX 28; XCR0 bits 1-2) and SSE4.2 */
+static int slot_has_fma(void) {
+    static int v = -1;
+    if (v < 0) {
+        unsigned a = 1, b, c, d; __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d) : "c"(0));
+        v = 0;
+        if (((c >> 12) & 1) && ((c >> 27) & 1) && ((c >> 28) & 1)) {
+            unsigned lo, hi; __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
+            v = (lo & 6) == 6;
+        }
+    }
+    return v;
+}
+static int slot_has_sse42(void) {
+    static int v = -1;
+    if (v < 0) { unsigned a = 1, b, c, d; __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d) : "c"(0)); v = (c >> 20) & 1; }
+    return v;
+}
+/* VEX.128.66.0F38 op (FMA3 "231": d = s1 * s2 +/- d), xmm0..xmm7 only; W = 1 doubles, 0 singles */
+static void vfma(E *e, unsigned op, int W, int d, int s1, int s2) {
+    b1(e, 0xc4); b1(e, 0xe2); b1(e, (W ? 0x80u : 0) | ((~(unsigned)s1 & 15) << 3) | 1); b1(e, op); b1(e, 0xc0 | (unsigned)d << 3 | (unsigned)s2);
+}
 static void vld(E *e, int x, int r) { sse_m(e, 0xf3, 0x6f, x, mb(RBX, OFF_V(r))); }           /* movdqu xmm, v[r] */
 static void vst(E *e, int r, int x) { sse_m(e, 0xf3, 0x7f, x, mb(RBX, OFF_V(r))); }           /* movdqu v[r], xmm */
 static void vop(E *e, unsigned op, int d, int sr) { sse_r(e, 0x66, 0, op, d, sr); }           /* 66 0f op */
@@ -1249,6 +1271,129 @@ static void vbcast(E *e, unsigned n) {
 static int emit_simd_vimage(E *e, const img_t *m, uint64_t A, uint32_t i) {
     (void)m; (void)A;
     unsigned rd = B(i, 4, 0), rn = B(i, 9, 5), rm = B(i, 20, 16), Q = BIT(i, 30), U = BIT(i, 29);
+    /* FLOATING POINT, the forms a compositor's matrices run on (12-02, backboardd's helper census over tab switches:
+          FMLA .2D by element 27%, FMADD 14%, FMOV #imm 14%, FCMGT .2D 8%, FMUL by element 7%, BSL / BIF 11%). Each is the
+          interpreter's definition: FMLA and FMADD fused (one rounding: FMA3, which this needs), a NaN anywhere in a
+          result goes to the helper before anything is written (the architecture's NaN choice is not x86's), the
+          compares are ordered (false on a NaN, as FCMxx is) and need no check. */
+    {
+        unsigned sz = BIT(i, 22);
+        int fma = slot_has_fma();
+        /* the NaN check of xmm2: pd/ps unordered with itself, the mask, jnz to the helper */
+        #define NANCHK(dbl, packed) ( \
+            (packed) ? (vop(e, 0x6f, 3, 2), sse_r(e, (dbl) ? 0x66 : 0, 0, 0xc2, 3, 2), b1(e, 3), sse_r(e, (dbl) ? 0x66 : 0, 0, 0x50, RAX, 3), \
+                        alu_rr(e, 0x85, 0, RAX, RAX), jcc8(e, 5)) \
+                     : (sse_r(e, (dbl) ? 0x66 : 0, 0, 0x2e, 2, 2), jcc8(e, 0xa)))
+        /* vector x indexed element: 0 Q U 01111 1 sz L M Rm opcode H 0 Rn Rd; FMLA 0001 FMLS 0101 FMUL 1001 (U 0) */
+        if ((i & 0x9f800400) == 0x0f800000 && !U && (B(i, 15, 12) == 1 || B(i, 15, 12) == 5 || B(i, 15, 12) == 9) &&
+            (Q || !sz) && !(sz && BIT(i, 21))) {
+            unsigned opc = B(i, 15, 12), L = BIT(i, 21), H = BIT(i, 11), vm = B(i, 20, 16);
+            unsigned idx = sz ? H : (H << 1 | L);
+            if (opc != 9 && !fma) return -1;
+            vld(e, 0, (int)rn);
+            if (sz) sse_m(e, 0xf2, 0x12, 1, mb(RBX, OFF_V(vm) + (int32_t)(8 * idx)));   /* movddup: the element twice */
+            else { sse_m(e, 0xf3, 0x10, 1, mb(RBX, OFF_V(vm) + (int32_t)(4 * idx)));     /* movss, then shufps 0 */
+                   sse_r(e, 0, 0, 0xc6, 1, 1); b1(e, 0); }
+            if (opc == 9) { vop(e, 0x6f, 2, 0); sse_r(e, sz ? 0x66 : 0, 0, 0x59, 2, 1); }   /* mulpd / mulps */
+            else { vld(e, 2, (int)rd); vfma(e, opc == 1 ? 0xb8 : 0xbc, (int)sz, 2, 0, 1); }   /* vfmadd231 / vfnmadd231 */
+            if (!Q) vzhi(e, 2);                                     /* before the check: the top lanes are not the result */
+            int js = NANCHK(sz, 1);
+            vst(e, (int)rd, 2);
+            slow_tail(e, m, A, js);
+            return K_TEMPLATE;
+        }
+        /* FMADD FMSUB FNMADD FNMSUB: 0001 1111 type o1 Rm o0 Ra Rn Rd (single, double) */
+        if ((i & 0xff800000) == 0x1f000000 && fma) {
+            unsigned ty = BIT(i, 22), o1 = BIT(i, 21), o0 = BIT(i, 15), ra = B(i, 14, 10);
+            static const unsigned OPS[2][2] = {{0xb9, 0xbd}, {0xbf, 0xbb}};   /* [o1][o0]: a+nm, a-nm, -a-nm, -a+nm */
+            unsigned pfx = ty ? 0xf2 : 0xf3;
+            sse_m(e, pfx, 0x10, 0, mb(RBX, OFF_V(rn))); sse_m(e, pfx, 0x10, 1, mb(RBX, OFF_V(rm)));
+            sse_m(e, pfx, 0x10, 2, mb(RBX, OFF_V(ra)));             /* movsd / movss: the rest of the register zero */
+            vfma(e, OPS[o1][o0], (int)ty, 2, 0, 1);
+            int js = NANCHK(ty, 0);
+            vst(e, (int)rd, 2);
+            slow_tail(e, m, A, js);
+            return K_TEMPLATE;
+        }
+        /* FMOV Sd / Dd, #imm: 0001 1110 type 1 imm8 100 00000 Rd, the constant expanded here (VFPExpandImm) */
+        if ((i & 0xff201fe0) == 0x1e201000 && B(i, 23, 22) <= 1) {
+            unsigned ty = B(i, 23, 22), imm8 = B(i, 20, 13), a = imm8 >> 7, bb = (imm8 >> 6) & 1, cd = (imm8 >> 4) & 3, f4 = imm8 & 15;
+            uint64_t v;
+            if (ty) v = (uint64_t)a << 63 | (uint64_t)(!bb) << 62 | (bb ? 0xffull : 0) << 54 | (uint64_t)cd << 52 | (uint64_t)f4 << 48;
+            else v = (uint64_t)(a << 31 | (unsigned)(!bb) << 30 | (bb ? 0x1fu : 0) << 25 | cd << 23 | f4 << 19);
+            mov_ri(e, RAX, v);
+            v_set_gp(e, (int)rd, RAX);
+            return K_TEMPLATE;
+        }
+        /* three same, floating point: 0 Q U 01110 E sz 1 Rm opcode 1 Rn Rd (E = bit 23). FADD FSUB FMUL, FCMEQ FCMGE FCMGT */
+        if ((i & 0x9f200400) == 0x0e200400 && (Q || !sz)) {
+            unsigned E = BIT(i, 23), opc = B(i, 15, 11), pfx = sz ? 0x66 : 0;
+            if (opc == 0x1a || (opc == 0x1b && U && !E)) {           /* FADD (U0 E0) FSUB (U0 E1) FMUL (U1 E0) */
+                unsigned op = opc == 0x1b ? 0x59 : E ? 0x5c : 0x58;
+                if (opc == 0x1a && U) return -1;                      /* FADDP / FABD */
+                vld(e, 2, (int)rn); vld(e, 1, (int)rm);
+                sse_r(e, pfx, 0, op, 2, 1);
+                if (!Q) vzhi(e, 2);
+                int js = NANCHK(sz, 1);
+                vst(e, (int)rd, 2);
+                slow_tail(e, m, A, js);
+                return K_TEMPLATE;
+            }
+            if (opc == 0x1c && !(E && !U)) {                         /* FCMEQ (U0 E0) FCMGE (U1 E0) FCMGT (U1 E1) */
+                unsigned pred = !U ? 0 : E ? 1 : 2;                  /* eq; gt as m < n; ge as m <= n */
+                if (!U) { vld(e, 0, (int)rn); vld(e, 1, (int)rm); } else { vld(e, 0, (int)rm); vld(e, 1, (int)rn); }
+                sse_r(e, pfx, 0, 0xc2, 0, 1); b1(e, pred);           /* cmppd / cmpps */
+                if (!Q) vzhi(e, 0);
+                vst(e, (int)rd, 0);
+                return K_TEMPLATE;
+            }
+        }
+        /* FCMGT FCMGE FCMEQ FCMLE FCMLT against #0.0: 0 Q U 01110 1 sz 10000 011xx 10 Rn Rd (opcodes 01100 01101 01110) */
+        if ((i & 0x9fbe0c00) == 0x0ea00800 && (Q || !sz) && B(i, 16, 14) == 3 && B(i, 13, 12) != 3 && !(U && B(i, 13, 12) == 2)) {
+            unsigned op2 = B(i, 13, 12), pfx = sz ? 0x66 : 0;
+            /* gt: 0 < n, ge: 0 <= n, eq: n == 0, le: n <= 0, lt: n < 0 */
+            unsigned pred = op2 == 0 ? (U ? 2 : 1) : op2 == 1 ? (U ? 2 : 0) : 1;
+            int zero_first = op2 == 0;                               /* gt / ge compare 0 against n */
+            sse_r(e, 0x66, 0, 0xef, 1, 1);                           /* pxor xmm1, xmm1: +0.0 */
+            vld(e, 0, (int)rn);
+            if (zero_first) { sse_r(e, pfx, 0, 0xc2, 1, 0); b1(e, pred); if (!Q) vzhi(e, 1); vst(e, (int)rd, 1); }
+            else { sse_r(e, pfx, 0, 0xc2, 0, 1); b1(e, pred); if (!Q) vzhi(e, 0); vst(e, (int)rd, 0); }
+            return K_TEMPLATE;
+        }
+        /* FADDP Dd, Vn.2D / Sd, Vn.2S: 0111 1110 0 sz 11000 01101 10 Rn Rd */
+        if ((i & 0xffbffc00) == 0x7e30d800) {
+            unsigned pfx = sz ? 0xf2 : 0xf3;
+            sse_m(e, pfx, 0x10, 2, mb(RBX, OFF_V(rn)));
+            sse_m(e, pfx, 0x10, 1, mb(RBX, OFF_V(rn) + (sz ? 8 : 4)));
+            sse_r(e, pfx, 0, 0x58, 2, 1);                            /* addsd / addss: the rest stays zero */
+            int js = NANCHK(sz, 0);
+            vst(e, (int)rd, 2);
+            slow_tail(e, m, A, js);
+            return K_TEMPLATE;
+        }
+        #undef NANCHK
+    }
+    /* BSL BIT BIF: 0 Q 1 01110 size(01 10 11) 1 Rm 00011 1 Rn Rd, by xor and and: BSL d = m ^ ((n ^ m) & d),
+       BIT d = d ^ ((n ^ d) & m), BIF d = d ^ ((n ^ d) & ~m) */
+    if ((i & 0xbf20fc00) == 0x2e201c00 && B(i, 23, 22)) {
+        unsigned size = B(i, 23, 22);
+        if (size == 1) { vld(e, 0, (int)rn); vld(e, 1, (int)rm); vop(e, 0xef, 0, 1); vopm(e, 0xdb, 0, (int)rd); vop(e, 0xef, 0, 1); }
+        else {
+            vld(e, 0, (int)rn); vld(e, 1, (int)rd); vop(e, 0xef, 0, 1); vld(e, 2, (int)rm);
+            if (size == 2) vop(e, 0xdb, 0, 2); else { vop(e, 0xdf, 2, 0); vop(e, 0x6f, 0, 2); }   /* pand / pandn */
+            vop(e, 0xef, 0, 1);
+        }
+        if (!Q) vzhi(e, 0);
+        vst(e, (int)rd, 0);
+        return K_TEMPLATE;
+    }
+    /* CMGT .2D (signed 64-bit): pcmpgtq, SSE4.2 */
+    if ((i & 0xffe0fc00) == 0x4ee03400 && slot_has_sse42()) {
+        vld(e, 0, (int)rn); vld(e, 1, (int)rm);
+        b1(e, 0x66); b1(e, 0x0f); b1(e, 0x38); b1(e, 0x37); b1(e, 0xc1);   /* pcmpgtq xmm0, xmm1 */
+        vst(e, (int)rd, 0);
+        return K_TEMPLATE;
+    }
     /* Advanced SIMD copy: 0 Q op 01110000 imm5 0 imm4 1 Rn Rd */
     if ((i & 0x9fe08400) == 0x0e000400) {
         unsigned imm5 = B(i, 20, 16), imm4 = B(i, 14, 11), op = BIT(i, 29), lg = imm5 & 1 ? 0 : imm5 & 2 ? 1 : imm5 & 4 ? 2 : imm5 & 8 ? 3 : 4;
