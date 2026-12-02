@@ -630,6 +630,13 @@ void a2x_guest_svc(a64 *s) {
             if (a[2]) *(uint64_t *)(uintptr_t)a[2] = mt;
             out[0] = 0; out[1] = 0; finish(s, 0, out); return;
         }
+        if (num == 184 && !a[0] && (a[1] == 0x40000000 || a[1] == 0x80000000)) {
+            /* sigreturn(NULL, UC_SET_ALT_STACK / UC_RESET_ALT_STACK): no machine state, only the thread's "on the
+               alternate signal stack" flag. longjmp and siglongjmp clear it on every jump, so a guest's longjmp
+               stopped the run here (12-02). This host runs guest handlers on the guest's own stack, never an
+               alternate one, so the flag has nothing to say. */
+            out[0] = 0; out[1] = 0; finish(s, 0, out); return;
+        }
         const char *why = needs_translation(num);
         if (why) {
             fprintf(stderr, "[fullguest] %s (BSD %ld) at pc 0x%llx needs arm64 state translated, which is not built yet\n",
