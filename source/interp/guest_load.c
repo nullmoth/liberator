@@ -845,6 +845,25 @@ int a2x_fullguest_main(const char *gpath, int gargc, char **gargv, char **envp) 
             T("%s -> native\n", jumps[i].what);
         }
     }
+    /* NO CACHE LIBRARY OVERRIDDEN, AS FAR AS THE RUNTIMES ARE TOLD (12-02). The runtime's shared cache holds the host's
+       libsystem_kernel, _platform and _pthread as they were where it was built, and dyld_sim loads this host's own,
+       which differ: dyld_shared_cache_some_image_overridden() is then true, and on that answer the Swift runtime stops
+       trusting dyld's prebuilt protocol conformance tables (each conformance not yet cached then scanned the records of
+       all 314 images: 13.6% of the Music app's running time while it switched tabs) and libobjc its shared cache
+       optimizations. Those three libraries carry no Swift or ObjC metadata, so the tables hold for everything else: the
+       answer is no (mov w0, #0; ret). ARM2X86_SIM_OVERRIDES=1 keeps dyld's own. */
+    if (!getenv("ARM2X86_SIM_OVERRIDES")) {
+        extern unsigned long a2x_fg_symbol(const char *path, const char *name);
+        unsigned long ov = a2x_fg_symbol(dsim, "__ZN5dyld44APIs39dyld_shared_cache_some_image_overriddenEv");
+        uint32_t *at = ov ? (uint32_t *)(uintptr_t)(DYLDSIM_BASE + ov) : 0;
+        unsigned long pg = (unsigned long)at & ~0xfffUL;
+        if (at && !mprotect((void *)pg, 0x2000, PROT_READ | PROT_WRITE)) {
+            at[0] = 0x52800000;                     /* mov w0, #0 */
+            at[1] = 0xd65f03c0;                     /* ret */
+            mprotect((void *)pg, 0x2000, PROT_READ | PROT_EXEC);
+            T("dyld_shared_cache_some_image_overridden -> no\n");
+        }
+    }
     {
         extern unsigned long a2x_fg_symbol(const char *path, const char *name);
         unsigned long off = a2x_fg_symbol(dsim, "__dyld_sim_prepare");
