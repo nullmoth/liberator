@@ -27,6 +27,10 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <pthread.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#endif
 #include "a64slot.h"
 
 enum { RAX = 0, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8, R9, R10, R11, R12, R13, R14, R15 };
@@ -231,12 +235,41 @@ typedef struct {
     uint8_t *pdone;             /* lazy: per slot page, converted */
     uint8_t *scur, *send;       /* lazy: this image's own room for skills, within rel32 of its slots */
     uint32_t mapid;             /* the same for images whose maps are the same (a branch between them needs no remap) */
+    uint64_t retmiss;           /* CALLRET: a RET whose x30 is not the top pair's (rax = x30, rdx = the RET) */
 } img_t;
 #define MAXIMG 2048                         /* SpringBoard runs code from ~260 images, the cache has 1785 */
 static img_t imgs[MAXIMG];
 static int nimg;
 static uint64_t ENTER, EXIT_TAIL;
 static uint64_t (*slot_enter)(a64 *, uint64_t slot, uint64_t enter_stub);
+/* CALLRET (lazy slots with the fixed map; ARM2X86_SLOTS_CALLRET=0 turns it off): A GUEST CALL IS AN x86 CALL, so its return rides the
+      CPU's return predictor instead of one shared indirect jmp per image (ijmp's jmp rax took every RET of the image).
+      BL / BLR push the guest return address, then call: the host stack holds pairs {host return point, guest return
+      address} above the base ENTER set (state->hostsp, the previous one saved under it, then a guard pair). RET compares
+      x30 with the top pair's guest address: the same -> ret 8 (to the instruction after the call, which goes on at x30);
+      not -> the image's retmiss stub, then ijmp as before. A pair's host point is a function of its guest address alone
+      (the code after the call that pushed it continues at that address, in the one map), so a match is right whichever
+      pair it is; a pair that is never popped (longjmp, a tail-calling coroutine) only costs predictions, and the exits
+      reset the stack to the base. */
+static int CALLRET;
+#define CR_GUARD 0xfffffffffffffff1ull          /* the base pair's guest address: no RET can mean it (non-canonical) */
+#define CR_CAP (256u << 10)                     /* pairs above this much host stack are dropped at the next retmiss */
+static uint64_t *cr_guard_cell;                 /* the base pair's host address: a stub that exits at CR_GUARD */
+static struct rmap FIXED_MAP; static int fixed_set;  /* ARM2X86_SLOTS_MAP=fixed: the one map of every image */
+static int cr_on(void) { return CALLRET && fixed_set && !(OPT & OPT_RSP) && FIXED_MAP.g2h[30] >= 0; }
+static int cr_ok(void) { return cr_on() && !memcmp(CM->g2h, FIXED_MAP.g2h, sizeof FIXED_MAP.g2h); }
+static void remap(E *e, const struct rmap *from, const struct rmap *to);
+/* CALLRET in the stubs: pairs past CR_CAP dropped back to the base (rcx is free on the way into ijmp and icall). The
+   check runs on every indirect branch: a Swift async function "returns" by tail-calling its caller's continuation
+   through BR, so each of its calls leaves a pair no RET pops. */
+static void cr_cap(E *e) {
+    ld64(e, RCX, mb(RBX, OFF_HOSTSP));
+    alu_rr(e, 0x29, 1, RCX, RSP);                                    /* sub rcx, rsp: the pairs' bytes */
+    alu_ri(e, 7, 1, RCX, (int32_t)CR_CAP);
+    int ok = jcc8(e, 6);                                             /* jbe */
+    ld64(e, RSP, mb(RBX, OFF_HOSTSP));
+    fix8(e, ok);
+}
 static uint8_t *code_lo;
 static struct slot_stats st;
 int slot_break;
@@ -486,9 +519,14 @@ static void call_c(E *e, uint64_t fn) { mov_ri(e, RAX, fn); b1(e, 0xff); b1(e, 0
 
 static const int SAVED_REGS[] = {RBX, RBP, R12, R13, R14, R15};
 /* leave the slots: the shared tail (one jmp), or the tail itself where a lazy image may sit beyond rel32 of it */
+static void cr_unwind(E *e) {                       /* CALLRET: back to the base, past the guard pair, the old base back */
+    ld64(e, RSP, mb(RBX, OFF_HOSTSP));
+    alu_ri(e, 0, 1, RSP, 16);
+    op_m(e, 0, 0, 0, 0x8f, -1, 0, mb(RBX, OFF_HOSTSP));             /* pop qword [hostsp] */
+}
 static void exit_tail(E *e) {
     if (!slot_lazy) { jmp_to(e, EXIT_TAIL); return; }
-    alu_ri(e, 0, 1, RSP, 8);
+    if (CALLRET) cr_unwind(e); else alu_ri(e, 0, 1, RSP, 8);
     for (int i = 5; i >= 0; i--) { rex(e, 0, 0, 0, SAVED_REGS[i], 0); b1(e, 0x58 + (SAVED_REGS[i] & 7)); }
     b1(e, 0xc3);
 }
@@ -500,11 +538,21 @@ static int stubs_init(void) {
     uint8_t *p = code_lo;
     E e;
     static const int SAVED[] = {RBX, RBP, R12, R13, R14, R15};
+    { const char *cr = getenv("ARM2X86_SLOTS_CALLRET"), *mp = getenv("ARM2X86_SLOTS_MAP");
+      CALLRET = (!cr || atoi(cr) > 0) && slot_lazy && !(slot_opt & OPT_RSP) && mp && !strcmp(mp, "fixed");
+      cr_guard_cell = (uint64_t *)(void *)(code_lo + 4096 - 8);
+      if (CALLRET) { extern FILE *a2x_errf(void); fprintf(a2x_errf(), "[slots] callret: guest calls by call, returns by ret\n"); } }
     /* slot_enter(state, slot, image enter stub): save the callee-saved registers and go through the image's
-       enter stub. Six pushes + the return address leave rsp 8 off; the sub makes it 16-aligned for every C call. */
+       enter stub. Six pushes + the return address leave rsp 8 off; the sub makes it 16-aligned for every C call.
+       CALLRET: the previous base instead of the sub, then the guard pair, and this base in the state. */
     e.n = 0; e.va = (uint64_t)p; ENTER = e.va;
     for (int i = 0; i < 6; i++) { rex(&e, 0, 0, 0, SAVED[i], 0); b1(&e, 0x50 + (SAVED[i] & 7)); }
-    alu_ri(&e, 5, 1, RSP, 8);
+    if (CALLRET) {
+        op_m(&e, 0, 0, 0, 0xff, -1, 6, mb(RDI, OFF_HOSTSP));              /* push qword [hostsp] */
+        b1(&e, 0x6a); b1(&e, (uint8_t)CR_GUARD);                          /* push CR_GUARD (sign-extended) */
+        op_rip(&e, 0, 0xff, 6, (uint64_t)(uintptr_t)cr_guard_cell);      /* push qword [guard cell] */
+        st64(&e, mb(RDI, OFF_HOSTSP), RSP);
+    } else alu_ri(&e, 5, 1, RSP, 8);
     mov_rr(&e, 1, RBX, RDI);
     mov_rr(&e, 1, RAX, RSI);
     b1(&e, 0xff); b1(&e, 0xe2);                     /* jmp rdx */
@@ -512,7 +560,7 @@ static int stubs_init(void) {
     p = place(&e, p);
     /* leave: the state is already written and the result is in rax */
     e.n = 0; e.va = (uint64_t)p; EXIT_TAIL = e.va;
-    alu_ri(&e, 0, 1, RSP, 8);
+    if (CALLRET) cr_unwind(&e); else alu_ri(&e, 0, 1, RSP, 8);
     for (int i = 5; i >= 0; i--) { rex(&e, 0, 0, 0, SAVED[i], 0); b1(&e, 0x58 + (SAVED[i] & 7)); }
     b1(&e, 0xc3);
     p = place(&e, p);
@@ -581,6 +629,7 @@ static void rmap_choose(struct rmap *mp, const uint32_t *w, size_t n) {
     for (int k = 0; k < NHOST && k < (int)sizeof G; k++) {
         mp->g2h[G[k]] = (int8_t)HOSTREGS[k]; mp->g[mp->n] = G[k]; mp->h[mp->n] = (int8_t)HOSTREGS[k]; mp->n++;
     }
+    if (!fixed_set) { FIXED_MAP = *mp; fixed_set = 1; }
 }
 
 /* the stubs that spill or reload: one set per image, because each image has its own map */
@@ -701,6 +750,7 @@ static uint8_t *emit_image_stubs(img_t *m, uint8_t *p) {
     for (int call = 0; call < 2; call++) {
         e.n = 0; e.va = (uint64_t)p;
         if (call) m->icall = e.va; else m->ijmp = e.va;
+        if (cr_ok()) cr_cap(&e);
         mov_rr(&e, 1, RCX, RAX);
         op_rip(&e, 1, 0x2b, RCX, m->konst);                           /* sub rcx, [tb] */
         op_rip(&e, 1, 0x3b, RCX, m->konst + 8);                       /* cmp rcx, [tlen] */
@@ -711,6 +761,27 @@ static uint8_t *emit_image_stubs(img_t *m, uint8_t *p) {
         b1(&e, 0x48); b1(&e, 0x8d); b1(&e, 0x04); b1(&e, 0xcd); b4(&e, 0);   /* lea rax, [rcx*8 + 0] (no base: mod 00, base 101) */
         op_rip(&e, 1, 0x03, RAX, m->konst + 16);                      /* add rax, [sb] */
         b1(&e, 0xff); b1(&e, 0xe0);                                   /* jmp rax */
+        p = place(&e, p);
+    }
+    if (cr_ok()) {                                  /* a skill with a map of its own keeps the image's retmiss */
+        /* the guard pair's host point (once, any image's exit: they share the map): a RET to CR_GUARD itself */
+        if (!*cr_guard_cell) {
+            e.n = 0; e.va = (uint64_t)p;
+            mov_ri(&e, RDX, CR_GUARD); jmp_to(&e, m->exit);
+            __atomic_store_n(cr_guard_cell, e.va, __ATOMIC_RELEASE);
+            p = place(&e, p);
+        }
+        /* retmiss: rax = x30, rdx = the RET. The pair under the top one may be x30's (one frame skipped: a longjmp, a
+           tail call that left its caller's pair); a stack grown past CR_CAP is dropped back to the base; then ijmp. */
+        e.n = 0; e.va = (uint64_t)p; m->retmiss = e.va;
+        op_m(&e, 0, 1, 0, 0x3b, -1, RSP, mb(RBX, OFF_HOSTSP));          /* cmp rsp, [hostsp] */
+        int none = jcc8(&e, 3);                                         /* jae: no pair above the base */
+        op_m(&e, 0, 1, 0, 0x3b, -1, RAX, mb(RSP, 24));                  /* cmp rax, [rsp + 24]: the next pair's */
+        int deep = jcc8(&e, 5);
+        alu_ri(&e, 0, 1, RSP, 16);
+        b1(&e, 0xc2); b1(&e, 8); b1(&e, 0);                             /* ret 8 */
+        fix8(&e, deep); fix8(&e, none);
+        jmp_to(&e, m->ijmp);                                            /* which drops a stack past CR_CAP */
         p = place(&e, p);
     }
     return p;
@@ -1858,6 +1929,12 @@ static int emit_insn(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall) {
     case A64X_B: {
         uint64_t t = A + d.imm;
         if (!in_img(m, t)) return K_EXIT;
+        if (d.op && cr_ok()) {                                          /* CALLRET: the pair, and the callee by call */
+            mov_ri(e, RCX, A + 4); set_lr(e, RCX); b1(e, 0x51);         /* push rcx */
+            call_to(e, branch_to(m, t));
+            *fall = 1;                                                  /* its return comes back here, to go on at A + 4 */
+            return K_TEMPLATE;
+        }
         if (d.op) { mov_ri(e, RCX, A + 4); set_lr(e, RCX); }
         jmp_to(e, branch_to(m, t));
         *fall = 0;
@@ -2073,8 +2150,30 @@ static int emit_insn(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall) {
         if (opc == 0 || opc == 1) { if (op4 != (auth ? 0x1fu : 0u)) return K_EXIT; reg = (int)rn; }
         else if (opc == 2) { if (auth) { if (rn != 0x1f || op4 != 0x1f) return K_EXIT; reg = 30; } else { if (op4) return K_EXIT; reg = (int)rn; } }
         else return K_EXIT;
+        if (opc == 2 && cr_on()) {                                      /* CALLRET: the top pair's, by ret */
+            /* a learned leaf with a map of its own goes back to the shared one first: its return lands in code that
+               has that map (12-02: a closure learned as a leaf left every call's pair, and Swift's split loop filled
+               the host stack) */
+            const struct rmap *was = CM;
+            if (!cr_ok()) { remap(e, CM, &FIXED_MAP); CM = &FIXED_MAP; }
+            gld(e, RAX, reg, 0);
+            op_m(e, 0, 1, 0, 0x3b, -1, RAX, mb(RSP, 8));                /* cmp rax, [rsp + 8] */
+            int miss = jcc8(e, 5);
+            b1(e, 0xc2); b1(e, 8); b1(e, 0);                            /* ret 8 */
+            fix8(e, miss);
+            mov_ri(e, RDX, A); jmp_to(e, m->retmiss);
+            CM = was;
+            *fall = 0;
+            return K_TEMPLATE;
+        }
         gld(e, RAX, reg, 0);
         mov_ri(e, RDX, A);
+        if (opc == 1 && cr_ok()) {                                      /* CALLRET: the pair, then icall by call */
+            lea(e, RCX, mb(RDX, 4)); b1(e, 0x51);                       /* push rcx */
+            call_to(e, m->icall);
+            *fall = 1;
+            return K_TEMPLATE;
+        }
         jmp_to(e, opc == 1 ? m->icall : m->ijmp);
         *fall = 0;
         return K_TEMPLATE;
@@ -2785,7 +2884,14 @@ static uint64_t stub_target(uint64_t a) {
     uint64_t page = (a & ~0xfffull) + ((uint64_t)pg << 12);
     if ((w1 & 0xffc00000) == 0x91000000) return page + ((w1 >> 10) & 0xfff);
     if ((w1 & 0xffc00000) != 0xf9400000) return 0;
-    uint64_t t; memcpy(&t, (const void *)(uintptr_t)(page + ((w1 >> 10) & 0xfff) * 8), 8);
+    uint64_t t = 0, at = page + ((w1 >> 10) & 0xfff) * 8;
+#ifdef __APPLE__
+    /* read without faulting: the converter also asks this of words that only look like a stub */
+    mach_vm_size_t got = 0;
+    if (mach_vm_read_overwrite(mach_task_self(), at, 8, (mach_vm_address_t)(uintptr_t)&t, &got) || got != 8) return 0;
+#else
+    memcpy(&t, (const void *)(uintptr_t)at, 8);
+#endif
     return t & 0x00fffffffffffffcull;
 }
 static uint64_t slot_hot_c(a64 *s, uint64_t A) {
