@@ -323,6 +323,7 @@ static void img_order_rebuild(void) {  /* under slot_mu, after an image is count
 /* the helper census (slot_census = 1): which instructions the helper runs, by address, so the next templates are chosen
    from what real programs execute, not from what we guess they do */
 int slot_census;
+int slot_census_shift = 24;            /* ARM2X86_SLOTS_CENSUS=<n>, 10..32: a dump every 2^n helper calls */
 #define CEN_N 4096
 static struct { uint64_t a, n; uint32_t w; } cen[CEN_N];
 void slot_census_dump(FILE *f, int top);
@@ -330,7 +331,7 @@ void slot_census_dump(FILE *f, int top);
    the log and starts over, so the log reads as what the helper ran in each stretch (an unfold, a fold) */
 static void census_hit(uint64_t A, uint32_t w) {
     static unsigned long calls;
-    if (!(__atomic_add_fetch(&calls, 1, __ATOMIC_RELAXED) & ((1ul << 24) - 1))) {
+    if (!(__atomic_add_fetch(&calls, 1, __ATOMIC_RELAXED) & ((1ul << slot_census_shift) - 1))) {
         extern FILE *a2x_errf(void);
         fprintf(a2x_errf(), "[census] after %lu helper calls:\n", calls);
         slot_census_dump(a2x_errf(), 40);
@@ -1044,6 +1045,22 @@ static int emit_fpsimd(E *e, const img_t *m, uint64_t A, uint32_t i) {
     unsigned rd = B(i, 4, 0), rn = B(i, 9, 5), rm = B(i, 20, 16);
     /* hints (NOP, YIELD, the PAC-on-LR and BTI hints): the interpreter's a64_brsys.c returns A64_NEXT for crn == 2 */
     if (B(i, 31, 22) == 0x354 && B(i, 20, 19) == 0 && B(i, 4, 0) == 0x1f && B(i, 15, 12) == 2) return K_TEMPLATE;
+    /* CLREX drops the reservation (a64_brsys.c: excl_size = 0). 12-02: the helper's second most frequent instruction in
+       an app switching tabs, after every failed exclusive loop in libobjc and libsystem */
+    if ((i & 0xfffff0ff) == 0xd503305f) {
+        op_m(e, 0, 0, 0, 0xc7, -1, 0, mb(RBX, (int32_t)offsetof(a64, excl_size))); b4(e, 0);   /* mov dword [excl_size], 0 */
+        return K_TEMPLATE;
+    }
+    /* DC ZVA Xt: zero the 64-byte line holding tbi(Xt) (a64_brsys.c: the DCZID_EL0 we report); bzero's inner loop */
+    if ((i & 0xffffffe0) == 0xd50b7420 && rd != 31) {
+        int h = opnd(e, (int)rd, 0, RCX);
+        mov_rr(e, 1, RCX, h);
+        tbi_rcx(e);
+        alu_ri(e, 4, 1, RCX, -64);                                  /* and rcx, ~63 */
+        sse_r(e, 0x66, 0, 0xef, XMM0, XMM0);                        /* pxor xmm0, xmm0 */
+        for (int k = 0; k < 4; k++) sse_m(e, 0xf3, 0x7f, XMM0, mb(RCX, 16 * k));
+        return K_TEMPLATE;
+    }
     /* the PAC data family (PACIA..XPACD, opcode <= 0x11): identity on the value, nothing written (a64_dpreg.c) */
     if (B(i, 30, 21) == 0x2d6 && !BIT(i, 29) && B(i, 20, 16) == 1 && B(i, 15, 10) <= 0x11) return K_TEMPLATE;
 
@@ -1318,6 +1335,23 @@ static int emit_simd_vimage(E *e, const img_t *m, uint64_t A, uint32_t i) {
             vst(e, (int)rd, XMM0);
             return K_TEMPLATE;
         }
+        if (U && (opc == 0x06 || opc == 0x07) && (size == 0 || (size <= 2 && slot_has_sse41()))) {   /* CMHI CMHS */
+            /* no unsigned compare in SSE: n >= m exactly when max(n, m) == n, and n > m is NOT(max(n, m) == m) */
+            static const unsigned EQ[3] = {0x74, 0x75, 0x76};
+            vld(e, XMM0, (int)rn); vld(e, XMM1, (int)rm);
+            if (opc == 0x07) {                                      /* CMHS: xmm1 = max, then n == max */
+                if (size == 0) vop(e, 0xde, XMM1, XMM0); else vop38(e, size == 1 ? 0x3e : 0x3f, XMM1, XMM0);
+                vop(e, EQ[size], XMM0, XMM1);
+            } else {                                                /* CMHI: xmm0 = max, == m, inverted */
+                if (size == 0) vop(e, 0xde, XMM0, XMM1); else vop38(e, size == 1 ? 0x3e : 0x3f, XMM0, XMM1);
+                vop(e, EQ[size], XMM0, XMM1);
+                vop(e, EQ[size], XMM1, XMM1);                       /* all ones */
+                vop(e, 0xef, XMM0, XMM1);                           /* pxor: not */
+            }
+            if (!Q) vzhi(e, XMM0);
+            vst(e, (int)rd, XMM0);
+            return K_TEMPLATE;
+        }
         if ((opc == 0x0c || opc == 0x0d) && size <= 2) {            /* SMAX SMIN UMAX UMIN */
             int mn = opc == 0x0d, op = -1, x38 = 0;
             if (size == 0 && U) op = mn ? 0xda : 0xde;              /* pminub pmaxub */
@@ -1332,6 +1366,41 @@ static int emit_simd_vimage(E *e, const img_t *m, uint64_t A, uint32_t i) {
             return K_TEMPLATE;
         }
         return -1;
+    }
+    /* Advanced SIMD across lanes: 0 Q U 01110 size 11000 opcode 10 Rn Rd. UMINV / UMAXV on bytes, by halving (the
+          string functions' "is there a zero byte" test: 12-02, the helper's most frequent instruction, in memcmp, strlen
+          and strcmp), and UMINV on halfwords (phminposuw). The result is a scalar: the rest of Vd is zero. */
+    if ((i & 0x9f3e0c00) == 0x0e300800 && U) {
+        unsigned size = B(i, 23, 22), opc = B(i, 16, 12);
+        if (size == 0 && (opc == 0x1a || opc == 0x0a)) {
+            unsigned op = opc == 0x1a ? 0xda : 0xde;                /* pminub / pmaxub */
+            if (Q) { vld(e, XMM0, (int)rn); vop(e, 0x6f, XMM1, XMM0); vsh(e, 0x73, 3, XMM1, 8); vop(e, op, XMM0, XMM1); }
+            else sse_m(e, 0xf3, 0x7e, XMM0, mb(RBX, OFF_V(rn)));    /* movq: the low 8 bytes */
+            for (unsigned sh = 4; sh; sh >>= 1) { vop(e, 0x6f, XMM1, XMM0); vsh(e, 0x73, 3, XMM1, sh); vop(e, op, XMM0, XMM1); }
+            sse_r(e, 0x66, 0, 0x7e, XMM0, RAX);                     /* movd eax, xmm0 */
+            b1(e, 0x0f); b1(e, 0xb6); b1(e, 0xc0);                  /* movzx eax, al */
+            v_set_gp(e, (int)rd, RAX);
+            return K_TEMPLATE;
+        }
+        if (size == 1 && opc == 0x1a && Q && slot_has_sse41()) {    /* UMINV .8H */
+            vld(e, XMM0, (int)rn); vop38(e, 0x41, XMM0, XMM0);      /* phminposuw: the minimum in word 0 */
+            sse_r(e, 0x66, 0, 0x7e, XMM0, RAX);
+            b1(e, 0x0f); b1(e, 0xb7); b1(e, 0xc0);                  /* movzx eax, ax */
+            v_set_gp(e, (int)rd, RAX);
+            return K_TEMPLATE;
+        }
+        return -1;
+    }
+    /* LDR (literal) to St / Dt / Qt: opc 0 1 2, the address A + imm19 * 4; the rest of the register zero */
+    if ((i & 0x3f000000) == 0x1c000000 && B(i, 31, 30) != 3) {
+        int64_t imm = (int64_t)((int32_t)(B(i, 23, 5) << 13) >> 13) * 4;
+        unsigned opc = B(i, 31, 30);
+        mov_ri(e, RAX, A + (uint64_t)imm);
+        if (opc == 2) sse_m(e, 0xf3, 0x6f, XMM0, mb(RAX, 0));        /* movdqu */
+        else if (opc == 1) sse_m(e, 0xf3, 0x7e, XMM0, mb(RAX, 0));   /* movq */
+        else sse_m(e, 0x66, 0x6e, XMM0, mb(RAX, 0));                 /* movd */
+        vst(e, (int)rd, XMM0);
+        return K_TEMPLATE;
     }
     /* Advanced SIMD load/store single structure, one register: LD1 / ST1 {Vt.T}[idx], LD1R; no offset (bits 29:23 =
        0011010, Rm = 0) or post-index (0011011: by the transfer size when Rm = 31, else by Xm) */

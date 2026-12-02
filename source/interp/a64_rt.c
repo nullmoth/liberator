@@ -215,6 +215,8 @@ static void a2x_slots_init(void) {
     if (slot_lazy && !o) slot_opt &= ~OPT_RSP;
     if (on) fprintf(a2x_errf(), "[slots] on%s, options %d, %d code sections noted\n", slot_lazy ? " (lazy)" : "", slot_opt, a2x_nsr);
     slot_census = getenv("ARM2X86_SLOTS_CENSUS") != 0;
+    { extern int slot_census_shift; const char *c = getenv("ARM2X86_SLOTS_CENSUS");
+      if (c && atoi(c) >= 10 && atoi(c) <= 32) slot_census_shift = atoi(c); }
     /* ARM2X86_SLOTS_FORCE=<lo>-<hi> (hex): those instructions' templates replaced by the helper, to find a wrong one
        by halves (with ARM2X86_SLOTS_LEARN=0: a learned skill emits its own copies) */
     { const char *fr = getenv("ARM2X86_SLOTS_FORCE");
