@@ -2559,6 +2559,15 @@ int slot_consolidate(uint64_t fb, uint64_t fl, const uint64_t *exec, int control
     pthread_mutex_unlock(&slot_mu);
     return r;
 }
+/* A SKILL TAKES ITS ROOM AT THE WORST CASE (96 bytes an instruction, 8 KB of stubs, whole pages) and gives back what
+      it did not write. Music, 12-02: every failed skill (347 of 2794) was a full room, 1 MB holding ~85 of them at
+      12 KB each while each wrote a few. The room is writable and executable throughout and nothing jumps into a skill
+      before its entry is patched, so the next one can start right after the last byte of this one. */
+static void room_back(const img_t *m, uint8_t *p0, size_t sz, uint8_t *used) {
+    img_t *mw = (img_t *)m;
+    if (!m->lazy || !p0 || mw->scur != p0 + sz) return;                 /* not the room's, or not its last taker */
+    mw->scur = p0 + (((size_t)(used - p0) + 63) & ~(size_t)63);
+}
 static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int control_break, struct slot_skill *rep, int live) {
     const img_t *m = img_find(fb);
     if (!m || fb + fl > m->tb + m->tlen || (fb & 3) || (fl & 3)) return -1;
@@ -2620,7 +2629,7 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
         img_t *mw = (img_t *)m;
         sz = (sz + 4095) & ~(size_t)4095;
         p = (size_t)(mw->send - mw->scur) >= sz ? mw->scur : 0;
-        if (p) mw->scur += sz;
+        if (p) mw->scur += sz;                                          /* the unused tail is given back below */
     } else p = code_alloc(sz);
     p0 = p;
     if (!p) return -2;
@@ -2640,7 +2649,7 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
                 int seen = 0; for (size_t j = 0; j < nu; j++) if (u[j] == f[k].t) seen = 1;
                 if (!seen) { if (nu == 256) over = 1; else u[nu++] = f[k].t; }
             }
-        if (over) { free(f); free(lin); free(lout); free(label); free(off); free(fo); free(fi); free(nf); return -4; }
+        if (over) { room_back(m, p0, sz, p0); free(f); free(lin); free(lout); free(label); free(off); free(fo); free(fi); free(nf); return -4; }
     }
     SK_NOUT = 0;
     for (size_t k = 0; k < n; k++)                                       /* direct branches that leave the function */
@@ -2660,7 +2669,7 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
     for (int pass = 0; pass < 2; pass++) {
         uint64_t at = 0;
         for (size_t k = 0; k < n; k++) {
-            if (pass == 1 && at != off[k]) { X.tgt = 0; memset(&X, 0, sizeof X); return -3; }
+            if (pass == 1 && at != off[k]) { X.tgt = 0; memset(&X, 0, sizeof X); room_back(m, p0, sz, p0); return -3; }
             off[k] = at;
             X.fuse_out = fo[k]; X.fuse_in = fi[k]; X.noflag = nf[k];
             E b; b.n = 0; b.va = SK_BASE + at;
@@ -2682,6 +2691,7 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
         }
         fclose(df);
     }
+    uint8_t *used = p + off[n] + 8;                                     /* the body and its closing jmp */
     if (live) {
         /* every patchable way in (branch target, return point) now leads into the skill at that instruction */
         uint8_t *tp = p + off[n] + 8;
@@ -2705,6 +2715,7 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
             np++;
         }
         LST.patched += (uint64_t)np;
+        used = tp;
         if (mapf()) { for (size_t k = 0; k <= n; k++) fprintf(mapf(), "S %llx %llx\n", (unsigned long long)(SK_BASE + off[k]), (unsigned long long)(fb + 4 * k)); fflush(mapf()); }
         (void)ep; (void)entry;
     } else {
@@ -2720,6 +2731,7 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
         rep->slot_bytes = (int)(n * SLOT); rep->nmapped = sk.map.n;
         for (int i = 0; i < sk.map.n && i < 16; i++) rep->mapped[i] = sk.map.g[i];
     }
+    room_back(m, p0, sz, used);
     (void)p0; free(f); free(lin); free(lout); free(label); free(fo); free(fi); free(nf); if (live) free(off);
     /* off is kept: skill_tgt is only used while emitting, but keep it simple */
     return 0;
@@ -2733,7 +2745,7 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
 static void learn_fn(img_t *m, uint64_t lo, uint64_t hi, uint64_t hotk, int uniform) {
     if (lo < m->tb) lo = m->tb;
     if (hi > m->tb + m->tlen) hi = m->tb + m->tlen;
-    if (hi <= lo || (lo & 3) || (hi & 3)) { LST.nobounds++; return; }
+    if (hi <= lo || (lo & 3) || (hi & 3)) { LST.nobounds++; LST.nb[2]++; return; }
     size_t k0 = (lo - m->tb) / 4, n = (hi - lo) / 4;
     if (n > 16384) { LST.toobig++; for (size_t k = 0; k < n; k++) if (m->cnt) m->cnt[k0 + k] = CNT_NEVER; return; }
     uint64_t *ex = calloc(n, sizeof *ex);
@@ -2751,7 +2763,7 @@ static void learn_fn(img_t *m, uint64_t lo, uint64_t hi, uint64_t hotk, int unif
     if (m->cnt) for (size_t j = 0; j < n; j++) m->cnt[k0 + j] = CNT_NEVER;
     int rc = consolidate_in(lo, hi - lo, ex, 0, 0, 1);
     free(ex);
-    if (rc) LST.failed++; else { LST.skills++; slot_learned_ring[slot_learned_n++ & 15] = lo; crash_note(); }
+    if (rc) { LST.failed++; LST.why[(-rc) & 7]++; } else { LST.skills++; slot_learned_ring[slot_learned_n++ & 15] = lo; crash_note(); }
 }
 /* functions already learned (each once): a small open-addressed set keyed by start */
 static uint64_t LEARNED[1 << 14];
@@ -2761,6 +2773,20 @@ static int learned_at(uint64_t lo) {
         if (!LEARNED[h]) { LEARNED[h] = lo; return 0; }
     }
     return 1;                                                            /* the set is full: learn nothing more */
+}
+/* where an import stub goes: adrp x16 + ldr x16 [x16, #off] + br x16 (through its pointer), or adrp + add + br (the
+   cache's direct form); 0 = not a stub. A hot call into another image arrives at its stub, outside every function. */
+static uint64_t stub_target(uint64_t a) {
+    uint32_t w0 = slot_word(a), w1 = slot_word(a + 4), w2 = slot_word(a + 8);
+    if ((w0 & 0x9f000000) != 0x90000000 || (w2 & 0xfffffc1f) != 0xd61f0000) return 0;
+    unsigned r = w0 & 31;
+    if (((w1 >> 5) & 31) != r || (w1 & 31) != r || ((w2 >> 5) & 31) != r) return 0;
+    int64_t pg = (int64_t)((int32_t)((((w0 >> 29) & 3) | (((w0 >> 5) & 0x7ffff) << 2)) << 11) >> 11);
+    uint64_t page = (a & ~0xfffull) + ((uint64_t)pg << 12);
+    if ((w1 & 0xffc00000) == 0x91000000) return page + ((w1 >> 10) & 0xfff);
+    if ((w1 & 0xffc00000) != 0xf9400000) return 0;
+    uint64_t t; memcpy(&t, (const void *)(uintptr_t)(page + ((w1 >> 10) & 0xfff) * 8), 8);
+    return t & 0x00fffffffffffffcull;
 }
 static uint64_t slot_hot_c(a64 *s, uint64_t A) {
     (void)s;
@@ -2773,8 +2799,14 @@ static uint64_t slot_hot_c(a64 *s, uint64_t A) {
         uint64_t lo, hi;
         int call; uint64_t t = direct_target(A, slot_word(A), &call);
         uint64_t at = (m->lab[k] & 4) ? t : A;                          /* a hot call site: learn the callee */
-        if (slot_func_bounds && !slot_func_bounds(at, &lo, &hi) && !learned_at(lo)) learn_fn(m, lo, hi, (m->lab[k] & 4) ? (uint64_t)-1 : k, 0);
-        else LST.nobounds++;
+        int nb = !slot_func_bounds || slot_func_bounds(at, &lo, &hi) ? 0 : learned_at(lo) ? 1 : -1;
+        img_t *mc = m;
+        uint64_t st;
+        if (!nb && (m->lab[k] & 4) && (at - m->tb) < m->tlen && (st = stub_target(at)) && (mc = img_find_w(st)) && mc->cnt &&
+            !slot_func_bounds(st, &lo, &hi))
+            nb = learned_at(lo) ? 1 : -1;                               /* the callee, in its own image */
+        if (nb < 0) learn_fn(mc, lo, hi, (m->lab[k] & 4) ? (uint64_t)-1 : k, 0);
+        else { LST.nobounds++; LST.nb[nb == 0 && (m->lab[k] & 4) && (at - m->tb) < m->tlen ? 3 : nb]++; }
     }
     pthread_mutex_unlock(&slot_mu);
     return 0;

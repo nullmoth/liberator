@@ -206,6 +206,9 @@ static void a2x_slots_init(void) {
           char b[1024]; snprintf(b, sizeof b, "%s", fl);
           for (char *sv = 0, *t = strtok_r(b, ",", &sv); t; t = strtok_r(0, ",", &sv))
               if (t[0] && strstr(me, t)) { on = 1; slot_lazy = 1; a2x_sl_lo = 0x100000000ul; a2x_sl_hi = 0x400000000ul; break; }
+          /* the images here are the guest's own (dyld_sim mapped them): their bounds come from guest_load.c */
+          { extern int a2x_fg_func_bounds(uint64_t, uint64_t *, uint64_t *);
+            if (slot_learn && on) slot_func_bounds = a2x_fg_func_bounds; }
           slot_eager = getenv("A2X_FG_SLOTS_EAGER") != 0;
       } }
     /* LAZY SLOTS RUN ON THE HOST STACK. With OPT_RSP the guest sp is the host rsp inside slots, so the fault that converts
@@ -268,6 +271,12 @@ static uint64_t a2x_slots_try(a64 *s) {
     pthread_mutex_unlock(&a2x_slots_mu);
     return slot_run(s);
 }
+static void a2x_slots_report(void);
+static void *a2x_slots_report_loop(void *arg) {
+    int sec = *(int *)arg;
+    for (;;) { sleep((unsigned)sec); a2x_slots_report(); }
+    return 0;
+}
 static void a2x_slots_report(void) {
     struct slot_stats t; slot_stats_get(&t);
     fprintf(a2x_errf(), "[slots] runs %llu helper %llu lookups %llu | slots: template %llu helper %llu exit %llu overflow %llu\n",
@@ -279,7 +288,12 @@ static void a2x_slots_report(void) {
     { struct slot_learnst L; slot_learn_stats(&L);
       fprintf(a2x_errf(), "[slots] learning: hot %llu skills %llu failed %llu no-bounds %llu too-big %llu labels patched %llu\n",
               (unsigned long long)L.hot, (unsigned long long)L.skills, (unsigned long long)L.failed,
-              (unsigned long long)L.nobounds, (unsigned long long)L.toobig, (unsigned long long)L.patched); }
+              (unsigned long long)L.nobounds, (unsigned long long)L.toobig, (unsigned long long)L.patched);
+      if (L.nobounds) fprintf(a2x_errf(), "[slots] no bounds: %llu none, %llu learned already, %llu outside the image, %llu calls to a stub\n",
+                              (unsigned long long)L.nb[0], (unsigned long long)L.nb[1], (unsigned long long)L.nb[2], (unsigned long long)L.nb[3]);
+      if (L.failed) fprintf(a2x_errf(), "[slots] failed by code: -1 %llu -2 %llu -3 %llu -4 %llu other %llu\n",
+                            (unsigned long long)L.why[1], (unsigned long long)L.why[2], (unsigned long long)L.why[3],
+                            (unsigned long long)L.why[4], (unsigned long long)(L.why[0] + L.why[5] + L.why[6] + L.why[7])); }
     if (slot_census) slot_census_dump(a2x_errf(), 40);
 }
 #endif
@@ -646,7 +660,18 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
     static pthread_once_t slots_once = PTHREAD_ONCE_INIT;
     pthread_once(&slots_once, a2x_slots_init);
     static int slots_rep = -1;
-    if (slots_rep < 0) { slots_rep = getenv("ARM2X86_SLOTS_STATS") ? 1 : 0; if (slots_rep) atexit(a2x_slots_report); }
+    if (slots_rep < 0) {
+        const char *sv = getenv("ARM2X86_SLOTS_STATS");
+        slots_rep = sv ? 1 : 0;
+        if (slots_rep) atexit(a2x_slots_report);
+        /* ARM2X86_SLOTS_STATS=<seconds> (2 or more): the same report every that many seconds too, from a host thread of
+           its own (it runs no guest code), for a process that is killed rather than exiting */
+        static int every; every = sv ? atoi(sv) : 0;
+        if (every >= 2) {
+            pthread_t th;
+            if (!pthread_create(&th, 0, a2x_slots_report_loop, &every)) pthread_detach(th);
+        }
+    }
     const int slots = a2x_slots_on > 0 && tsteps_l <= 0 && !nwatch;   /* the step trace and the watch see every instruction */
     unsigned long slot_skip = 1;                                      /* the pc the interpreter must run next (never a real pc) */
 #endif

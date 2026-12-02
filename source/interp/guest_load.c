@@ -173,6 +173,70 @@ int a2x_fg_code_range(unsigned long pc, unsigned long *lo, unsigned long *hi) {
     }
     return 0;
 }
+/* FUNCTION BOUNDS FOR THE SLOT LEARNER (a64slot.c learns the function a hot loop is in). host.c's list holds only
+      the images the host loaded itself, which in full-guest mode is none: every hot loop in the simulator came back
+      "no bounds" (Music, 12-02: hot 11800, skills 0, no-bounds 11800). The image's own LC_FUNCTION_STARTS is read
+      from its mapped __LINKEDIT the first time one of its loops gets hot; the list is deltas, so it comes out sorted. */
+struct fbimg { unsigned long lo, hi, tlo, thi; unsigned n; unsigned long *a; };   /* tlo/thi: its __text section */
+static struct fbimg g_fb[512];
+static int g_nfb;
+static pthread_mutex_t g_fbmu = PTHREAD_MUTEX_INITIALIZER;
+static void fb_load(struct fbimg *f) {
+    const struct mach_header_64 *m = (const void *)f->lo;
+    if (!fg_readable(f->lo, sizeof *m) || m->magic != 0xfeedfacf || !fg_readable(f->lo, sizeof *m + m->sizeofcmds)) return;
+    const struct segment_command_64 *text = 0, *le = 0;
+    const struct linkedit_data_command *fs = 0;
+    const unsigned char *lc = (const unsigned char *)(m + 1);
+    for (uint32_t c = 0; c < m->ncmds; c++, lc += ((const struct load_command *)lc)->cmdsize) {
+        const struct load_command *l = (const void *)lc;
+        if (l->cmd == LC_SEGMENT_64) {
+            const struct segment_command_64 *sg = (const void *)lc;
+            if (!strcmp(sg->segname, "__TEXT")) {
+                text = sg;
+                const struct section_64 *sc = (const void *)(sg + 1);
+                for (uint32_t k = 0; k < sg->nsects; k++)
+                    if (!strcmp(sc[k].sectname, "__text")) { f->tlo = (unsigned long)sc[k].addr; f->thi = f->tlo + (unsigned long)sc[k].size; }
+            } else if (!strcmp(sg->segname, "__LINKEDIT")) le = sg;
+        } else if (l->cmd == LC_FUNCTION_STARTS) fs = (const void *)lc;
+    }
+    if (!text || !le || !fs || !fs->datasize) return;
+    unsigned long slide = f->lo - (unsigned long)text->vmaddr;
+    if (f->thi) f->tlo += slide, f->thi += slide; else f->tlo = f->lo, f->thi = f->hi;
+    unsigned long p = (unsigned long)le->vmaddr + slide + fs->dataoff - (unsigned long)le->fileoff;
+    if (!fg_readable(p, fs->datasize)) return;
+    const unsigned char *q = (const void *)p, *e = q + fs->datasize;
+    unsigned cap = 1024, n = 0;
+    unsigned long *a = malloc(cap * sizeof *a), at = f->lo;
+    while (a && q < e && *q) {
+        unsigned long d = 0; int sh = 0;
+        do d |= (unsigned long)(*q & 0x7f) << sh, sh += 7; while ((*q++ & 0x80) && q < e);
+        at += d;
+        if (n == cap) { unsigned long *b = realloc(a, (cap *= 2) * sizeof *a); if (!b) { free(a); a = 0; break; } a = b; }
+        a[n++] = at;
+    }
+    f->a = a; f->n = a ? n : 0;
+}
+/* [lo, hi) = the function holding a: the last start <= a and the next one (the end of __text for the last). An
+   address outside __text is no function's: a stub, or __TEXT's constants, which the last function would swallow. */
+int a2x_fg_func_bounds(uint64_t a, uint64_t *flo, uint64_t *fhi) {
+    unsigned long lo, hi;
+    if (!a2x_fg_code_range(a, &lo, &hi)) return -1;
+    struct fbimg *f = 0;
+    pthread_mutex_lock(&g_fbmu);
+    for (int i = 0; i < g_nfb; i++) if (g_fb[i].lo == lo) { f = &g_fb[i]; break; }
+    if (!f && g_nfb < 512) {
+        f = &g_fb[g_nfb++]; f->lo = lo; f->hi = hi; fb_load(f);
+        T("slots: %u function starts in 0x%lx-0x%lx\n", f->n, lo, hi);
+    }
+    pthread_mutex_unlock(&g_fbmu);
+    if (!f || !f->n || a < f->tlo || a >= f->thi) return -1;
+    unsigned b = 0, c = f->n;
+    while (b < c) { unsigned mid = (b + c) / 2; if (f->a[mid] <= a) b = mid + 1; else c = mid; }
+    if (!b) return -1;
+    *flo = f->a[b - 1];
+    *fhi = b < f->n && f->a[b] < f->thi ? f->a[b] : f->thi;
+    return 0;
+}
 static char g_program[1024];
 const char *a2x_fg_program(void) { return g_program[0] ? g_program : 0; }
 static unsigned long map_image(const char *path, unsigned long slide, unsigned long *vmlo, unsigned long *vmhi) {
