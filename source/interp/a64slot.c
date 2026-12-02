@@ -2151,6 +2151,7 @@ static int place_insn(img_t *m, uint64_t A, uint32_t insn) {
     else if (k2 == K_EXIT) { o.n = opre; emit_exit(&o, m, A); fall2 = 0; }
     if (fall2) jmp_to(&o, (uint64_t)(uintptr_t)slot + SLOT);
     memcpy(ovf, o.buf, (size_t)o.n);
+    if (mapf()) fprintf(mapf(), "O %llx %llx %x %08x\n", (unsigned long long)(uintptr_t)ovf, (unsigned long long)A, o.n, insn);
     E j; j.n = 0; j.va = (uint64_t)(uintptr_t)slot;
     emit_label_nop(&j, m, A);
     jmp_to(&j, (uint64_t)(uintptr_t)ovf);
