@@ -2004,6 +2004,48 @@ static int emit_insn(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall) {
         ZXD = sz < 2; gst(e, (int)rm, RAX, sz == 3, 0);
         return K_TEMPLATE;
     }
+    /* CASP CASPA CASPL CASPAL: 0 sz 001000 0 L 1 Rs o0 11111 Rn Rt, Rs and Rt even (12-02: the helper's most frequent
+       instruction left in an app switching tabs, the Swift runtime's). The old pair goes to Rs, Rs+1 either way, as the
+       interpreter's a64_casp does. 64-bit: lock cmpxchg16b compares rdx:rax and writes rcx:rbx, and rbx is the state:
+       the new low word rides the stack while rbx is lent out, the address is in rsi (saved); a misaligned pair (which the
+       architecture faults and cmpxchg16b would too) goes to the helper. 32-bit: one 8-byte lock cmpxchg. */
+    if (!BIT(i, 31) && B(i, 29, 23) == 0x10 && BIT(i, 21) && B(i, 14, 10) == 0x1f && !(rm & 1) && !(rd & 1) && rm < 30 && rd < 30) {
+        unsigned rs = rm, rt = rd;
+        if (BIT(i, 30)) {
+            b1(e, 0x56);                                            /* push rsi */
+            gld(e, RAX, (int)rs, 0); gld(e, RDX, (int)rs + 1, 0); gld(e, RCX, (int)rt + 1, 0);
+            int ht = CM->g2h[rt];
+            if (ht >= 0) { rex(e, 0, 0, 0, ht, 0); b1(e, 0x50 + ((unsigned)ht & 7)); }   /* push Xt */
+            else op_m(e, 0, 0, 0, 0xff, -1, 6, mb(RBX, goff((int)rt)));                  /* push qword [Xt] */
+            gld(e, RSI, (int)rn, 1);
+            if (tbi_base((int)rn)) { sh_ri(e, 4, 1, RSI, 8); sh_ri(e, 5, 1, RSI, 8); }
+            b1(e, 0xf7); b1(e, 0xc6); b4(e, 15);                    /* test esi, 15 */
+            int jmis = jcc8(e, 5);
+            b1(e, 0x53);                                            /* push rbx */
+            ld64(e, RBX, mb(RSP, 8));                               /* rbx = Xt */
+            b1(e, 0xf0); b1(e, 0x48); b1(e, 0x0f); b1(e, 0xc7); b1(e, 0x0e);   /* lock cmpxchg16b [rsi] */
+            b1(e, 0x5b);                                            /* pop rbx: the state again */
+            alu_ri(e, 0, 1, RSP, 8);                                /* Xt off the stack */
+            b1(e, 0x5e);                                            /* pop rsi */
+            gst(e, (int)rs, RAX, 1, 0); gst(e, (int)rs + 1, RDX, 1, 0);
+            int jd = jcc8(e, -1);
+            fix8(e, jmis);
+            alu_ri(e, 0, 1, RSP, 8); b1(e, 0x5e);                   /* the same stack, then the interpreter's way */
+            emit_helper_call(e, m, A);
+            fix8(e, jd);
+            return K_TEMPLATE;
+        }
+        gld(e, RAX, (int)rs, 0); mov_rr(e, 0, RAX, RAX);           /* expected: Ws | Ws+1 << 32 */
+        gld(e, RCX, (int)rs + 1, 0); sh_ri(e, 4, 1, RCX, 32); alu_rr(e, 0x09, 1, RAX, RCX);
+        gld(e, RDX, (int)rt, 0); mov_rr(e, 0, RDX, RDX);           /* new: Wt | Wt+1 << 32 */
+        gld(e, RCX, (int)rt + 1, 0); sh_ri(e, 4, 1, RCX, 32); alu_rr(e, 0x09, 1, RDX, RCX);
+        gld(e, RCX, (int)rn, 1);
+        if (tbi_base((int)rn)) tbi_rcx(e);
+        b1(e, 0xf0); op_m(e, 0, 1, 0, 0x0f, 0xb1, RDX, mb(RCX, 0));   /* lock cmpxchg [rcx], rdx */
+        mov_rr(e, 1, RDX, RAX); sh_ri(e, 5, 1, RDX, 32);
+        gst(e, (int)rs, RAX, 0, 0); gst(e, (int)rs + 1, RDX, 0, 0);
+        return K_TEMPLATE;
+    }
     if (B(i, 29, 27) == 0x07 && !BIT(i, 26) && B(i, 25, 24) == 0 && BIT(i, 21) && B(i, 11, 10) == 0 && B(i, 14, 12) == 0) {
         unsigned sz = B(i, 31, 30); int swp = (int)BIT(i, 15);    /* LDADD (and STADD: Rt = zr) / SWP, every size */
         gld(e, RCX, (int)rn, 1);
