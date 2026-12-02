@@ -1274,6 +1274,11 @@ static int slot_has_sse42(void) {
     if (v < 0) { unsigned a = 1, b, c, d; __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d) : "c"(0)); v = (c >> 20) & 1; }
     return v;
 }
+static int slot_has_f16c(void) {
+    static int v = -1;
+    if (v < 0) { unsigned a = 1, b, c, d; __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d) : "c"(0)); v = ((c >> 29) & 1) && slot_has_fma(); }
+    return v;
+}
 /* VEX.128.66.0F38 op (FMA3 "231": d = s1 * s2 +/- d), xmm0..xmm7 only; W = 1 doubles, 0 singles */
 static void vfma(E *e, unsigned op, int W, int d, int s1, int s2) {
     b1(e, 0xc4); b1(e, 0xe2); b1(e, (W ? 0x80u : 0) | ((~(unsigned)s1 & 15) << 3) | 1); b1(e, op); b1(e, 0xc0 | (unsigned)d << 3 | (unsigned)s2);
@@ -1354,6 +1359,24 @@ static int emit_simd_vimage(E *e, const img_t *m, uint64_t A, uint32_t i) {
         /* three same, floating point: 0 Q U 01110 E sz 1 Rm opcode 1 Rn Rd (E = bit 23). FADD FSUB FMUL, FCMEQ FCMGE FCMGT */
         if ((i & 0x9f200400) == 0x0e200400 && (Q || !sz)) {
             unsigned E = BIT(i, 23), opc = B(i, 15, 11), pfx = sz ? 0x66 : 0;
+            if (opc == 0x18 && !U) {                                 /* FMAXNM (E0) FMINNM (E1), no NaN in either input */
+                /* where the inputs are equal (the zeros of both signs among them) the result is their bits ANDed (max:
+                   +0 if either is +0) or ORed (min: -0 if either is -0); elsewhere maxpd / minpd */
+                vld(e, 0, (int)rn); vld(e, 1, (int)rm);
+                vop(e, 0x6f, 3, 0); sse_r(e, pfx, 0, 0xc2, 3, 1); b1(e, 3);   /* unordered(n, m) */
+                sse_r(e, pfx, 0, 0x50, RAX, 3); alu_rr(e, 0x85, 0, RAX, RAX);
+                int jn = jcc8(e, 5);
+                vop(e, 0x6f, 2, 0); sse_r(e, pfx, 0, E ? 0x5d : 0x5f, 2, 1);  /* min / max */
+                vop(e, 0x6f, 3, 0); sse_r(e, pfx, 0, 0xc2, 3, 1); b1(e, 0);   /* equal */
+                vop(e, 0x6f, 4, 0); sse_r(e, pfx, 0, E ? 0x56 : 0x54, 4, 1);  /* or / and */
+                sse_r(e, pfx, 0, 0x54, 4, 3);                                 /* where equal */
+                sse_r(e, pfx, 0, 0x55, 3, 2);                                 /* andn: elsewhere */
+                sse_r(e, pfx, 0, 0x56, 4, 3);
+                if (!Q) vzhi(e, 4);
+                vst(e, (int)rd, 4);
+                slow_tail(e, m, A, jn);
+                return K_TEMPLATE;
+            }
             if (opc == 0x1a || (opc == 0x1b && U && !E)) {           /* FADD (U0 E0) FSUB (U0 E1) FMUL (U1 E0) */
                 unsigned op = opc == 0x1b ? 0x59 : E ? 0x5c : 0x58;
                 if (opc == 0x1a && U) return -1;                      /* FADDP / FABD */
@@ -1398,6 +1421,113 @@ static int emit_simd_vimage(E *e, const img_t *m, uint64_t A, uint32_t i) {
             return K_TEMPLATE;
         }
         #undef NANCHK
+    }
+    /* MORE OF THE COMPOSITOR'S FORMS (12-02, backboardd's census after the floating-point templates: SXTL .2D 11%,
+       CMLE / CMEQ #0 .2S 14%, UMAXP .2S 7%, UCVTF 6%, FCVTL 5%, ZIP1 / ZIP2 .2D 7%, MVN, FNEG, the element MOV) */
+    {
+        int sse41 = slot_has_sse41();
+        /* SXTL UXTL (SSHLL USHLL) .2D from .2S, and the 2 forms: pmovsxdq / pmovzxdq, then the shift */
+        if ((i & 0x9f80fc00) == 0x0f00a400 && B(i, 22, 21) == 1 && sse41) {
+            unsigned sh = B(i, 20, 16);
+            vld(e, 0, (int)rn);
+            if (Q) vsh(e, 0x73, 3, 0, 8);
+            vop38(e, U ? 0x35 : 0x25, 0, 0);
+            if (sh) vsh(e, 0x73, 6, 0, sh);                         /* psllq */
+            vst(e, (int)rd, 0);
+            return K_TEMPLATE;
+        }
+        /* two-register miscellaneous, integer: CMGT CMGE #0 (01000), CMEQ CMLE #0 (01001), CMLT #0 (01010), MVN (00101 U1 size 0) */
+        if ((i & 0x9f3e0c00) == 0x0e200800) {
+            unsigned size = B(i, 23, 22), op = B(i, 16, 12);
+            if ((op == 0x08 || op == 0x09 || (op == 0x0a && !U)) && (Q || size < 3) && (size < 3 || slot_has_sse42())) {
+                static const unsigned GT[3] = {0x64, 0x65, 0x66}, EQ[3] = {0x74, 0x75, 0x76};
+                vld(e, 0, (int)rn); vop(e, 0xef, 1, 1);             /* xmm1 = 0 */
+                #define GTQ(d, s) (size == 3 ? (b1(e, 0x66), b1(e, 0x0f), b1(e, 0x38), b1(e, 0x37), b1(e, 0xc0 | (d) << 3 | (s))) : vop(e, GT[size], d, s))
+                #define EQQ(d, s) (size == 3 ? (b1(e, 0x66), b1(e, 0x0f), b1(e, 0x38), b1(e, 0x29), b1(e, 0xc0 | (d) << 3 | (s))) : vop(e, EQ[size], d, s))
+                int res = 0;
+                if (op == 0x08 && !U) GTQ(0, 1);                                    /* n > 0 */
+                else if (op == 0x08) { GTQ(1, 0); vop(e, 0x76, 2, 2); vop(e, 0xef, 1, 2); res = 1; }   /* NOT(0 > n) */
+                else if (op == 0x09 && !U) EQQ(0, 1);                               /* n == 0 */
+                else if (op == 0x09) { GTQ(0, 1); vop(e, 0x76, 2, 2); vop(e, 0xef, 0, 2); }           /* NOT(n > 0) */
+                else { GTQ(1, 0); res = 1; }                                        /* 0 > n */
+                #undef GTQ
+                #undef EQQ
+                if (!Q) vzhi(e, res);
+                vst(e, (int)rd, res);
+                return K_TEMPLATE;
+            }
+            if (op == 0x05 && U && size == 0) {                     /* MVN (NOT) */
+                vld(e, 0, (int)rn); vop(e, 0x76, 1, 1); vop(e, 0xef, 0, 1);
+                if (!Q) vzhi(e, 0);
+                vst(e, (int)rd, 0);
+                return K_TEMPLATE;
+            }
+            /* FABS (U0) FNEG (U1) vector, opcode 01111 with size<1> set: the sign bits, as the interpreter's */
+            if (op == 0x0f && BIT(i, 23) && (Q || !BIT(i, 22))) {
+                unsigned dbl = BIT(i, 22);
+                vld(e, 0, (int)rn); vop(e, 0x76, 1, 1); vsh(e, dbl ? 0x73 : 0x72, 6, 1, dbl ? 63 : 31);
+                if (U) { vop(e, 0xef, 0, 1); if (!Q) vzhi(e, 0); vst(e, (int)rd, 0); }
+                else { vop(e, 0xdf, 1, 0); if (!Q) vzhi(e, 1); vst(e, (int)rd, 1); }   /* pandn: n without the signs */
+                return K_TEMPLATE;
+            }
+            /* FCVTL / FCVTL2: half to single (vcvtph2ps, F16C), single to double (cvtps2pd) */
+            if (op == 0x17 && !U && !BIT(i, 23) && (BIT(i, 22) || slot_has_f16c())) {
+                sse_m(e, 0xf3, 0x7e, 0, mb(RBX, OFF_V(rn) + (Q ? 8 : 0)));   /* movq: the half used */
+                if (BIT(i, 22)) sse_r(e, 0, 0, 0x5a, 0, 0);                  /* cvtps2pd */
+                else { b1(e, 0xc4); b1(e, 0xe2); b1(e, 0x79); b1(e, 0x13); b1(e, 0xc0); }   /* vcvtph2ps xmm0, xmm0 */
+                /* a NaN to the helper: the architecture's NaN out of a conversion is not x86's */
+                unsigned pd = BIT(i, 22) ? 0x66 : 0;
+                vop(e, 0x6f, 3, 0); sse_r(e, pd, 0, 0xc2, 3, 0); b1(e, 3); sse_r(e, pd, 0, 0x50, RAX, 3);
+                alu_rr(e, 0x85, 0, RAX, RAX);
+                int jn = jcc8(e, 5);
+                vst(e, (int)rd, 0);
+                slow_tail(e, m, A, jn);
+                return K_TEMPLATE;
+            }
+        }
+        /* UMAXP UMINP SMAXP SMINP .2S / .4S (three same, opcodes 10100 10101): the evens against the odds */
+        if (!BIT(i, 31) && B(i, 28, 24) == 0x0e && BIT(i, 21) && BIT(i, 10) && B(i, 23, 22) == 2 &&
+            (B(i, 15, 11) == 0x14 || B(i, 15, 11) == 0x15) && sse41) {
+            int mn = B(i, 15, 11) == 0x15;
+            unsigned op = U ? (mn ? 0x3b : 0x3f) : (mn ? 0x39 : 0x3d);
+            vld(e, 0, (int)rn); vld(e, 1, (int)rm);
+            if (Q) { vop(e, 0x6f, 2, 0); sse_r(e, 0, 0, 0xc6, 0, 1); b1(e, 0x88); sse_r(e, 0, 0, 0xc6, 2, 1); b1(e, 0xdd); }
+            else { vop(e, 0x6c, 0, 1); vop(e, 0x6f, 2, 0); sse_r(e, 0, 0, 0xc6, 0, 0); b1(e, 0x88); sse_r(e, 0, 0, 0xc6, 2, 2); b1(e, 0xdd); }
+            vop38(e, op, 0, 2);
+            if (!Q) vzhi(e, 0);
+            vst(e, (int)rd, 0);
+            return K_TEMPLATE;
+        }
+        /* ZIP1 ZIP2: 0 Q 0 01110 size 0 Rm 0 opc 10 Rn Rd, opc 011 / 111: the unpacks */
+        if ((i & 0xbf208c00) == 0x0e000800 && (B(i, 14, 12) == 3 || B(i, 14, 12) == 7) && (Q || B(i, 23, 22) < 3)) {
+            unsigned size = B(i, 23, 22), z2 = B(i, 14, 12) == 7;
+            static const unsigned LO[4] = {0x60, 0x61, 0x62, 0x6c}, HI[4] = {0x68, 0x69, 0x6a, 0x6d};
+            vld(e, 0, (int)rn); vld(e, 1, (int)rm);
+            if (Q) vop(e, z2 ? HI[size] : LO[size], 0, 1);
+            else { vop(e, LO[size], 0, 1); if (z2) vsh(e, 0x73, 3, 0, 8); vzhi(e, 0); }
+            vst(e, (int)rd, 0);
+            return K_TEMPLATE;
+        }
+        /* DUP (element) to a scalar, "MOV Dd, Vn.D[i]": 01011110000 imm5 000001 Rn Rd, the rest of Vd zero */
+        if ((i & 0xffe0fc00) == 0x5e000400 && B(i, 20, 16) & 15) {
+            unsigned imm5 = B(i, 20, 16), lg = imm5 & 1 ? 0 : imm5 & 2 ? 1 : imm5 & 4 ? 2 : 3, n = 1u << lg, idx = imm5 >> (lg + 1);
+            load_n(e, RAX, mb(RBX, OFF_V(rn) + (int32_t)(idx * n)), n, 0, 1);
+            v_set_gp(e, (int)rd, RAX);
+            return K_TEMPLATE;
+        }
+        /* SCVTF UCVTF (scalar, integer in a vector register): 01 U 11110 0 sz 10000 11101 10 Rn Rd. A 32-bit source
+           through a 64-bit conversion is exact; a 64-bit unsigned one with the top bit set goes to the helper */
+        if ((i & 0xdfbffc00) == 0x5e21d800) {
+            unsigned dbl = BIT(i, 22);
+            load_n(e, RAX, mb(RBX, OFF_V(rn)), dbl ? 8 : 4, !U && !dbl, 1);   /* sign- or zero-extended to 64 bits */
+            int jt = -1;
+            if (dbl && U) { alu_rr(e, 0x85, 1, RAX, RAX); jt = jcc8(e, 8); }   /* js: >= 2^63 */
+            vop(e, 0xef, 0, 0);
+            sse_r(e, dbl ? 0xf2 : 0xf3, 1, 0x2a, 0, RAX);           /* cvtsi2sd / cvtsi2ss xmm0, rax */
+            vst(e, (int)rd, 0);
+            if (jt >= 0) slow_tail(e, m, A, jt);
+            return K_TEMPLATE;
+        }
     }
     /* BSL BIT BIF: 0 Q 1 01110 size(01 10 11) 1 Rm 00011 1 Rn Rd, by xor and and: BSL d = m ^ ((n ^ m) & d),
        BIT d = d ^ ((n ^ d) & m), BIF d = d ^ ((n ^ d) & ~m) */
