@@ -259,6 +259,7 @@ static struct rmap FIXED_MAP; static int fixed_set;  /* ARM2X86_SLOTS_MAP=fixed:
 static int cr_on(void) { return CALLRET && fixed_set && !(OPT & OPT_RSP) && FIXED_MAP.g2h[30] >= 0; }
 static int cr_ok(void) { return cr_on() && !memcmp(CM->g2h, FIXED_MAP.g2h, sizeof FIXED_MAP.g2h); }
 static void remap(E *e, const struct rmap *from, const struct rmap *to);
+static uint64_t stub_target(uint64_t a);
 /* CALLRET in the stubs: pairs past CR_CAP dropped back to the base (rcx is free on the way into ijmp and icall). The
    check runs on every indirect branch: a Swift async function "returns" by tail-calling its caller's continuation
    through BR, so each of its calls leaves a pair no RET pops. */
@@ -1826,11 +1827,70 @@ static int emit_simd_vimage(E *e, const img_t *m, uint64_t A, uint32_t i) {
 
 /* Emit the code for one instruction. Returns the kind; for K_TEMPLATE the code is in e. fall = does control reach
    the end of the code (then it must continue at the next slot). */
+/* STUBFOLD (ARM2X86_SLOTS_STUBFOLD=0 turns it off): AN IMPORT STUB IN ITS OWN THREE SLOTS. adrp x16 / ldr x16, [x16, #o]
+      / br x16 cost ~40 x86 instructions (x16 through the state, the address tag stripped, then ijmp and lookj's table and
+      one shared indirect jmp): 4.7% of the Music app's main thread in the stubs themselves, most of lookj's 6% behind
+      them (12-02). The adrp's slot loads the pointer from its address (fixed at conversion) into x16; the ldr's slot
+      compares it with the callee seen at conversion and jumps straight to that callee's slot, anything else to ijmp
+      as before. The br's slot is never reached. Only where nothing branches to the ldr or the br (no label there), in
+      plain slots (not a skill), and the add form (adrp + add + br: a constant) likewise. Nothing here leaves the stub's
+      96 bytes but the jump: an earlier link through the overflow area, 100+ MB from its slot, was slower. */
+static int stubfold_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *v = getenv("ARM2X86_SLOTS_STUBFOLD"); on = !v || atoi(v) > 0; }
+    return on;
+}
+static int is_stub3(uint32_t w0, uint32_t w1, uint32_t w2) {
+    return (w0 & 0x9f00001f) == 0x90000010 && ((w1 & 0xffc003ff) == 0xf9400210 || (w1 & 0xffc003ff) == 0x91000210) &&
+           w2 == 0xd61f0200;
+}
+static int emit_stubfold(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall) {
+    if (!stubfold_on() || X.tgt || !m->lab || (OPT & OPT_RSP)) return -1;
+    uint64_t k = (A - m->tb) / 4;
+    int first;
+    if (A + 8 < m->tb + m->tlen && is_stub3(i, slot_word(A + 4), slot_word(A + 8))) first = 1;
+    else if (A - m->tb >= 4 && A + 4 < m->tb + m->tlen && is_stub3(slot_word(A - 4), i, slot_word(A + 4))) first = 0, k--;
+    else return -1;
+    if ((m->lab[k + 1] & 1) || (m->lab[k + 2] & 1)) return -1;         /* something branches into its middle */
+    uint64_t a0 = m->tb + 4 * k;
+    uint32_t w0 = slot_word(a0), w1 = slot_word(a0 + 4);
+    int64_t pg = (int64_t)((int32_t)((((w0 >> 29) & 3) | (((w0 >> 5) & 0x7ffff) << 2)) << 11) >> 11);
+    uint64_t page = (a0 & ~0xfffull) + ((uint64_t)pg << 12);
+    int got = (w1 & 0xffc00000) == 0xf9400000;
+    uint64_t at = got ? page + ((w1 >> 10) & 0xfff) * 8 : page + ((w1 >> 10) & 0xfff);
+    if (first) {                                                        /* x16 = the pointer (or the constant) */
+        if (got) { b1(e, 0x48); b1(e, 0xa1); b8(e, at); }               /* mov rax, [at] */
+        else mov_ri(e, RAX, at);
+        gst(e, 16, RAX, 1, 0);
+        return K_TEMPLATE;                                              /* on into the ldr's slot, rax = x16 */
+    }
+    if (e->n) return -1;                                                /* the slot holds it whole (30 bytes), never the overflow */
+    uint64_t t = got ? stub_target(a0) : at;                            /* the callee now */
+    const img_t *tm = t ? img_find(t) : 0;
+    uint64_t br = a0 + 8;
+    if (tm && in_img(tm, t) && !memcmp(tm->map.g2h, CM->g2h, sizeof CM->g2h) && ((img_t *)m)->ovf_end - m->ovf > 1024) {
+        img_t *mw = (img_t *)m;
+        uint8_t *cell = (uint8_t *)(((uintptr_t)mw->ovf + 7) & ~(uintptr_t)7);     /* {callee, its slot} */
+        uint64_t S = slot_of(tm, t);
+        memcpy(cell, &t, 8); memcpy(cell + 8, &S, 8);
+        mw->ovf = cell + 16;
+        op_rip(e, 1, 0x3b, RAX, (uint64_t)(uintptr_t)cell);              /* cmp rax, [callee] */
+        int miss = jcc8(e, 5);
+        int64_t d = (int64_t)(S - (ecur(e) + 5));
+        if (d == (int32_t)d) jmp_to(e, S);
+        else op_rip(e, 0, 0xff, 4, (uint64_t)(uintptr_t)cell + 8);       /* jmp [its slot] */
+        fix8(e, miss);
+    }
+    mov_ri(e, RDX, br); jmp_to(e, m->ijmp);                             /* rax = x16: the br, as it was */
+    *fall = 0;
+    return K_TEMPLATE;
+}
 static int emit_insn(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall) {
     struct a64_dec d;
     int id = a64_spec(i, &d), sf = d.sf;
     *fall = 1;
     ZXD = 0;
+    { int r = emit_stubfold(e, m, A, i, fall); if (r >= 0) return r; }
     if (OPT & OPT_INPLACE) { int n0 = e->n, r = emit_inplace(e, m, A, id, &d, i); if (r >= 0) return r; e->n = n0; }
     switch (id) {
     case A64X_ADR: {
