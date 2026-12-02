@@ -476,6 +476,58 @@ void a2x_trace_path(long num, const unsigned long *a, int failed, const unsigned
     fprintf(stderr, "[path] svc %ld on fd %ld -> %s%#lx%s\n", num, fd, failed ? "error " : "", out[0], extra);
 }
 
+/* ARM2X86_SVC_STATS=<seconds>: every that many seconds, this process's guest system calls and Mach traps by time spent
+   in them (mach_absolute_time around the call) and count, and mach_msg2's messages by id, into its log, then from zero
+   again (12-02: Music spent a fifth of its CPU in mach_msg2's kernel side while switching tabs). */
+static int svc_stats = -1;
+static uint64_t svc_every, svc_next;
+static uint64_t svc_n[1024], svc_t[1024];                /* system call num at num (< 900), Mach trap num at 1023 + num */
+static uint32_t msg_id[128]; static uint64_t msg_n[128], msg_t[128];
+static int svc_stats_on(void) {
+    if (svc_stats < 0) {
+        const char *e = getenv("ARM2X86_SVC_STATS"); int sec = e ? atoi(e) : 0;
+        svc_every = (uint64_t)(sec > 0 ? sec : 0) * 1000000000ull;
+        svc_next = mach_absolute_time() + svc_every;
+        svc_stats = sec > 0;
+    }
+    return svc_stats;
+}
+static void svc_stats_add(long num, const unsigned long *a, uint64_t dt) {
+    int k = num >= 0 ? (num < 900 ? (int)num : -1) : (num >= -123 ? 1023 + (int)num : -1);
+    if (k >= 0) { __atomic_add_fetch(&svc_n[k], 1, __ATOMIC_RELAXED); __atomic_add_fetch(&svc_t[k], dt, __ATOMIC_RELAXED); }
+    if (num == -47) {                                    /* mach_msg2: x4 = voucher | id << 32 */
+        uint32_t id = (uint32_t)(a[4] >> 32), h = (id * 2654435761u) >> 25;
+        for (int j = 0; j < 128; j++, h = (h + 1) & 127) {
+            uint32_t cur = __atomic_load_n(&msg_id[h], __ATOMIC_RELAXED);
+            if (!cur && __atomic_compare_exchange_n(&msg_id[h], &cur, id + 1, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) cur = id + 1;
+            if (cur != id + 1) continue;                 /* another id's place: the next one */
+            __atomic_add_fetch(&msg_n[h], 1, __ATOMIC_RELAXED); __atomic_add_fetch(&msg_t[h], dt, __ATOMIC_RELAXED);
+            break;
+        }
+    }
+    uint64_t now = mach_absolute_time(), due = __atomic_load_n(&svc_next, __ATOMIC_RELAXED);
+    if (now < due || !__atomic_compare_exchange_n(&svc_next, &due, now + svc_every, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) return;
+    uint64_t tn[1024], tt[1024], all = 0;
+    for (int j = 0; j < 1024; j++) { tn[j] = __atomic_exchange_n(&svc_n[j], 0, __ATOMIC_RELAXED); tt[j] = __atomic_exchange_n(&svc_t[j], 0, __ATOMIC_RELAXED); all += tt[j]; }
+    fprintf(stderr, "[svc] %.3f s in calls over the last %llu s:", all / 1e9, (unsigned long long)(svc_every / 1000000000ull));
+    for (int r = 0; r < 12; r++) {
+        int b = -1; for (int j = 0; j < 1024; j++) if (tt[j] && (b < 0 || tt[j] > tt[b])) b = j;
+        if (b < 0) break;
+        fprintf(stderr, " %s%d %llu/%.1fms", b >= 900 ? "trap " : "", b >= 900 ? 1023 - b : b, (unsigned long long)tn[b], tt[b] / 1e6);
+        tt[b] = 0;
+    }
+    fprintf(stderr, "\n[svc] mach_msg2 ids:");
+    uint64_t mn[128], mt[128]; uint32_t mi[128];
+    for (int j = 0; j < 128; j++) { mi[j] = msg_id[j]; mn[j] = __atomic_exchange_n(&msg_n[j], 0, __ATOMIC_RELAXED); mt[j] = __atomic_exchange_n(&msg_t[j], 0, __ATOMIC_RELAXED); }
+    for (int r = 0; r < 12; r++) {
+        int b = -1; for (int j = 0; j < 128; j++) if (mt[j] && (b < 0 || mt[j] > mt[b])) b = j;
+        if (b < 0) break;
+        fprintf(stderr, " %u %llu/%.1fms", mi[b] - 1, (unsigned long long)mn[b], mt[b] / 1e6);
+        mt[b] = 0;
+    }
+    fprintf(stderr, "\n");
+}
+
 void a2x_guest_svc(a64 *s) {
     /* the kernel reads the number as a 32-bit int: `mov w16, #-3` leaves x16 = 0xfffffffd, which is trap -3 */
     long num = (long)(int32_t)(uint32_t)s->x[16];
@@ -598,7 +650,9 @@ void a2x_guest_svc(a64 *s) {
             for (int k = 0; k < 14; k++) fprintf(stderr, " %08x", w[k]);
             fprintf(stderr, "\n");
         }
+        uint64_t t0 = svc_stats_on() ? mach_absolute_time() : 0;
         a2x_raw_syscall(0x1000000UL | (unsigned long)(-num), a, out);
+        if (t0) svc_stats_add(num, a, mach_absolute_time() - t0);
         if (trace_svc() && num == -47) {                 /* mach_msg2: x3 = remote | local << 32, x4 = voucher | id << 32 */
             fprintf(stderr, "[fullguest] mach_msg2 options %#lx id %lu to %#lx (reply %#lx) = %#lx at pc 0x%llx\n", a[1],
                     a[4] >> 32, a[3] & 0xffffffffUL, a[3] >> 32, out[0], (unsigned long long)s->pc - 4);
@@ -619,7 +673,9 @@ void a2x_guest_svc(a64 *s) {
         }
     }
     unsigned long cap = (num == 202 && a[3]) ? *(const size_t *)(uintptr_t)a[3] : 0;   /* sysctl: the buffer's room */
+    uint64_t t0 = svc_stats_on() ? mach_absolute_time() : 0;
     int failed = a2x_raw_syscall(cls, a, out);
+    if (t0) svc_stats_add(num, a, mach_absolute_time() - t0);
     if (!failed && (num == 336 || num == 545 || num == 202)) fix_identity(num, a, cap);
     { extern void a2x_trace_path(long num, const unsigned long *a, int failed, const unsigned long *out);
       a2x_trace_path(num, a, failed, out); }
