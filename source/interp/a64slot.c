@@ -2500,6 +2500,52 @@ static int emit_stubfold(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall
     *fall = 0;
     return K_TEMPLATE;
 }
+/* STUBCALL (12-02): a skill's BL to an import stub went call -> the skill's way-out thunk -> the stub's adrp slot and
+      its padding -> its ldr slot -> the callee's slot -> (patched) the callee's skill: 6.5% of the Music app's samples
+      sat in the stubs. Now the BL loads the stub's pointer itself (x16 is left as the stub leaves it), checks it is
+      still the callee seen when the skill was made, and calls that callee's slot; a pointer that changed takes the old
+      way. Only a plain pointer, into an image with the same map, whose slot a rel32 reaches. ARM2X86_SLOTS_STUBCALL=0:
+      off */
+extern struct slot_learnst LST;
+static int emit_stubcall(E *e, const img_t *m, uint64_t A, uint64_t t) {
+    static int on = -1;
+    if (on < 0) { const char *v = getenv("ARM2X86_SLOTS_STUBCALL"); on = !v || atoi(v) > 0; }
+    if (!on || !in_img(m, t) || !in_img(m, t + 8)) return -1;
+    uint32_t w0 = slot_word(t), w1 = slot_word(t + 4), w2 = slot_word(t + 8);
+    if (!is_stub3(w0, w1, w2)) return -1;
+    int64_t pg = (int64_t)((int32_t)((((w0 >> 29) & 3) | (((w0 >> 5) & 0x7ffff) << 2)) << 11) >> 11);
+    uint64_t page = (t & ~0xfffull) + ((uint64_t)pg << 12);
+    int got = (w1 & 0xffc00000) == 0xf9400000;
+    uint64_t at = got ? page + ((w1 >> 10) & 0xfff) * 8 : page + ((w1 >> 10) & 0xfff), c = at;
+    if (got) {
+#ifdef __APPLE__
+        mach_vm_size_t n = 0;
+        if (mach_vm_read_overwrite(mach_task_self(), at, 8, (mach_vm_address_t)(uintptr_t)&c, &n) || n != 8) return -1;
+#else
+        memcpy(&c, (const void *)(uintptr_t)at, 8);
+#endif
+    }
+    if (c & 0xff00000000000003ull) { LST.sc[2]++; return -1; }         /* a tag or a misaligned pointer: the old way */
+    const img_t *tm = img_find(c);
+    if (!tm || !in_img(tm, c) || memcmp(tm->map.g2h, CM->g2h, sizeof CM->g2h)) { LST.sc[2]++; return -1; }
+    uint64_t S = slot_of(tm, c);
+    int64_t d0 = (int64_t)(S - ecur(e)), d1 = (int64_t)(S - (ecur(e) + 96));
+    if (d0 != (int32_t)d0 || d1 != (int32_t)d1) { LST.sc[3]++; return -1; }
+    LST.sc[0]++;
+    mov_ri(e, RCX, A + 4); set_lr(e, RCX);
+    if (got) { b1(e, 0x48); b1(e, 0xa1); b8(e, at); } else mov_ri(e, RAX, c);   /* mov rax, [the pointer] */
+    gst(e, 16, RAX, 1, 0);                                              /* x16, as the stub leaves it */
+    int miss = -1;
+    if (got) { mov_ri(e, RDX, c); alu_rr(e, 0x39, 1, RAX, RDX); miss = jcc8(e, 5); }
+    b1(e, 0x51); call_to(e, S);                                         /* push rcx (the pair); the callee's slot */
+    if (got) {
+        int jd = jcc8(e, -1);
+        fix8(e, miss);
+        b1(e, 0x51); call_to(e, branch_to(m, t));                       /* the pointer changed: through the stub */
+        fix8(e, jd);
+    }
+    return K_TEMPLATE;
+}
 static int emit_insn(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall) {
     struct a64_dec d;
     int id = a64_spec(i, &d), sf = d.sf;
@@ -2606,6 +2652,7 @@ static int emit_insn(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall) {
     case A64X_B: {
         uint64_t t = A + d.imm;
         if (!in_img(m, t)) return K_EXIT;
+        if (d.op && cr_ok() && X.tgt && stubfold_on()) { int r = emit_stubcall(e, m, A, t); if (r >= 0) { *fall = 1; return r; } }
         if (d.op && cr_ok()) {                                          /* CALLRET: the pair, and the callee by call */
             mov_ri(e, RCX, A + 4); set_lr(e, RCX); b1(e, 0x51);         /* push rcx */
             call_to(e, branch_to(m, t));

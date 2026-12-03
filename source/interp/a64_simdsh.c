@@ -84,7 +84,7 @@ int a64_simdsh(a64 *s, uint32_t i) {
         }
 
         unsigned lanes = scalar ? 1 : (Q ? 16u : 8u) / eb;
-        if (scalar && eb != 8 && opcode != 0x0a) return A64_UNDEF;
+        if (scalar && eb != 8 && opcode != 0x0a && opcode != 0x0c && opcode != 0x0e) return A64_UNDEF;
         vreg t = (vreg){{0}};
         unsigned w = eb * 8;
 
@@ -126,6 +126,20 @@ int a64_simdsh(a64 *s, uint32_t i) {
                     uint64_t keep = sh == 0 ? 0 : (m >> (w - sh));
                     r = ((x << sh) | (d & keep)) & m;
                 }
+                break;
+            }
+            case 0x0c: case 0x0e: {
+                /* SQSHLU (U=1, 0x0c: signed in, unsigned out), SQSHL (U=0) / UQSHL (U=1) (0x0e): shift left by
+                   immh:immb - esize, saturating to the destination's range (no FPSR.QC, as the other saturating
+                   forms here). 12-03: the Music app with a real library died on SQSHL .8H in an image path. */
+                if (opcode == 0x0c && !U) return A64_UNDEF;
+                unsigned sh = imm - w;
+                if (sh >= w) return A64_UNDEF;
+                int sgn_out = opcode == 0x0e && !U, uns_in = opcode == 0x0e && U;
+                __int128 hi = sgn_out ? ((__int128)1 << (w - 1)) - 1 : ((__int128)1 << w) - 1;
+                __int128 lo = sgn_out ? -((__int128)1 << (w - 1)) : 0;
+                __int128 v = (uns_in ? (__int128)x : (__int128)sgn(x, eb)) * ((__int128)1 << sh);
+                r = (uint64_t)(v > hi ? hi : v < lo ? lo : v) & m;
                 break;
             }
             case 0x1c: {                                        /* SCVTF / UCVTF (fixed point) */

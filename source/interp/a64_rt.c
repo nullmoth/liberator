@@ -291,6 +291,8 @@ static void a2x_slots_report(void) {
               (unsigned long long)L.nobounds, (unsigned long long)L.toobig, (unsigned long long)L.patched);
       if (L.nobounds) fprintf(a2x_errf(), "[slots] no bounds: %llu none, %llu learned already, %llu outside the image, %llu calls to a stub\n",
                               (unsigned long long)L.nb[0], (unsigned long long)L.nb[1], (unsigned long long)L.nb[2], (unsigned long long)L.nb[3]);
+      if (L.sc[0] + L.sc[2] + L.sc[3]) fprintf(a2x_errf(), "[slots] stub calls: %llu direct, %llu other map or pointer, %llu too far\n",
+                              (unsigned long long)L.sc[0], (unsigned long long)L.sc[2], (unsigned long long)L.sc[3]);
       if (L.failed) fprintf(a2x_errf(), "[slots] failed by code: -1 %llu -2 %llu -3 %llu -4 %llu other %llu\n",
                             (unsigned long long)L.why[1], (unsigned long long)L.why[2], (unsigned long long)L.why[3],
                             (unsigned long long)L.why[4], (unsigned long long)(L.why[0] + L.why[5] + L.why[6] + L.why[7])); }
