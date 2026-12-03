@@ -248,6 +248,7 @@ typedef struct {
     uint64_t helper;            /* run the instruction at rdx through a64_step (entered by call) */
     uint64_t ijmp, icall;       /* indirect branch: rax = target, rdx = the branch's address */
     uint64_t lookj, lookc;      /* the same, when the target is not in this image */
+    uint64_t *fret; size_t nfret;   /* sorted: BL targets whose caller reads the flags after the call (outlined callees) */
     uint64_t konst;             /* tb, tlen, sb as data for RIP-relative operands */
     uint8_t *ovf, *ovf_end;     /* this image's overflow area (templates longer than a slot) */
     uint64_t hot;               /* a loop got hot: the engine learns its function (entered like the helper) */
@@ -3879,6 +3880,29 @@ static uint64_t direct_target(uint64_t A, uint32_t w, int *call) {
     return 0;
 }
 static int is_blr(uint32_t w) { return B(w, 31, 25) == 0x6b && B(w, 24, 21) == 1; }
+/* FLAG-RETURNING CALLEES (12-03): LLVM's machine outliner can leave NZCV live out of an outlined function, so a RET
+      was taken to hand its flags back and every compare before a branch to one kept its save to the state. Across the
+      simulator's cache 182,457 of 59 million BLs (16,986 callees) are followed by a flag read before any flag write.
+      Each image's are found when it is added; a skill whose function holds none of them ends the flags' life at its
+      RETs. ARM2X86_SLOTS_RETFLAGS=0: every RET keeps them, as before */
+static int fr_reader(uint32_t x) {
+    return ((x & 0xff000010) == 0x54000000 && (x & 0xf) < 14) || (x & 0x1fe00000) == 0x1a800000 ||   /* B.cond, CSEL family */
+           (x & 0x1fe00800) == 0x1a400000 || (x & 0x1fe0fc00) == 0x1a000000;                       /* CCMP CCMN, ADC SBC */
+}
+static int fr_setter(uint32_t x) {
+    return ((x & 0x1f000000) == 0x11000000 && BIT(x, 29)) || ((x & 0x1f000000) == 0x0b000000 && BIT(x, 29)) ||   /* ADDS SUBS */
+           ((x & 0x1f800000) == 0x12000000 && B(x, 30, 29) == 3) || ((x & 0x1f000000) == 0x0a000000 && B(x, 30, 29) == 3) ||  /* ANDS BICS */
+           (x & 0xff20fc07) == 0x1e202000;                                                                              /* FCMP */
+}
+static int fr_branchy(uint32_t x) { return (x & 0x7c000000) == 0x14000000 || (x & 0xfe000000) == 0xd6000000 || (x & 0xff000010) == 0x54000000; }
+static int retflags_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("ARM2X86_SLOTS_RETFLAGS"); v = !e || atoi(e) > 0; } return v; }
+static int u64cmp(const void *a, const void *b) { uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b; return x < y ? -1 : x > y; }
+/* does [lo, hi) hold a flag-returning callee of this image */
+static int fret_in(const img_t *m, uint64_t lo, uint64_t hi) {
+    size_t a = 0, b = m->nfret;
+    while (a < b) { size_t c = (a + b) / 2; if (m->fret[c] < lo) a = c + 1; else b = c; }
+    return a < m->nfret && m->fret[a] < hi;
+}
 static int image_add_locked(uint64_t tb, uint64_t tlen) {
     /* -1 only when the code area itself cannot be had (a64_rt.c then turns the slots off for the process); a full image
        table refuses this image alone: SpringBoard's 257th image switched off every slot it had (11-30) */
@@ -3889,12 +3913,20 @@ static int image_add_locked(uint64_t tb, uint64_t tlen) {
     if (!w) return -1;
     size_t nbe = 0;
     uint8_t *lab = 0;
+    uint64_t *fr = 0; size_t nfr = 0, cfr = 0;
     if (slot_learn) {
         lab = calloc(n + 1, 1);
         if (!lab) return -1;
         for (size_t k = 0; k < n; k++) {
             int call; uint64_t t = direct_target(tb + 4 * k, w[k], &call);
             if (call || is_blr(w[k])) lab[k + 1] |= 1;                  /* the return point */
+            if (call && t) for (size_t j = k + 1; j < n && j <= k + 3; j++) {   /* a flag read after the call: its callee returns them */
+                if (fr_reader(w[j])) {
+                    if (nfr == cfr) { cfr = cfr ? 2 * cfr : 256; uint64_t *q = realloc(fr, cfr * sizeof *fr); if (!q) break; fr = q; }
+                    fr[nfr++] = t; break;
+                }
+                if (fr_setter(w[j]) || fr_branchy(w[j])) break;
+            }
             if (t && t - tb < tlen && !(t & 3)) {
                 lab[(t - tb) / 4] |= 1;
                 if (!call && t <= tb + 4 * k) { lab[k] |= 2; nbe++; }
@@ -3911,6 +3943,11 @@ static int image_add_locked(uint64_t tb, uint64_t tlen) {
     if (!p) { free(lab); return arena ? -3 : -1; }                   /* a full arena refuses this image alone */
     img_t *m = &imgs[nimg];
     memset(m, 0, sizeof *m);
+    if (nfr) {                                                          /* sorted, each once */
+        qsort(fr, nfr, sizeof *fr, u64cmp);
+        size_t u = 0; for (size_t i = 0; i < nfr; i++) if (!u || fr[u - 1] != fr[i]) fr[u++] = fr[i];
+        m->fret = fr; m->nfret = u;
+    } else free(fr);
     m->tb = tb; m->tlen = tlen; m->sb = (uint64_t)(uintptr_t)p;
     m->opt = slot_opt; OPT = slot_opt;
     m->lazy = (uint8_t)(slot_lazy && !slot_eager); m->slen = slen;
@@ -4073,8 +4110,10 @@ static void flag_info(const img_t *m, uint64_t A, uint32_t i, uint64_t fb, uint6
     }
     if (B(i, 31, 25) == 0x6b) {
         unsigned opc = B(i, 24, 21);
-        if (opc == 2) { f->fall = 0; f->unknown = 1; return; }           /* RET: an outlined callee returns flags */
-        if (opc == 1) { f->rd = 1; f->wr = 1; return; }                  /* BLR: the callee may read and set them */
+        /* RET: an outlined callee returns flags - only one whose function holds a flag-returning callee (above) */
+        if (opc == 2) { f->fall = 0; if (!retflags_on() || fret_in(m, fb, fb + fl)) f->unknown = 1; return; }
+        /* BLR: the callee may set them; reading the caller's needs an outlined callee, and those are reached by BL only */
+        if (opc == 1) { f->rd = !retflags_on(); f->wr = 1; return; }
         /* BR x17 right after EOR x17, x17, x16: the Objective-C method cache's IMP decode (objc_msgSend and its kin),
               a jump into a method's entry, where no flags are live (12-03: the cache probe's two compares saved the
               flags to the state on every send for it) */
