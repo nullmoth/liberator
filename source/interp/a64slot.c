@@ -924,7 +924,9 @@ static void emit_helper_call(E *e, const img_t *m, uint64_t A) {
 /* UNTAG (12-02): in a skill, the guest registers whose value is known to have a zero top byte before the instruction
    being emitted (untag_scan); a load or store based on one needs no strip. 0 in plain slots. */
 static uint32_t UNTAG;
-static int tbi_base(int rn) { return rn != 31 && rn != 29 && !((UNTAG >> rn) & 1); }
+static int nostrip_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("ARM2X86_SLOTS_NOSTRIP"); v = e && atoi(e) > 0; } return v; }
+/* ARM2X86_SLOTS_NOSTRIP=1 (measurement only, UNSAFE: a tagged pointer then faults): no strip anywhere */
+static int tbi_base(int rn) { return rn != 31 && rn != 29 && !((UNTAG >> rn) & 1) && !nostrip_on(); }
 /* MEASURED 12-02: `and r, [rbx + mask]` instead (one uop, one cycle of latency) was no faster, a little slower
    (Music 6.0/6.2, 5.7/6.0 ms per frame): memory-heavy code is short of load ports, not of shift ports. And no strip at
    all is not an option: backboardd and the Music app both fault on a tag within a minute */
@@ -3069,6 +3071,16 @@ static int emit_stubcall(E *e, const img_t *m, uint64_t A, uint64_t t) {
     if (on < 0) { const char *v = getenv("ARM2X86_SLOTS_STUBCALL"); on = !v || atoi(v) > 0; }
     if (!on || !in_img(m, t) || !in_img(m, t + 8)) return -1;
     uint32_t w0 = slot_word(t), w1 = slot_word(t + 4), w2 = slot_word(t + 8);
+    /* an Objective-C selector stub (__objc_stubs: adrp x1 / add x1, x1, #lo, then an import stub to objc_msgSend): the
+       selector is a constant, set here, and the send goes straight to objc_msgSend as below. 12-03: the stubs' slots
+       were the top plain-slot cost of the Music app's tab switches (UIKit's sends) */
+    int sel = 0; uint64_t selv = 0, t0 = t;                             /* sel 1: x1 = selv; 2: x1 = [selv] (an app's selref) */
+    if ((w0 & 0x9f00001f) == 0x90000001 && ((w1 & 0xffc003ff) == 0x91000021 || (w1 & 0xffc003ff) == 0xf9400021) && in_img(m, t + 16)) {
+        int64_t sp = (int64_t)((int32_t)((((w0 >> 29) & 3) | (((w0 >> 5) & 0x7ffff) << 2)) << 11) >> 11);
+        int ld = (w1 & 0xffc003ff) == 0xf9400021;
+        selv = (t & ~0xfffull) + ((uint64_t)sp << 12) + ((w1 >> 10) & 0xfff) * (ld ? 8 : 1);
+        t += 8; w0 = w2; w1 = slot_word(t + 4); w2 = slot_word(t + 8); sel = 1 + ld;
+    }
     if (!is_stub3(w0, w1, w2)) return -1;
     int64_t pg = (int64_t)((int32_t)((((w0 >> 29) & 3) | (((w0 >> 5) & 0x7ffff) << 2)) << 11) >> 11);
     uint64_t page = (t & ~0xfffull) + ((uint64_t)pg << 12);
@@ -3089,6 +3101,11 @@ static int emit_stubcall(E *e, const img_t *m, uint64_t A, uint64_t t) {
     int64_t d0 = (int64_t)(S - ecur(e)), d1 = (int64_t)(S - (ecur(e) + 96));
     if (d0 != (int32_t)d0 || d1 != (int32_t)d1) { LST.sc[3]++; return -1; }
     LST.sc[0]++;
+    if (sel) {                                                          /* x1 = the selector */
+        LST.sc[1]++;
+        if (sel == 2) { b1(e, 0x48); b1(e, 0xa1); b8(e, selv); } else mov_ri(e, RAX, selv);   /* mov rax, [moffs64] */
+        gst(e, 1, RAX, 1, 0);
+    }
     mov_ri(e, RCX, A + 4); set_lr(e, RCX);
     if (got) { b1(e, 0x48); b1(e, 0xa1); b8(e, at); } else mov_ri(e, RAX, c);   /* mov rax, [the pointer] */
     gst(e, 16, RAX, 1, 0);                                              /* x16, as the stub leaves it */
@@ -3098,7 +3115,7 @@ static int emit_stubcall(E *e, const img_t *m, uint64_t A, uint64_t t) {
     if (got) {
         int jd = jcc8(e, -1);
         fix8(e, miss);
-        b1(e, 0x51); call_to(e, branch_to(m, t));                       /* the pointer changed: through the stub */
+        b1(e, 0x51); call_to(e, branch_to(m, t0));                      /* the pointer changed: through the stub */
         fix8(e, jd);
     }
     return K_TEMPLATE;
@@ -3539,8 +3556,8 @@ static int emit_insn(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall) {
        reservation is gone after, and Ws = 0 on success, 1 on failure */
     if (B(i, 29, 24) == 0x08 && !BIT(i, 23) && !BIT(i, 21)) {
         unsigned n = 1u << B(i, 31, 30);
-        int32_t xa = (int32_t)offsetof(a64, excl_addr), xv = (int32_t)offsetof(a64, excl_val), xs = (int32_t)offsetof(a64, excl_size),
-                xp = (int32_t)offsetof(a64, excl_pair);
+        int32_t xa = (int32_t)offsetof(a64, excl_addr), xv = (int32_t)offsetof(a64, excl_val), xs = (int32_t)offsetof(a64, excl_size);
+        _Static_assert(offsetof(a64, excl_pair) == offsetof(a64, excl_size) + 4 && offsetof(a64, excl_size) % 8 == 0, "excl_size, excl_pair: one qword");
         if (BIT(i, 22)) {
             if (rm != 0x1f) return K_HELPER;                        /* LDXR with Rs != 31 is unallocated: the interpreter says so */
             gld(e, RCX, (int)rn, 1);
@@ -3548,15 +3565,13 @@ static int emit_insn(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall) {
             if (tbi_base((int)rn)) tbi_rcx(e);
             load_n(e, RAX, mb(RCX, 0), n, 0, 0);
             st64(e, mb(RBX, xv), RAX);
-            op_m(e, 0, 0, 0, 0xc7, -1, 0, mb(RBX, xs)); b4(e, n);  /* mov dword [excl_size], n */
-            op_m(e, 0, 0, 0, 0xc7, -1, 0, mb(RBX, xp)); b4(e, 0);  /* mov dword [excl_pair], 0 */
+            op_m(e, 0, 1, 0, 0xc7, -1, 0, mb(RBX, xs)); b4(e, n);  /* mov qword [excl_size], n: size n, pair 0 (adjacent ints) */
             ZXD = n < 8; gst(e, (int)rd, RAX, n == 8, 0);
             return K_TEMPLATE;
         }
         gld(e, RCX, (int)rn, 1);
         op_m(e, 0, 1, 0, 0x39, -1, RCX, mb(RBX, xa)); int j1 = jcc8(e, 5);              /* the address */
-        op_m(e, 0, 0, 0, 0x81, -1, 7, mb(RBX, xs)); b4(e, n); int j2 = jcc8(e, 5);       /* the size */
-        op_m(e, 0, 0, 0, 0x83, -1, 7, mb(RBX, xp)); b1(e, 0); int j3 = jcc8(e, 5);       /* not a pair */
+        op_m(e, 0, 1, 0, 0x81, -1, 7, mb(RBX, xs)); b4(e, n); int j2 = jcc8(e, 5);       /* the size, and not a pair (one qword) */
         if (tbi_base((int)rn)) tbi_rcx(e);
         ld64(e, RAX, mb(RBX, xv));
         gld(e, RDX, (int)rd, 0);
@@ -3565,7 +3580,7 @@ static int emit_insn(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall) {
         b1(e, 0x0f); b1(e, 0x95); b1(e, 0xc0);                  /* setne al */
         op_r(e, 0, 0, 0x0f, 0xb6, RAX, RAX);                    /* movzx eax, al: 0 stored, 1 not */
         int jd = jcc8(e, -1);
-        fix8(e, j1); fix8(e, j2); fix8(e, j3);
+        fix8(e, j1); fix8(e, j2);
         op_m(e, 0, 0, 0, 0xc7, -1, 0, mb(RBX, xs)); b4(e, 0);
         mov_ri(e, RAX, 1);
         fix8(e, jd);
@@ -4291,10 +4306,11 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
         if (pass == 1) { E t; t.n = 0; t.va = SK_BASE + at; jmp_to(&t, endt); memcpy(p + at, t.buf, (size_t)t.n); }
     }
     memset(&X, 0, sizeof X); fw_drop(); FW_CARRY = 0; UNTAG = 0; free(untag);
-    if (getenv("SLOT_DUMP_SKILL")) {                                    /* debug: the skill as an assembler file */
-        FILE *df = fopen(getenv("SLOT_DUMP_SKILL"), "w");
+    if (getenv("SLOT_DUMP_SKILL")) {                                    /* debug: every skill, appended as an assembler file */
+        FILE *df = fopen(getenv("SLOT_DUMP_SKILL"), "a");               /* with each guest instruction's address and word */
+        fprintf(df, "# skill 0x%llx, %zu instructions, %llu bytes\n", (unsigned long long)fb, n, (unsigned long long)off[n]);
         for (size_t k = 0; k < n; k++) {
-            fprintf(df, "i%zu:\n", k);
+            fprintf(df, "i%llx: # %08x\n", (unsigned long long)(fb + 4 * k), slot_word(fb + 4 * k));
             for (uint64_t b2 = off[k]; b2 < off[k + 1]; b2++) fprintf(df, "  .byte 0x%02x\n", p[b2]);
         }
         fclose(df);
