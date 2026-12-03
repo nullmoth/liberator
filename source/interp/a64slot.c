@@ -4241,7 +4241,14 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
        every leaf its own map, as before */
     static int leafall = -1;
     if (leafall < 0) { const char *v = getenv("ARM2X86_SLOTS_LEAFMAP"); leafall = v && !strcmp(v, "all"); }
-    if (!(live && calls) && (loops || leafall || !live)) rmap_choose_w(&sk.map, w, n, exec);
+    /* ARM2X86_SLOTS_LEAFSWAP (default on, 12-03): under the shared map a leaf's own map is that map with the swaps
+       worth making (loop_map's rule), so a call in and its return move only those registers, not all eleven */
+    static int leafswap = -1;
+    if (leafswap < 0) { const char *v = getenv("ARM2X86_SLOTS_LEAFSWAP"); leafswap = !v || atoi(v) > 0; }
+    if (!(live && calls) && (loops || leafall || !live)) {
+        if (leafswap && live && fixed_set && !memcmp(&m->map, &FIXED_MAP, sizeof FIXED_MAP)) loop_map(&sk.map, &m->map, w, n, exec);
+        else rmap_choose_w(&sk.map, w, n, exec);
+    }
     struct frw *f = calloc(n, sizeof *f);
     int *lin = calloc(n, sizeof(int)), *lout = calloc(n, sizeof(int)), *label = calloc(n, sizeof(int));
     uint64_t *off = calloc(n + 1, sizeof(uint64_t));
