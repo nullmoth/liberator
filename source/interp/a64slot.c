@@ -59,7 +59,7 @@ static int OPT;                         /* the options of the image being emitte
 static int ZXD;                         /* the template's last op already zero-extended its 32-bit result (OPT_NOZX) */
 
 /* ───────────────────────── the x86 encoder ───────────────────────── */
-typedef struct { uint8_t buf[512]; int n; uint64_t va; } E;   /* va = run address of buf[0] */
+typedef struct { uint8_t buf[512]; int n; uint64_t va; unsigned seq; } E;   /* va = run address of buf[0]; seq counts every byte emitted, never rewound */
 static uint64_t ecur(E *e) { return e->va + (uint64_t)e->n; }
 /* LZCNT (CPUID 0x80000001 ECX bit 5). Older CPUs decode its bytes as BSR, so the CLZ template is used only when set. */
 static int slot_has_lzcnt(void) {
@@ -72,9 +72,9 @@ static int slot_has_lzcnt(void) {
     }
     return v;
 }
-static void b1(E *e, unsigned v) { e->buf[e->n++] = (uint8_t)v; }
-static void b4(E *e, uint32_t v) { memcpy(e->buf + e->n, &v, 4); e->n += 4; }
-static void b8(E *e, uint64_t v) { memcpy(e->buf + e->n, &v, 8); e->n += 8; }
+static void b1(E *e, unsigned v) { e->buf[e->n++] = (uint8_t)v; e->seq++; }
+static void b4(E *e, uint32_t v) { memcpy(e->buf + e->n, &v, 4); e->n += 4; e->seq++; }
+static void b8(E *e, uint64_t v) { memcpy(e->buf + e->n, &v, 8); e->n += 8; e->seq++; }
 static void rex(E *e, int w, int r, int x, int b, int force) {
     unsigned v = 0x40 | (w ? 8 : 0) | ((r & 8) ? 4 : 0) | ((x & 8) ? 2 : 0) | ((b & 8) ? 1 : 0);
     if (v != 0x40 || force) b1(e, v);
@@ -140,10 +140,11 @@ static void call_to(E *e, uint64_t t) { b1(e, 0xe8); b4(e, rel32(ecur(e) + 4, t)
 static void jcc_to(E *e, int cc, uint64_t t) { b1(e, 0x0f); b1(e, 0x80 + (unsigned)cc); b4(e, rel32(ecur(e) + 4, t)); }
 /* short forward jump, patched by fix8() */
 static int jcc8(E *e, int cc) { b1(e, cc < 0 ? 0xeb : 0x70 + (unsigned)cc); b1(e, 0); return e->n; }
-static void fix8(E *e, int at) { e->buf[at - 1] = (uint8_t)(e->n - at); }
+static void fw_drop(void);
+static void fix8(E *e, int at) { e->buf[at - 1] = (uint8_t)(e->n - at); fw_drop(); }   /* a join: see FW */
 /* the same with a 32-bit displacement, for a jump over more than 127 bytes */
 static int jcc32(E *e, int cc) { b1(e, 0x0f); b1(e, 0x80 + (unsigned)cc); b4(e, 0); return e->n; }
-static void fix32(E *e, int at) { int32_t r = e->n - at; memcpy(e->buf + at - 4, &r, 4); }
+static void fix32(E *e, int at) { int32_t r = e->n - at; memcpy(e->buf + at - 4, &r, 4); fw_drop(); }
 
 /* ───────────────────────── guest registers and flags ───────────────────────── */
 /* THE EMISSION CONTEXT. Ordinary slots: every field 0. A learned skill (slot_consolidate) sets them per instruction:
@@ -155,11 +156,31 @@ static void fix32(E *e, int at) { int32_t r = e->n - at; memcpy(e->buf + at - 4,
 static struct { int fuse_out, fuse_in, noflag; uint64_t (*tgt)(uint64_t); } X;
 static uint64_t branch_to(const void *m, uint64_t t);
 
+/* STORE FORWARDING (12-02). A guest register without a host one is written to the state and, often by the very next
+      instruction, read back: objc_msgSend's skill stored x14 (the isa) and loaded it again at once, x11 twice more -
+      each a store-to-load round trip of ~5 cycles on the pointer chase. FW remembers the last such store: the host
+      register h still holds the value as long as nothing was emitted since (e->seq) and no jump lands between (fix8
+      and fix32 drop it; a skill carries it to its next instruction only when that one is no branch target). Then the
+      read is a register move, or nothing; the store stays, so the state is always whole. ARM2X86_SLOTS_FWD=0: off */
+static struct { const E *e; unsigned seq; int g, h; } FW;
+static int FW_CARRY;                    /* a skill hands FW to the instruction it emits next */
+static void fw_drop(void) { FW.e = 0; }
+static int fw_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *v = getenv("ARM2X86_SLOTS_FWD"); on = !v || atoi(v) > 0; }
+    return on;
+}
 /* read a guest register into host register h. sp=1: register 31 is the stack pointer; sp=0: it reads zero. */
 static void gld(E *e, int h, int r, int sp) {
     if (r == 31 && !sp) { if (X.noflag) mov_ri(e, h, 0); else alu_rr(e, 0x31, 0, h, h); return; }
     int g = r == 31 ? GSP : r;
-    if (CM->g2h[g] >= 0) mov_rr(e, 1, h, CM->g2h[g]); else ld64(e, h, mb(RBX, goff(g)));
+    if (CM->g2h[g] >= 0) { mov_rr(e, 1, h, CM->g2h[g]); return; }
+    if (FW.e == e && FW.seq == e->seq && FW.g == g) {                 /* just stored from FW.h: still there */
+        if (h != FW.h) mov_rr(e, 1, h, FW.h);
+        FW.seq = e->seq;
+        return;
+    }
+    ld64(e, h, mb(RBX, goff(g)));
 }
 /* write host register h to a guest register at width w (0 = W, zero the top half). Never touches the flags
    except through the argw mark, so callers save the flags BEFORE calling this. */
@@ -169,7 +190,8 @@ static void gst(E *e, int r, int h, int w, int sp) {
     /* OPT_NOZX: a 32-bit x86 op already cleared the top half, so the extra mov is skipped when the template says so */
     if (!w && !((OPT & OPT_NOZX) && ZXD)) mov_rr(e, 0, h, h);
     ZXD = 0;
-    if (CM->g2h[g] >= 0) mov_rr(e, 1, CM->g2h[g], h); else st64(e, mb(RBX, goff(g)), h);
+    if (CM->g2h[g] >= 0) mov_rr(e, 1, CM->g2h[g], h);
+    else { st64(e, mb(RBX, goff(g)), h); if (fw_on()) { FW.e = e; FW.seq = e->seq; FW.g = g; FW.h = h; } }
     /* MEASURED 11-16: an `or byte [argw]` per x6/x7 write chained every write of the hash loop through one byte of
           memory (11 a round). A plain byte store per register has no read and no flags. The runtime folds argwx into
           argw (a64_rt must read argw | argwx[0] | argwx[1] << 1 and clear all three at a call boundary). */
@@ -878,7 +900,10 @@ static void emit_helper_call(E *e, const img_t *m, uint64_t A) {
       x86 that is a non-canonical address, a general-protection fault the moment the slots ran it. The base drops its
       top byte in rcx before the access (shl/shr by 8; EFLAGS are free here, nothing fuses across a load or a store).
       sp and the frame pointer never carry a tag. A writeback adds to the base as the guest had it, tag and all. */
-static int tbi_base(int rn) { return rn != 31 && rn != 29; }
+/* UNTAG (12-02): in a skill, the guest registers whose value is known to have a zero top byte before the instruction
+   being emitted (untag_scan); a load or store based on one needs no strip. 0 in plain slots. */
+static uint32_t UNTAG;
+static int tbi_base(int rn) { return rn != 31 && rn != 29 && !((UNTAG >> rn) & 1); }
 /* MEASURED 12-02: `and r, [rbx + mask]` instead (one uop, one cycle of latency) was no faster, a little slower
    (Music 6.0/6.2, 5.7/6.0 ms per frame): memory-heavy code is short of load ports, not of shift ports. And no strip at
    all is not an option: backboardd and the Music app both fault on a tag within a minute */
@@ -1005,7 +1030,7 @@ static int emit_inplace(E *e, const img_t *m, uint64_t A, int id, const struct a
     case A64X_LOGIC_REG: {
         int hd = hreg(d.rd, 0);
         if (d.op == 1 && d.rn == 31 && !d.f && !d.ra) {                 /* MOV */
-            if (hd < 0) return -1;
+            if (hd < 0) { gld(e, RCX, d.rm, 0); gst(e, d.rd, RCX, sf, 0); return K_TEMPLATE; }   /* to the state: one move */
             argmark(e, d.rd);
             int hm = hreg(d.rm, 0);
             if (hm >= 0) mov_rr(e, sf, hd, hm);
@@ -2479,8 +2504,10 @@ static int emit_insn(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall) {
     int id = a64_spec(i, &d), sf = d.sf;
     *fall = 1;
     ZXD = 0;
+    if (!FW_CARRY) fw_drop();
+    FW_CARRY = 0;
     { int r = emit_stubfold(e, m, A, i, fall); if (r >= 0) return r; }
-    if (OPT & OPT_INPLACE) { int n0 = e->n, r = emit_inplace(e, m, A, id, &d, i); if (r >= 0) return r; e->n = n0; }
+    if (OPT & OPT_INPLACE) { int n0 = e->n; unsigned s0 = e->seq; int r = emit_inplace(e, m, A, id, &d, i); if (r >= 0) return r; e->n = n0; if (e->seq != s0) fw_drop(); }   /* only a rewind of something emitted can fool FW */
     switch (id) {
     case A64X_ADR: {
         uint64_t v = d.op ? ((A & ~0xfffULL) + (d.imm << 12)) : (A + d.imm);
@@ -2658,7 +2685,7 @@ static int emit_insn(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall) {
 
     /* forms the interpreter does not pre-decode but compilers emit everywhere */
     { int k = emit_fpsimd(e, m, A, i); if (k >= 0) return k; }
-    { int n0 = e->n, k = emit_simd_vimage(e, m, A, i); if (k >= 0) return k; e->n = n0; }
+    { int n0 = e->n; unsigned s0 = e->seq; int k = emit_simd_vimage(e, m, A, i); if (k >= 0) return k; e->n = n0; if (e->seq != s0) fw_drop(); }
     unsigned rd = B(i, 4, 0), rn = B(i, 9, 5), rm = B(i, 20, 16);
     sf = (int)BIT(i, 31);
     unsigned D = sf ? 64 : 32;
@@ -3333,6 +3360,113 @@ static void flag_info(const img_t *m, uint64_t A, uint32_t i, uint64_t fb, uint6
     if (k != K_TEMPLATE) { f->rd = 1; f->kind = k; }                     /* helper / exit: assume it reads the flags */
 }
 
+/* UNTAGGED BASES (12-02): every load and store through a register other than sp / fp strips the address's top byte
+      (shl / shr: two uops and two cycles on the address), and inside a function many bases provably have none: an
+      adrp's page, a value ANDed with a mask that clears it (objc_msgSend's class, its cache buckets), a 32-bit result,
+      a small shift or sum of those. untag_scan walks the function in order with an upper bound on each register's
+      width in bits (64 = unknown) and, before each instruction, marks the registers under 2^56. Conservative: every
+      label and every call starts again from nothing, and an instruction it does not model counts as writing every
+      register it could (for an unknown one: all). ARM2X86_SLOTS_UNTAG=0: off */
+static int hbits(uint64_t v) { return v ? 64 - __builtin_clzll(v) : 0; }
+static int untag_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *v = getenv("ARM2X86_SLOTS_UNTAG"); on = !v || atoi(v) > 0; }
+    return on;
+}
+static void untag_scan(const uint32_t *w, size_t n, const int *label, uint32_t *out) {
+    uint8_t wb[32];
+    #define KILL_ALL() memset(wb, 64, sizeof wb)
+    #define W(r) ((r) == 31 ? 0 : wb[r])                                /* xzr reads 0 */
+    #define SET(r, v) do { if ((r) != 31) wb[r] = (uint8_t)((v) > 64 ? 64 : (v)); } while (0)
+    KILL_ALL();
+    for (size_t k = 0; k < n; k++) {
+        if (label[k]) KILL_ALL();
+        uint32_t o = 0;
+        for (int r = 0; r < 31; r++) if (wb[r] <= 55) o |= 1u << r;   /* < 2^55: plus any offset still under 2^56 */
+        out[k] = untag_on() ? o : 0;
+        uint32_t i = w[k]; struct a64_dec d; int id = a64_spec(i, &d);
+        int sf = d.sf, cap = sf ? 64 : 32;
+        switch (id) {
+        case A64X_ADR: SET(d.rd, 48); continue;
+        case A64X_ADDSUB_IMM:
+            if (d.S && d.rd == 31) continue;                            /* CMP / CMN */
+            if (d.rd == 31) continue;                                   /* sp: never tracked (never stripped) */
+            if (!d.op) { int a = d.rn == 31 ? 48 : wb[d.rn]; int v = (a > hbits(d.imm) ? a : hbits(d.imm)) + 1; SET(d.rd, v < cap ? v : cap); }
+            else SET(d.rd, d.rn == 31 ? 48 : cap);                      /* sp - #imm stays on the stack; anything else may wrap */
+            continue;
+        case A64X_LOGIC_IMM: {
+            if (d.rd == 31) continue;
+            int a = W(d.rn), mk = hbits(d.imm), v = (d.op == 0 || d.op == 3) ? (a < mk ? a : mk) : (a > mk ? a : mk);
+            SET(d.rd, v < cap ? v : cap); continue;
+        }
+        case A64X_MOVW: {
+            int hw = d.ra, v = d.op == 2 ? hbits(d.imm) : d.op == 3 ? (W(d.rd) > 16 * hw + 16 ? W(d.rd) : 16 * hw + 16) : 64;
+            SET(d.rd, v < cap ? v : cap); continue;
+        }
+        case A64X_LOGIC_REG: {
+            if (d.op == 3 && d.rd == 31) continue;                      /* TST */
+            int bm = W(d.rm), sh = d.ra;
+            if (d.S == 0) bm += sh; else if (d.S == 1) bm = bm > sh ? bm - sh : 0; else bm = 64;   /* LSL, LSR; ASR / ROR unknown */
+            int a = W(d.rn), v;
+            if (d.f) v = (d.op == 0 || d.op == 3) ? a : 64;             /* BIC keeps n's bits at most; ORN / EON unknown */
+            else v = (d.op == 0 || d.op == 3) ? (a < bm ? a : bm) : (a > bm ? a : bm);
+            SET(d.rd, v < cap ? v : cap); continue;
+        }
+        case A64X_ADDSUB_REG: {
+            if (d.S && d.rd == 31) continue;                            /* CMP / CMN */
+            int v = 64;
+            if (!d.op) {
+                int bm;
+                if (!d.f) bm = d.ra == 0 ? W(d.rm) + (int)d.imm : 64;   /* LSL only */
+                else bm = (d.ra == 0 ? 8 : d.ra == 1 ? 16 : d.ra == 2 ? 32 : d.ra == 3 ? W(d.rm) : 64) + (int)d.imm;   /* UXTB H W X */
+                int a = d.f && d.rn == 31 ? 48 : W(d.rn);
+                v = (a > bm ? a : bm) + 1;
+            }
+            if (d.rd == 31 && d.f) continue;                            /* the extended form writes sp */
+            SET(d.rd, v < cap ? v : cap); continue;
+        }
+        case A64X_CSEL: { int v = (!d.op && !d.S) ? (W(d.rn) > W(d.rm) ? W(d.rn) : W(d.rm)) : (!d.op ? (W(d.rn) > W(d.rm) + 1 ? W(d.rn) : W(d.rm) + 1) : 64);
+            SET(d.rd, v < cap ? v : cap); continue; }
+        case A64X_MADD: SET(d.rd, cap); continue;
+        case A64X_LDST_REG: {
+            int V = d.f & 1, L = (d.f >> 1) & 1, sign = (d.f >> 2) & 1, to64 = (d.f >> 3) & 1, prfm = (d.f >> 4) & 1;
+            if ((d.op == 1 || d.op == 2) && d.rn != 31) SET(d.rn, 64);  /* writeback */
+            if (!V && L && !prfm) SET(d.rd, sign ? (to64 ? 64 : 32) : d.sf * 8);
+            continue;
+        }
+        case A64X_LDST_PAIR: {
+            int V = d.f & 1, L = (d.f >> 1) & 1, sign = (d.f >> 2) & 1;
+            if ((d.op == 1 || d.op == 3) && d.rn != 31) SET(d.rn, 64);
+            if (!V && L) { int v = sign ? 64 : d.sf * 8; SET(d.rd, v); SET(d.ra, v); }
+            continue;
+        }
+        case A64X_B: if (d.op) KILL_ALL(); continue;                     /* BL: the callee may change any of them */
+        case A64X_CB: case A64X_TB: case A64X_BCOND: continue;
+        default: break;
+        }
+        unsigned op0 = (i >> 25) & 15, rd = i & 31;
+        if (B(i, 28, 23) == 0x26 && B(i, 30, 29) == 2 && BIT(i, 22) == (unsigned)BIT(i, 31)) {   /* UBFM: LSR, LSL, UBFX, UBFIZ */
+            unsigned D = BIT(i, 31) ? 64 : 32, immr = B(i, 21, 16), imms = B(i, 15, 10);
+            SET(rd, imms >= immr ? imms - immr + 1 : imms + 1 + D - immr); continue;
+        }
+        if ((op0 & 14) == 8) { SET(rd, 64); continue; }                 /* the other data-processing immediates: Rd only */
+        if ((op0 & 7) == 5) { SET(rd, 64); continue; }                  /* data-processing register (ADC, REV, RBIT, CLZ, DIV, the shifts by register, CCMP's Rd is no write but a kill is safe) */
+        if ((op0 & 7) == 7) {                                           /* FP and SIMD: only these write a general register */
+            if ((B(i, 30, 24) == 0x1e && BIT(i, 21) && !B(i, 15, 10)) || (i & 0xbfe0ec00) == 0x0e002c00) SET(rd, 64);   /* conversions to / from a general register; SMOV UMOV */
+            continue;
+        }
+        if ((op0 & 5) == 4) {                                           /* the other loads and stores: Rt, Rt2, Rn, Rs */
+            SET(rd, 64); SET(B(i, 9, 5), 64); SET(B(i, 14, 10), 64); SET(B(i, 20, 16), 64); continue;
+        }
+        if ((i & 0xfffff01f) == 0xd503201f || (i & 0xfffff01f) == 0xd503301f) continue;   /* hints, barriers */
+        if (B(i, 31, 25) == 0x6b && B(i, 24, 21) != 1 && B(i, 24, 21) != 9) continue;   /* BR / RET and the authenticated ones: no write (BLR / BLRAA: calls) */
+        KILL_ALL();                                                     /* BLR, SVC, MRS, SYS, anything else */
+    }
+    #undef KILL_ALL
+    #undef W
+    #undef SET
+}
+
 static const img_t *SK_IMG; static uint64_t SK_FB, SK_FL, SK_BASE, *SK_OFF, *SK_OUT, SK_NOUT; static uint64_t SK_OUTT[256], SK_OUTA[256];
 static uint64_t skill_tgt(uint64_t t) {
     if (t - SK_FB < SK_FL) return SK_BASE + SK_OFF[(t - SK_FB) / 4];
@@ -3467,15 +3601,20 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
     uint64_t endt; { e.n = 0; e.va = (uint64_t)(uintptr_t)p; remap(&e, &sk.map, &m->map); jmp_to(&e, slot_of(m, fb + fl)); endt = e.va; p = place(&e, p); }
     uint64_t entry; uint8_t *ep = p; p += 256;                           /* entry thunk, written after the body is placed */
     SK_IMG = &sk; SK_FB = fb; SK_FL = fl; SK_BASE = (uint64_t)(uintptr_t)p; SK_OFF = off;
+    uint32_t *untag = calloc(n, sizeof *untag);
+    untag_scan(w, n, label, untag);
     X.tgt = skill_tgt;
     for (int pass = 0; pass < 2; pass++) {
-        uint64_t at = 0;
+        uint64_t at = 0; int carry = 0;
         for (size_t k = 0; k < n; k++) {
-            if (pass == 1 && at != off[k]) { X.tgt = 0; memset(&X, 0, sizeof X); room_back(m, p0, sz, p0); return -3; }
+            if (pass == 1 && at != off[k]) { X.tgt = 0; memset(&X, 0, sizeof X); UNTAG = 0; free(untag); room_back(m, p0, sz, p0); return -3; }
             off[k] = at;
             X.fuse_out = fo[k]; X.fuse_in = fi[k]; X.noflag = nf[k];
-            E b; b.n = 0; b.va = SK_BASE + at;
+            E b; b.n = 0; b.va = SK_BASE + at; b.seq = 0;
+            UNTAG = untag[k];
+            if (carry) { FW.e = &b; FW.seq = b.seq; FW_CARRY = 1; }      /* the last one ended storing a register this one may read */
             int fall, kind = emit_insn(&b, &sk, fb + 4 * k, w[k], &fall);
+            carry = kind == K_TEMPLATE && fall && FW.e == &b && FW.seq == b.seq && k + 1 < n && !label[k + 1];
             if (kind == K_HELPER) { b.n = 0; emit_helper_call(&b, &sk, fb + 4 * k); }
             else if (kind == K_EXIT) { b.n = 0; mov_ri(&b, RDX, fb + 4 * k); jmp_to(&b, sk.exit); }
             if (pass == 1) memcpy(p + at, b.buf, (size_t)b.n);
@@ -3484,7 +3623,7 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
         off[n] = at;
         if (pass == 1) { E t; t.n = 0; t.va = SK_BASE + at; jmp_to(&t, endt); memcpy(p + at, t.buf, (size_t)t.n); }
     }
-    memset(&X, 0, sizeof X);
+    memset(&X, 0, sizeof X); fw_drop(); FW_CARRY = 0; UNTAG = 0; free(untag);
     if (getenv("SLOT_DUMP_SKILL")) {                                    /* debug: the skill as an assembler file */
         FILE *df = fopen(getenv("SLOT_DUMP_SKILL"), "w");
         for (size_t k = 0; k < n; k++) {
