@@ -706,10 +706,28 @@ static void rmap_choose(struct rmap *mp, const uint32_t *w, size_t n) {
     static int fixed = -1;
     if (fixed < 0) { const char *e = getenv("ARM2X86_SLOTS_MAP"); fixed = e && !strcmp(e, "fixed"); }
     if (!fixed || (OPT & OPT_RSP)) { rmap_choose_w(mp, w, n, 0); return; }
-    static const int8_t G[] = {0, 8, 19, 20, GSP, 1, 21, 30, 9, 2, 22};
+    static int8_t G[16] = {0, 8, 19, 20, GSP, 1, 21, 30, 9, 2, 22}; static int ng = 11, parsed;
+    /* ARM2X86_SLOTS_FIXREGS=<registers, "sp" for the stack pointer, x30 among them for CALLRET>: another set, in
+       order of who gets a host register first (12-03: a register census of the Music app's sampled instructions) */
+    if (!parsed) {
+        parsed = 1;
+        const char *v = getenv("ARM2X86_SLOTS_FIXREGS");
+        if (v && *v) {
+            int8_t t[16]; int n = 0, ok = 1, seen = 0;
+            for (const char *q = v; *q && n < 16; ) {
+                int g = !strncmp(q, "sp", 2) ? GSP : (int)strtol(q + (*q == 'x'), 0, 10);
+                if (g < 0 || (g > 30 && g != GSP)) ok = 0;
+                if (g == 30) seen = 1;
+                t[n++] = (int8_t)g;
+                while (*q && *q != ',' && *q != '-' && *q != ':') q++;   /* "," or "-" (env lists split on commas) */
+                if (*q) q++;
+            }
+            if (ok && seen && n >= NHOST) { memcpy(G, t, (size_t)n); ng = n; }
+        }
+    }
     memset(mp->g2h, -1, sizeof mp->g2h);
     mp->n = 0;
-    for (int k = 0; k < NHOST && k < (int)sizeof G; k++) {
+    for (int k = 0; k < NHOST && k < ng; k++) {
         mp->g2h[G[k]] = (int8_t)HOSTREGS[k]; mp->g[mp->n] = G[k]; mp->h[mp->n] = (int8_t)HOSTREGS[k]; mp->n++;
     }
     if (!fixed_set) { FIXED_MAP = *mp; fixed_set = 1; }
@@ -1111,6 +1129,42 @@ static int emit_inplace(E *e, const img_t *m, uint64_t A, int id, const struct a
                 default: op_m(e, 0, 1, 0, 0xc7, -1, 0, a); b4(e, 0); break;
                 }
             } else store_n(e, a, opnd(e, d.rd, 0, RAX), d.sf);
+        }
+        if (wb) lea(e, hb, mb(hb, (int32_t)(int64_t)d.imm));
+        return K_TEMPLATE;
+    }
+    case A64X_LDST_PAIR: {
+        /* LDP / STP in place (12-03): the general form copied the base and both registers through scratch first -
+           `stp x22, x21, [sp, #-0x30]!` was seven instructions for two stores and the sp update, every prologue and
+           epilogue of every learned function. Now the mapped registers are stored from and loaded into directly. */
+        int V = d.f & 1, L = (d.f >> 1) & 1, sign = (d.f >> 2) & 1;
+        if (V) return -1;
+        int wb = d.op == 1 || d.op == 3;                                /* post-, pre-index */
+        int hb = hreg(d.rn, 1);
+        if (hb < 0) { if (wb) return -1; gld(e, RCX, d.rn, 1); hb = RCX; }
+        if (L && d.rd == d.ra) return -1;                               /* unpredictable: the general form */
+        if (wb && L && (d.rd == d.rn || d.ra == d.rn)) return -1;
+        int ha = hb;
+        if (tbi_base(d.rn)) { mov_rr(e, 1, RCX, hb); tbi_rcx(e); ha = RCX; }
+        unsigned n = d.sf;
+        int32_t off = d.op == 1 ? 0 : (int32_t)(int64_t)d.imm;
+        M a[2] = {mb(ha, off), mb(ha, off + (int32_t)n)};
+        int r[2] = {d.rd, d.ra};
+        if (L) {
+            int h[2] = {d.rd == 31 ? -2 : hreg(d.rd, 0), d.ra == 31 ? -2 : hreg(d.ra, 0)};
+            int first = (h[0] >= 0 && h[0] == ha) ? 1 : 0;              /* a destination that is the base goes last */
+            if (h[0] >= 0 && h[0] == ha && h[1] >= 0 && h[1] == ha) return -1;
+            for (int q = 0; q < 2; q++) {
+                int k = q ? 1 - first : first;
+                if (r[k] == 31) continue;
+                if (h[k] >= 0) { argmark(e, r[k]); load_n(e, h[k], a[k], n, sign, 1); }
+                else { load_n(e, RAX, a[k], n, sign, 1); ZXD = 1; gst(e, r[k], RAX, sign || n == 8, 0); }
+            }
+        } else {
+            for (int k = 0; k < 2; k++) {
+                if (r[k] == 31) { op_m(e, 0, n == 8, 0, 0xc7, -1, 0, a[k]); b4(e, 0); continue; }   /* store zero */
+                store_n(e, a[k], opnd(e, r[k], 0, k ? RDX : RAX), n);
+            }
         }
         if (wb) lea(e, hb, mb(hb, (int32_t)(int64_t)d.imm));
         return K_TEMPLATE;
