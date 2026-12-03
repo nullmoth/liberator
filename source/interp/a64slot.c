@@ -879,6 +879,9 @@ static void emit_helper_call(E *e, const img_t *m, uint64_t A) {
       top byte in rcx before the access (shl/shr by 8; EFLAGS are free here, nothing fuses across a load or a store).
       sp and the frame pointer never carry a tag. A writeback adds to the base as the guest had it, tag and all. */
 static int tbi_base(int rn) { return rn != 31 && rn != 29; }
+/* MEASURED 12-02: `and r, [rbx + mask]` instead (one uop, one cycle of latency) was no faster, a little slower
+   (Music 6.0/6.2, 5.7/6.0 ms per frame): memory-heavy code is short of load ports, not of shift ports. And no strip at
+   all is not an option: backboardd and the Music app both fault on a tag within a minute */
 static void tbi_rcx(E *e) { sh_ri(e, 4, 1, RCX, 8); sh_ri(e, 5, 1, RCX, 8); }
 /* load/store address -> M; may load rcx (base) and rdx (index) */
 static M ldst_addr(E *e, const struct a64_dec *d, int pair, int64_t *wboff, int *wb) {
