@@ -1125,6 +1125,13 @@ static int emit_inplace(E *e, const img_t *m, uint64_t A, int id, const struct a
         if (d.op == 3) { b1(e, 0xf9); if (!X.fuse_out) flags_save(e); }
         return K_TEMPLATE;
     }
+    case A64X_ADR: {                                                    /* ADR / ADRP: the address straight into Rd's register */
+        int hd = hreg(d.rd, 0);
+        if (hd < 0) return -1;
+        argmark(e, d.rd);
+        mov_ri(e, hd, d.op ? ((A & ~0xfffULL) + (d.imm << 12)) : (A + d.imm));
+        return K_TEMPLATE;
+    }
     case A64X_MOVW: {
         int hd = hreg(d.rd, 0);
         if (hd < 0) return -1;
