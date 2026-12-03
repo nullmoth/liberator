@@ -1197,6 +1197,7 @@ static void sse_r(E *e, unsigned pfx, int w, unsigned op, int reg, int rm) {
 }
 #define XMM0 0
 #define XMM1 1
+#define XMM2 2
 static void v_load(E *e, M a, unsigned n, int vr) {
     if (n == 16) { sse_m(e, 0xf3, 0x6f, XMM0, a); sse_m(e, 0xf3, 0x7f, XMM0, mb(RBX, OFF_V(vr))); return; }
     if (n == 8) sse_m(e, 0xf3, 0x7e, XMM0, a);                      /* movq xmm0, m64 (zero-extends) */
@@ -1221,7 +1222,7 @@ static void slow_tail(E *e, const img_t *m, uint64_t A, int jslow) {
     fix8(e, jd);
 }
 static int slot_nov(void);
-static int slot_has_sse41(void), slot_has_f16c(void);
+static int slot_has_sse41(void), slot_has_f16c(void), slot_has_aes(void);
 static int emit_fpsimd(E *e, const img_t *m, uint64_t A, uint32_t i) {
     unsigned rd = B(i, 4, 0), rn = B(i, 9, 5), rm = B(i, 20, 16);
     if (slot_nov() & 8) return -1;
@@ -1246,6 +1247,24 @@ static int emit_fpsimd(E *e, const img_t *m, uint64_t A, uint32_t i) {
     /* the PAC data family (PACIA..XPACD, opcode <= 0x11): identity on the value, nothing written (a64_dpreg.c) */
     if (B(i, 30, 21) == 0x2d6 && !BIT(i, 29) && B(i, 20, 16) == 1 && B(i, 15, 10) <= 0x11) return K_TEMPLATE;
 
+    /* AESE AESD AESMC AESIMC: 0100 1110 0010 1000 01 op 10 Rn Rd. arm64's AESE is SubBytes(ShiftRows(d ^ n)), x86's
+       AESENCLAST with a zero key after the xor; AESD likewise with AESDECLAST; MixColumns alone is AESDECLAST then AESENC,
+       both with a zero key (the byte and the inverse steps cancel); AESIMC is AESIMC. The state's byte order is the same
+       on both. 12-02 census: 6% of the Music app's helper calls (corecrypto's random numbers) */
+    if ((i & 0xffffcc00) == 0x4e284800 && slot_has_aes()) {
+        unsigned op = B(i, 13, 12);                                 /* 0 AESE 1 AESD 2 AESMC 3 AESIMC */
+        sse_m(e, 0xf3, 0x6f, XMM0, mb(RBX, OFF_V(rn)));
+        if (op < 2) { sse_m(e, 0x66, 0xef, XMM0, mb(RBX, OFF_V(rd))); }   /* pxor with d (aligned state) */
+        sse_r(e, 0x66, 0, 0xef, XMM1, XMM1);                        /* the zero key */
+        #define AESOP(o) (b1(e, 0x66), b1(e, 0x0f), b1(e, 0x38), b1(e, o), b1(e, 0xc1))   /* xmm0 <- op(xmm0, xmm1) */
+        if (op == 0) AESOP(0xdd);                                   /* aesenclast */
+        else if (op == 1) AESOP(0xdf);                              /* aesdeclast */
+        else if (op == 2) { AESOP(0xdf); AESOP(0xdc); }             /* aesdeclast, aesenc */
+        else { b1(e, 0x66); b1(e, 0x0f); b1(e, 0x38); b1(e, 0xdb); b1(e, 0xc0); }   /* aesimc xmm0, xmm0 */
+        #undef AESOP
+        sse_m(e, 0xf3, 0x7f, XMM0, mb(RBX, OFF_V(rd)));
+        return K_TEMPLATE;
+    }
     /* Advanced SIMD three-same, integer: 0 Q U 01110 size 1 Rm opcode 1 Rn Rd */
     if (!BIT(i, 31) && B(i, 28, 24) == 0x0e && BIT(i, 21) && BIT(i, 10)) {
         unsigned Q = BIT(i, 30), U = BIT(i, 29), size = B(i, 23, 22), opc = B(i, 15, 11);
@@ -1264,6 +1283,13 @@ static int emit_fpsimd(E *e, const img_t *m, uint64_t A, uint32_t i) {
             op = 0x74 + size;
         } else if (opc == 0x06 && !U && size <= 2) {                /* CMGT (signed) */
             op = 0x64 + size;
+        }
+        if (opc == 0x03 && !U && size == 3) {                       /* ORN: n | ~m */
+            sse_m(e, 0xf3, 0x6f, XMM0, mb(RBX, OFF_V(rn))); sse_m(e, 0xf3, 0x6f, XMM1, mb(RBX, OFF_V(rm)));
+            sse_r(e, 0x66, 0, 0x76, XMM2, XMM2); sse_r(e, 0x66, 0, 0xef, XMM1, XMM2); sse_r(e, 0x66, 0, 0xeb, XMM0, XMM1);
+            if (!Q) sse_r(e, 0xf3, 0, 0x7e, XMM0, XMM0);
+            sse_m(e, 0xf3, 0x7f, XMM0, mb(RBX, OFF_V(rd)));
+            return K_TEMPLATE;
         }
         if (op < 0) return -1;
         if (swap) { sse_m(e, 0xf3, 0x6f, XMM0, mb(RBX, OFF_V(rm))); sse_m(e, 0xf3, 0x6f, XMM1, mb(RBX, OFF_V(rn))); }
@@ -1507,6 +1533,11 @@ static int slot_has_sse42(void) {
 static int slot_has_f16c(void) {
     static int v = -1;
     if (v < 0) { unsigned a = 1, b, c, d; __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d) : "c"(0)); v = ((c >> 29) & 1) && slot_has_fma(); }
+    return v;
+}
+static int slot_has_aes(void) {                 /* AES-NI: CPUID.1 ECX bit 25 */
+    static int v = -1;
+    if (v < 0) { unsigned a = 1, b, c, d; __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d) : "c"(0)); v = (c >> 25) & 1; }
     return v;
 }
 /* VEX.128.66.0F38 op (FMA3 "231": d = s1 * s2 +/- d), xmm0..xmm7 only; W = 1 doubles, 0 singles */
@@ -2597,6 +2628,27 @@ static int emit_insn(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall) {
         gld(e, RAX, (int)rm, 0);
         if (swp) op_m(e, sz == 1, sz == 3, 0, sz == 0 ? 0x86 : 0x87, -1, RAX, mb(RCX, 0));          /* xchg: locked by itself */
         else { b1(e, 0xf0); op_m(e, sz == 1, sz == 3, 0, 0x0f, sz == 0 ? 0xc0 : 0xc1, RAX, mb(RCX, 0)); }   /* lock xadd */
+        if (sz < 2) op_r(e, 0, 0, 0x0f, sz ? 0xb7 : 0xb6, RAX, RAX);
+        ZXD = sz < 3; gst(e, (int)rd, RAX, sz == 3, 0);
+        return K_TEMPLATE;
+    }
+    /* LDCLR LDEOR LDSET (and their ST forms, Rt = zr), every size and ordering: the old value, by a lock cmpxchg loop
+       (x86 has no fetch-or); a locked op is stronger than any of the orderings. 12-02 census: 7% of the Music app's
+       helper calls (LDSETAL / LDCLRAL in the Swift runtime's flag words) */
+    if (B(i, 29, 27) == 0x07 && !BIT(i, 26) && B(i, 25, 24) == 0 && BIT(i, 21) && B(i, 11, 10) == 0 && !BIT(i, 15) &&
+        B(i, 14, 12) >= 1 && B(i, 14, 12) <= 3) {
+        unsigned sz = B(i, 31, 30), op = B(i, 14, 12);             /* 1 CLR (and not) 2 EOR 3 SET (or) */
+        int w = sz == 3, p16 = sz == 1;
+        gld(e, RCX, (int)rn, 1);
+        if (tbi_base((int)rn)) tbi_rcx(e);
+        if (sz < 2) op_m(e, 0, 0, 0, 0x0f, sz ? 0xb7 : 0xb6, RAX, mb(RCX, 0));   /* movzx */
+        else op_m(e, 0, w, 0, 0x8b, -1, RAX, mb(RCX, 0));
+        int top = e->n;
+        gld(e, RDX, (int)rm, 0);
+        if (op == 1) unary(e, 2, 1, RDX);                           /* not rdx */
+        alu_rr(e, op == 1 ? 0x21 : op == 2 ? 0x31 : 0x09, 1, RDX, RAX);
+        b1(e, 0xf0); op_m(e, p16, w, 0, 0x0f, sz == 0 ? 0xb0 : 0xb1, RDX, mb(RCX, 0));   /* lock cmpxchg */
+        b1(e, 0x75); b1(e, (uint8_t)(top - (e->n + 1)));            /* jne: rax holds what memory has now */
         if (sz < 2) op_r(e, 0, 0, 0x0f, sz ? 0xb7 : 0xb6, RAX, RAX);
         ZXD = sz < 3; gst(e, (int)rd, RAX, sz == 3, 0);
         return K_TEMPLATE;
