@@ -250,7 +250,8 @@ typedef struct {
     uint64_t hot;               /* a loop got hot: the engine learns its function (entered like the helper) */
     uint64_t check;             /* debug (ARM2X86_SLOTS_CHECK): the state, logged from C, then the template */
     uint8_t *lab;               /* per instruction: 1 = a label (branch target / return point: patchable NOP first),
-                                   2 = a backward direct branch (counts down in cnt[]) */
+                                   2 = a backward direct branch, 4 = a direct call, 8 = a function start (each of
+                                   these counts down in cnt[]) */
     uint32_t *cnt;              /* per instruction: the back-edge countdown */
     uint8_t *hcur, *hend;       /* the hot-call stubs */
     uint8_t lazy;               /* slots converted a page at a time, on the first fault into the page (slot_lazy) */
@@ -3088,16 +3089,35 @@ static void emit_label_nop(E *e, const img_t *m, uint64_t A) {
     if (m->lab && (m->lab[(A - m->tb) / 4] & 1)) for (int i = 0; i < 5; i++) b1(e, LABNOP[i]);
 }
 /* the back-edge countdown: sub dword [rip + cnt], 1 ; jz <stub: hot call, jmp back> */
+/* ENTRY COUNTERS (12-02): hotness was counted only at back-edges and direct call sites, so a function reached by an
+      indirect call or jump and without a loop - every Objective-C method (objc_msgSend's br x17), every Swift vtable
+      and witness call - was never learned and ran in plain slots (~1.5x slower than a skill: fgsim/bench1, learning
+      off/on). A function start (LC_FUNCTION_STARTS) is now a label (lab 1: its slot can be patched into the skill) with
+      a counter of its own (lab 8); its hot stub comes from the top of the overflow area, whose budget is 24 bytes an
+      instruction and which uses ~1.3. ARM2X86_SLOTS_ENTRYHOT=0: off */
+static int entryhot_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *v = getenv("ARM2X86_SLOTS_ENTRYHOT"); on = !v || atoi(v) > 0; }
+    return on;
+}
+static void mark_entry(img_t *m, size_t k) {
+    uint64_t A = m->tb + 4 * k, lo, hi;
+    if (entryhot_on() && m->lab && slot_func_bounds && !slot_func_bounds(A, &lo, &hi) && lo == A) m->lab[k] |= 1 | 8;
+}
 static void emit_backedge_count(E *e, img_t *m, uint64_t A) {
     size_t k = (A - m->tb) / 4;
-    if (!m->lab || !(m->lab[k] & 6) || m->hend - m->hcur < 64) return;
+    if (!m->lab || !(m->lab[k] & 14)) return;
+    int top = !(m->lab[k] & 6);                                         /* an entry counter only: its stub below ovf_end */
+    if (top ? m->ovf_end - m->ovf < 4096 : m->hend - m->hcur < 64) return;
     b1(e, 0x83); b1(e, 0x2d); b4(e, rel32(ecur(e) + 5, (uint64_t)(uintptr_t)&m->cnt[k])); b1(e, 1);
     b1(e, 0x0f); b1(e, 0x84); int at = e->n; b4(e, 0);
     uint64_t resume = ecur(e);
-    E hs; hs.n = 0; hs.va = (uint64_t)(uintptr_t)m->hcur;
+    uint8_t *where = top ? m->ovf_end - 64 : m->hcur;
+    E hs; hs.n = 0; hs.va = (uint64_t)(uintptr_t)where;
     emit_hot_call(&hs, m, A);
     jmp_to(&hs, resume);
-    memcpy(m->hcur, hs.buf, (size_t)hs.n); m->hcur += hs.n;
+    memcpy(where, hs.buf, (size_t)hs.n);
+    if (top) m->ovf_end -= 64; else m->hcur += hs.n;
     uint32_t r = rel32(resume, hs.va); memcpy(e->buf + at, &r, 4);
 }
 uint64_t slot_force_lo, slot_force_hi;     /* [lo, hi): templates replaced by the helper (debug bisection) */
@@ -3202,7 +3222,7 @@ static int image_add_locked(uint64_t tb, uint64_t tlen) {
         m->cnt = (uint32_t *)(uintptr_t)(((uintptr_t)after + 7) & ~(uintptr_t)7);
         after = (uint8_t *)(m->cnt + n);
         if (!m->lazy)                                   /* lazy: each page sets its own counters when it is converted */
-            for (size_t k = 0; k < n; k++) m->cnt[k] = (lab[k] & 6) ? (uint32_t)slot_hot_threshold : CNT_NEVER;
+            for (size_t k = 0; k < n; k++) { mark_entry(m, k); m->cnt[k] = (lab[k] & 14) ? (uint32_t)slot_hot_threshold : CNT_NEVER; }
         m->hcur = after; m->hend = after + nbe * 2 * 48 + 64;
         after = m->hend;
     }
@@ -3254,7 +3274,7 @@ int slot_lazy_fault(unsigned long a) {
             size_t n = (size_t)(m->tlen / 4), k0 = (size_t)((pg - m->sb) / SLOT), k1 = k0 + 4096 / SLOT;
             if (k1 > n) k1 = n;
             for (size_t k = k0; k < k1; k++) {
-                if (m->lab) m->cnt[k] = (m->lab[k] & 6) ? (uint32_t)slot_hot_threshold : CNT_NEVER;
+                if (m->lab) { mark_entry(m, k); m->cnt[k] = (m->lab[k] & 14) ? (uint32_t)slot_hot_threshold : CNT_NEVER; }
                 place_insn(m, m->tb + 4 * k, slot_word(m->tb + 4 * k));
             }
             if (k1 * SLOT < (pg - m->sb) + 4096)                          /* past the last instruction: never run */
@@ -3514,9 +3534,18 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
     sk = *m; OPT = m->opt;
     /* a function that calls keeps the image's map: every return lands on a patched return point, and with one map
           that is a single jmp back into the skill instead of an eleven-register shuffle */
-    int calls = 0;
-    for (size_t k = 0; k < n; k++) { int c; direct_target(fb + 4 * k, w[k], &c); if (c || is_blr(w[k])) calls = 1; }
-    if (!(live && calls)) rmap_choose_w(&sk.map, w, n, exec);
+    int calls = 0, loops = 0;
+    for (size_t k = 0; k < n; k++) {
+        int c; uint64_t t = direct_target(fb + 4 * k, w[k], &c);
+        if (c || is_blr(w[k])) calls = 1;
+        if (t && !c && t >= fb && t <= fb + 4 * k) loops = 1;
+    }
+    /* a leaf without a loop keeps the image's map too (12-02): with entry counters many small methods are learned, and
+       for a getter the eleven-register shuffle in and out costs more than the skill saves. ARM2X86_SLOTS_LEAFMAP=all:
+       every leaf its own map, as before */
+    static int leafall = -1;
+    if (leafall < 0) { const char *v = getenv("ARM2X86_SLOTS_LEAFMAP"); leafall = v && !strcmp(v, "all"); }
+    if (!(live && calls) && (loops || leafall || !live)) rmap_choose_w(&sk.map, w, n, exec);
     struct frw *f = calloc(n, sizeof *f);
     int *lin = calloc(n, sizeof(int)), *lout = calloc(n, sizeof(int)), *label = calloc(n, sizeof(int));
     uint64_t *off = calloc(n + 1, sizeof(uint64_t));
@@ -3707,9 +3736,9 @@ static void learn_fn(img_t *m, uint64_t lo, uint64_t hi, uint64_t hotk, int unif
     if (rc) { LST.failed++; LST.why[(-rc) & 7]++; } else { LST.skills++; slot_learned_ring[slot_learned_n++ & 15] = lo; crash_note(); }
 }
 /* functions already learned (each once): a small open-addressed set keyed by start */
-static uint64_t LEARNED[1 << 14];
+static uint64_t LEARNED[1 << 17];                                        /* 1 MB: entry counters learn many more functions */
 static int learned_at(uint64_t lo) {
-    for (unsigned h = (unsigned)(lo >> 2) & ((1 << 14) - 1), i = 0; i < 64; i++, h = (h + 1) & ((1 << 14) - 1)) {
+    for (unsigned h = (unsigned)(lo >> 2) & ((1 << 17) - 1), i = 0; i < 64; i++, h = (h + 1) & ((1 << 17) - 1)) {
         if (LEARNED[h] == lo) return 1;
         if (!LEARNED[h]) { LEARNED[h] = lo; return 0; }
     }
