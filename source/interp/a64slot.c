@@ -4061,6 +4061,10 @@ static void flag_info(const img_t *m, uint64_t A, uint32_t i, uint64_t fb, uint6
         unsigned opc = B(i, 24, 21);
         if (opc == 2) { f->fall = 0; f->unknown = 1; return; }           /* RET: an outlined callee returns flags */
         if (opc == 1) { f->rd = 1; f->wr = 1; return; }                  /* BLR: the callee may read and set them */
+        /* BR x17 right after EOR x17, x17, x16: the Objective-C method cache's IMP decode (objc_msgSend and its kin),
+              a jump into a method's entry, where no flags are live (12-03: the cache probe's two compares saved the
+              flags to the state on every send for it) */
+        if (B(i, 9, 5) == 17 && A >= 4 && slot_word(A - 4) == 0xca100231) { f->fall = 0; return; }
         f->fall = 0; f->unknown = 1; return;                             /* BR: a jump table we cannot see */
     }
     E tmp; tmp.n = 0; tmp.va = slot_of(m, A); int fall;
@@ -4246,7 +4250,22 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
     static int leafswap = -1;
     if (leafswap < 0) { const char *v = getenv("ARM2X86_SLOTS_LEAFSWAP"); leafswap = !v || atoi(v) > 0; }
     if (!(live && calls) && (loops || leafall || !live)) {
-        if (leafswap && live && fixed_set && !memcmp(&m->map, &FIXED_MAP, sizeof FIXED_MAP)) loop_map(&sk.map, &m->map, w, n, exec);
+        if (leafswap && live && fixed_set && !memcmp(&m->map, &FIXED_MAP, sizeof FIXED_MAP)) {
+            /* the way straight down from the entry (conditional branches not taken) is the hot path compilers lay out:
+               its registers count 16 times (12-03: objc_msgSend's probe kept x14 to x16 in the state, outvoted by
+               the registers of its slow paths) */
+            uint64_t *wt = malloc(n * sizeof *wt);
+            if (wt) {
+                for (size_t k = 0; k < n; k++) wt[k] = exec ? exec[k] : 1;
+                for (size_t k = 0; k < n; k++) {
+                    wt[k] *= 16;
+                    struct a64_dec dd; int idd = a64_spec(w[k], &dd);
+                    if ((idd == A64X_B && !dd.op) || (w[k] & 0xfe000000) == 0xd6000000 || (w[k] & 0xff000000) == 0xd4000000) break;
+                }
+            }
+            loop_map(&sk.map, &m->map, w, n, wt ? wt : exec);
+            free(wt);
+        }
         else rmap_choose_w(&sk.map, w, n, exec);
     }
     struct frw *f = calloc(n, sizeof *f);
