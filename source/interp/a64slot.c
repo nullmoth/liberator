@@ -3812,6 +3812,41 @@ static uint64_t stub_target(uint64_t a) {
 #endif
     return t & 0x00fffffffffffffcull;
 }
+/* LEARNING OFF THE GUEST'S THREAD (12-03): a hot counter compiled the function there and then, under slot_mu, on the
+      thread that tripped it - the main thread, mid-frame, after a tap. Now the function goes on a queue and a host
+      thread of the engine's own compiles it (and patches its ways in, as before, under slot_mu); the guest goes on in
+      slots meanwhile. A full queue compiles in place, as before. ARM2X86_SLOTS_BGLEARN=0: in place always */
+static struct { img_t *m; uint64_t lo, hi, hotk; } LQ[4096];
+static unsigned lq_head, lq_tail;
+static pthread_mutex_t lq_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t lq_cv = PTHREAD_COND_INITIALIZER;
+static void *learn_worker(void *unused) {
+    (void)unused;
+    pthread_setname_np("a2x learner");
+    for (;;) {
+        pthread_mutex_lock(&lq_mu);
+        while (lq_head == lq_tail) pthread_cond_wait(&lq_cv, &lq_mu);
+        unsigned k = lq_tail++ & 4095;
+        img_t *m = LQ[k].m; uint64_t lo = LQ[k].lo, hi = LQ[k].hi, hotk = LQ[k].hotk;
+        pthread_mutex_unlock(&lq_mu);
+        pthread_mutex_lock(&slot_mu);
+        learn_fn(m, lo, hi, hotk, 0);
+        pthread_mutex_unlock(&slot_mu);
+    }
+    return 0;
+}
+static void learn_start(void) { pthread_t t; if (pthread_create(&t, 0, learn_worker, 0) == 0) pthread_detach(t); }
+static int learn_later(img_t *m, uint64_t lo, uint64_t hi, uint64_t hotk) {
+    static int on = -1; static pthread_once_t once = PTHREAD_ONCE_INIT;
+    if (on < 0) { const char *v = getenv("ARM2X86_SLOTS_BGLEARN"); on = !v || atoi(v) > 0; }
+    if (!on) return 0;
+    pthread_once(&once, learn_start);
+    pthread_mutex_lock(&lq_mu);
+    int ok = lq_head - lq_tail < 4096;
+    if (ok) { unsigned k = lq_head++ & 4095; LQ[k].m = m; LQ[k].lo = lo; LQ[k].hi = hi; LQ[k].hotk = hotk; pthread_cond_signal(&lq_cv); }
+    pthread_mutex_unlock(&lq_mu);
+    return ok;
+}
 static uint64_t slot_hot_c(a64 *s, uint64_t A) {
     (void)s;
     pthread_mutex_lock(&slot_mu);
@@ -3829,7 +3864,8 @@ static uint64_t slot_hot_c(a64 *s, uint64_t A) {
         if (!nb && (m->lab[k] & 4) && (at - m->tb) < m->tlen && (st = stub_target(at)) && (mc = img_find_w(st)) && mc->cnt &&
             !slot_func_bounds(st, &lo, &hi))
             nb = learned_at(lo) ? 1 : -1;                               /* the callee, in its own image */
-        if (nb < 0) learn_fn(mc, lo, hi, (m->lab[k] & 4) ? (uint64_t)-1 : k, 0);
+        uint64_t hotk = (m->lab[k] & 4) ? (uint64_t)-1 : k;
+        if (nb < 0 && !learn_later(mc, lo, hi, hotk)) learn_fn(mc, lo, hi, hotk, 0);
         else { LST.nobounds++; LST.nb[nb == 0 && (m->lab[k] & 4) && (at - m->tb) < m->tlen ? 3 : nb]++; }
     }
     pthread_mutex_unlock(&slot_mu);
