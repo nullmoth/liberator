@@ -1381,6 +1381,39 @@ static int emit_fpsimd(E *e, const img_t *m, uint64_t A, uint32_t i) {
         slow_tail(e, m, A, js);
         return K_TEMPLATE;
     }
+    /* SCVTF UCVTF FCVTZS FCVTZU, fixed point: sf 0 0 11110 type 0 rmode opcode scale Rn Rd (fbits = 64 - scale), the
+       interpreter's way: the integer through a double divided by 2^fbits (a multiply by 2^-fbits is the same, exactly),
+       then the single's rounding; the other way the value as a double times 2^fbits, truncated, a result that does not
+       fit to the helper. 12-02 census: 2% of the Music app's helper calls */
+    if ((i & 0x7f200000) == 0x1e000000 && B(i, 23, 22) <= 1 && (BIT(i, 31) || BIT(i, 15))) {
+        unsigned sf = BIT(i, 31), type = B(i, 23, 22), rmode = B(i, 20, 19), opcode = B(i, 18, 16), fbits = 64 - B(i, 15, 10);
+        M vd = mb(RBX, OFF_V(rd));
+        if (rmode == 0 && (opcode == 2 || opcode == 3)) {
+            gld(e, RAX, (int)rn, 0);
+            if (!sf) { if (opcode == 2) op_r(e, 1, 0, 0x63, -1, RAX, RAX); else mov_rr(e, 0, RAX, RAX); }
+            int js = -1;
+            if (sf && opcode == 3) { alu_rr(e, 0x85, 1, RAX, RAX); js = jcc8(e, 8); }   /* UCVTF from X: below 2^63 only */
+            b1(e, 0x0f); b1(e, 0x57); b1(e, 0xc0);                  /* xorps xmm0, xmm0 */
+            sse_r(e, 0xf2, 1, 0x2a, XMM0, RAX);                     /* cvtsi2sd xmm0, rax */
+            mov_ri(e, RAX, (uint64_t)(1023 - fbits) << 52); sse_r(e, 0x66, 1, 0x6e, XMM1, RAX);
+            sse_r(e, 0xf2, 0, 0x59, XMM0, XMM1);                    /* mulsd: / 2^fbits */
+            if (!type) { b1(e, 0x0f); b1(e, 0x57); b1(e, 0xc9); sse_r(e, 0xf2, 0, 0x5a, XMM1, XMM0); sse_m(e, 0xf3, 0x7f, XMM1, vd); }
+            else sse_m(e, 0xf3, 0x7f, XMM0, vd);
+            if (js >= 0) slow_tail(e, m, A, js);
+            return K_TEMPLATE;
+        }
+        if (rmode == 3 && opcode <= 1) {
+            sse_m(e, type ? 0xf2 : 0xf3, 0x10, XMM0, mb(RBX, OFF_V(rn)));
+            if (!type) sse_r(e, 0xf3, 0, 0x5a, XMM0, XMM0);         /* cvtss2sd: exact */
+            mov_ri(e, RAX, (uint64_t)(1023 + fbits) << 52); sse_r(e, 0x66, 1, 0x6e, XMM1, RAX);
+            sse_r(e, 0xf2, 0, 0x59, XMM0, XMM1);                    /* mulsd: * 2^fbits (exact, or inf: the sentinel) */
+            sse_r(e, 0xf2, 1, 0x2c, RAX, XMM0);                     /* cvttsd2si rax */
+            int js = jcc8(e, cvt_unfit(e, (int)opcode, (int)sf));
+            gst(e, (int)rd, RAX, (int)sf, 0);
+            slow_tail(e, m, A, js);
+            return K_TEMPLATE;
+        }
+    }
     /* scalar floating point: M=0 S=0 11110 type 1 ..., single (type 0) and double (type 1) only */
     if (B(i, 30, 24) == 0x1e && BIT(i, 21) && B(i, 23, 22) <= 1) {
         unsigned type = B(i, 23, 22), sf = BIT(i, 31);
@@ -2202,7 +2235,21 @@ static int emit_simd_vimage(E *e, const img_t *m, uint64_t A, uint32_t i) {
         unsigned lg = immh & 8 ? 3 : immh & 4 ? 2 : immh & 2 ? 1 : 0, es = 8u << lg;
         if (opc == 0x00 || opc == 0x02) {                           /* SSHR USHR SSRA USRA */
             unsigned sh = 2 * es - ihb;
-            if (lg == 0 || (lg == 3 && !Q) || (lg == 3 && !U)) return -1;   /* no byte shifts in SSE, no 64-bit arithmetic one */
+            if ((lg == 3 && !Q) || (lg == 3 && !U)) return -1;     /* no 64-bit arithmetic shift in SSE */
+            if (lg == 0) {                                          /* bytes: USHR by psrlw and a mask, SSHR through halfwords */
+                unsigned s8 = sh >= 8 ? (U ? 8 : 7) : sh;
+                vld(e, XMM0, (int)rn);
+                if (U && s8 == 8) vop(e, 0xef, XMM0, XMM0);
+                else if (U) { vsh(e, 0x71, 2, XMM0, s8); mov_ri(e, RAX, (0xffu >> s8) * 0x01010101u); sse_r(e, 0x66, 0, 0x6e, XMM1, RAX); vop(e, 0x70, XMM1, XMM1); b1(e, 0); vop(e, 0xdb, XMM0, XMM1); }
+                else {                                              /* each byte twice in a halfword, psraw 8 + s, packsswb */
+                    vop(e, 0x6f, XMM1, XMM0); vop(e, 0x60, XMM0, XMM0); vop(e, 0x68, XMM1, XMM1);
+                    vsh(e, 0x71, 4, XMM0, 8 + s8); vsh(e, 0x71, 4, XMM1, 8 + s8); vop(e, 0x63, XMM0, XMM1);
+                }
+                if (opc == 0x02) { vld(e, XMM1, (int)rd); vop(e, 0xfc, XMM1, XMM0); vop(e, 0x6f, XMM0, XMM1); }   /* SSRA USRA: paddb */
+                if (!Q) vzhi(e, XMM0);
+                vst(e, (int)rd, XMM0);
+                return K_TEMPLATE;
+            }
             static const unsigned SHOP[4] = {0, 0x71, 0x72, 0x73}, ADDOP[4] = {0, 0xfd, 0xfe, 0xd4};
             vld(e, XMM0, (int)rn);
             vsh(e, SHOP[lg], U ? 2 : 4, XMM0, sh >= es ? (U ? es : es - 1) : sh);   /* by esize: zero, or the sign everywhere */
