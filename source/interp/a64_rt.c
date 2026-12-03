@@ -286,8 +286,8 @@ static void a2x_slots_report(void) {
     if (slot_lazy) fprintf(a2x_errf(), "[slots] lazy: %llu images reserved, %llu pages converted\n",
                            (unsigned long long)t.lazy_images, (unsigned long long)t.lazy_pages);
     { struct slot_learnst L; slot_learn_stats(&L);
-      fprintf(a2x_errf(), "[slots] learning: hot %llu skills %llu failed %llu no-bounds %llu too-big %llu labels patched %llu\n",
-              (unsigned long long)L.hot, (unsigned long long)L.skills, (unsigned long long)L.failed,
+      fprintf(a2x_errf(), "[slots] learning: hot %llu skills %llu (%llu with a loop map) failed %llu no-bounds %llu too-big %llu labels patched %llu\n",
+              (unsigned long long)L.hot, (unsigned long long)L.skills, (unsigned long long)L.loops, (unsigned long long)L.failed,
               (unsigned long long)L.nobounds, (unsigned long long)L.toobig, (unsigned long long)L.patched);
       if (L.nobounds) fprintf(a2x_errf(), "[slots] no bounds: %llu none, %llu learned already, %llu outside the image, %llu calls to a stub\n",
                               (unsigned long long)L.nb[0], (unsigned long long)L.nb[1], (unsigned long long)L.nb[2], (unsigned long long)L.nb[3]);

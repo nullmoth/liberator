@@ -654,8 +654,7 @@ static int stubs_init(void) {
 
 /* Count how often each guest register is named in the image and give the busiest ones host registers. A static
    count, not a time-weighted one: the hot loop's registers are not known at conversion time. */
-static void rmap_choose_w(struct rmap *mp, const uint32_t *w, size_t n, const uint64_t *wt) {
-    uint64_t cnt[32] = {0};
+static void rcount(uint64_t cnt[32], const uint32_t *w, size_t n, const uint64_t *wt) {
     for (size_t k = 0; k < n; k++) {
         uint64_t one = wt ? wt[k] : 1;
         if (!one) continue;
@@ -670,6 +669,8 @@ static void rmap_choose_w(struct rmap *mp, const uint32_t *w, size_t n, const ui
             if (id == A64X_LDST_REG && d.op == 3 && rm != 31) cnt[rm] += one;
             break;
         case A64X_B: if (d.op) cnt[30] += one; break;
+        case A64X_BCOND: break;                                       /* no register (its low fields are the condition) */
+        case A64X_CB: case A64X_TB: if (rd != 31) cnt[rd] += one; break;
         case A64X_ADR: case A64X_MOVW: if (rd != 31) cnt[rd] += one; break;
         case A64X_ADDSUB_IMM: case A64X_LOGIC_IMM:
             cnt[rn == 31 ? GSP : rn] += one; cnt[rd == 31 ? GSP : rd] += one; break;
@@ -682,6 +683,10 @@ static void rmap_choose_w(struct rmap *mp, const uint32_t *w, size_t n, const ui
             break;
         }
     }
+}
+static void rmap_choose_w(struct rmap *mp, const uint32_t *w, size_t n, const uint64_t *wt) {
+    uint64_t cnt[32] = {0};
+    rcount(cnt, w, n, wt);
     cnt[GSP] += 1;                                                   /* ties go to sp */
     if (OPT & OPT_RSP) cnt[GSP] = 0;                                 /* sp lives in rsp: not one of the eleven */
     if (0) {}
@@ -735,6 +740,35 @@ static void rmap_choose(struct rmap *mp, const uint32_t *w, size_t n) {
     if (!fixed_set) { FIXED_MAP = *mp; fixed_set = 1; }
 }
 
+/* LOOP MAPS (12-03): a function that calls keeps the image's map (its returns land on patched return points), so a hot
+      loop in it that calls nothing ran with its own registers in memory: fgsim/bench1's table walk did twelve state
+      loads and stores an iteration. Such a loop now gets a map of its own, the image's with the loop's busiest
+      unmapped registers given the host registers of the image's least used ones in it: entering converts (remap moves
+      only the swapped ones), the back edge stays in it, every exit converts back. lm = base with those swaps; the
+      count of swaps is returned (0: the loop has nothing to gain). ARM2X86_SLOTS_LOOPMAP=0: off */
+static int loopmap_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("ARM2X86_SLOTS_LOOPMAP"); v = !e || atoi(e) > 0; } return v; }
+static int loop_map(struct rmap *lm, const struct rmap *base, const uint32_t *w, size_t n, const uint64_t *wt) {
+    uint64_t cnt[32] = {0};
+    rcount(cnt, w, n, wt);
+    *lm = *base;
+    int swaps = 0; uint8_t placed[32] = {0};
+    for (;;) {
+        int c = -1, v = -1;
+        for (int g = 0; g < 32; g++) if (lm->g2h[g] < 0 && cnt[g] && (c < 0 || cnt[g] > cnt[c])) c = g;
+        for (int i = 0; i < lm->n; i++) { int g = lm->g[i]; if (!placed[g] && (v < 0 || cnt[g] < cnt[v])) v = g; }
+        if (c < 0 || v < 0 || cnt[c] <= cnt[v] * 2) break;            /* worth a register only well above its owner */
+        for (int i = 0; i < lm->n; i++) if (lm->g[i] == v) { lm->g[i] = (int8_t)c; lm->g2h[c] = lm->h[i]; }
+        lm->g2h[v] = -1;
+        placed[c] = 1;                                                 /* never a victim after this */
+        swaps++;
+    }
+    return swaps;
+}
+/* the loops of a skill that have their own map (up to 8, innermost, not overlapping): bounds (instruction indices),
+   where the body starts after the prologue, the exits' thunks (each converts back to the skill's map, then goes where
+   the branch went), the loop's own image copy (map and stubs); LPI = the one being emitted, or -1 */
+struct lpinfo { size_t h, j; uint64_t hbody; int nx; uint64_t xt[64], xa[64]; img_t lk; };
+static struct lpinfo LPS[8]; static int NLP, LPI = -1;
 /* the stubs that spill or reload: one set per image, because each image has its own map */
 static uint8_t *emit_image_stubs(img_t *m, uint8_t *p) {
     E e;
@@ -3992,10 +4026,12 @@ void slot_stats_get(struct slot_stats *o) { *o = st; }
  layout: the instructions packed back to back (no slot padding), direct branches straight to the skill's copy.
    The function's entry slot is patched to jump into the skill; every other slot keeps its strict code, so a jump
    into the middle of the function from anywhere still runs correct code. */
+/* from one map to another: a guest register that keeps its host register stays put; the rest are stored, then loaded
+   (stores first: a host register can change owners) */
 static void remap(E *e, const struct rmap *from, const struct rmap *to) {
     if (!memcmp(from, to, sizeof *from)) return;
-    for (int i = 0; i < from->n; i++) st64(e, mb(RBX, goff(from->g[i])), from->h[i]);
-    for (int i = 0; i < to->n; i++) ld64(e, to->h[i], mb(RBX, goff(to->g[i])));
+    for (int i = 0; i < from->n; i++) if (to->g2h[from->g[i]] != from->h[i]) st64(e, mb(RBX, goff(from->g[i])), from->h[i]);
+    for (int i = 0; i < to->n; i++) if (from->g2h[to->g[i]] != to->h[i]) ld64(e, to->h[i], mb(RBX, goff(to->g[i])));
 }
 struct frw { int rd, wr, kind, fall, succ_in, ret, unknown; uint64_t t; };
 static void flag_info(const img_t *m, uint64_t A, uint32_t i, uint64_t fb, uint64_t fl, struct frw *f) {
@@ -4142,6 +4178,13 @@ static void untag_scan(const uint32_t *w, size_t n, const int *label, uint32_t *
 
 static const img_t *SK_IMG; static uint64_t SK_FB, SK_FL, SK_BASE, *SK_OFF, *SK_OUT, SK_NOUT; static uint64_t SK_OUTT[256], SK_OUTA[256];
 static uint64_t skill_tgt(uint64_t t) {
+    if (LPI >= 0) {                                                      /* a branch inside a loop with its own map */
+        const struct lpinfo *L = &LPS[LPI];
+        size_t ti = (size_t)((t - SK_FB) / 4);
+        if (t - SK_FB < SK_FL && ti >= L->h && ti <= L->j) return SK_BASE + (ti == L->h ? L->hbody : SK_OFF[ti]);
+        for (int q = 0; q < L->nx; q++) if (L->xt[q] == t) return L->xa[q];
+        return SK_BASE;                                                  /* unreachable: every exit has a thunk */
+    }
     if (t - SK_FB < SK_FL) return SK_BASE + SK_OFF[(t - SK_FB) / 4];
     for (uint64_t j = 0; j < SK_NOUT; j++) if (SK_OUTT[j] == t) return SK_OUTA[j];
     return SK_BASE;                                                      /* unreachable: every out target has a thunk */
@@ -4240,8 +4283,47 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
         fo[k] = !lout[k + 1];                                            /* still needed after the reader: keep the save */
         fused++;
     }
+    /* loops of their own map (LOOP MAPS above): innermost single-entry loops that call nothing (no BL, no branch through
+       a register, no SVC / BRK), in a function that calls and so keeps the image's map. A loop the counters saw iterate
+       only a little (1..63 times over the episode) is left alone; one they never saw is taken (12-03: a function is
+       learned when its first loop gets hot, before its later ones have run) */
+    NLP = 0; LPI = -1;
+    int8_t *loopof = calloc(n, 1);                                       /* 0, or 1 + the loop it is in */
+    if (live && calls && exec && loopmap_on() && loopof) {
+        for (size_t j = 0; j < n && NLP < 8; j++) {
+            int c; uint64_t t = direct_target(fb + 4 * j, w[j], &c);
+            if (!t || c || t < fb || t > fb + 4 * j) continue;
+            size_t h = (size_t)((t - fb) / 4);
+            uint64_t outer = h ? exec[h - 1] : 1, wgt = exec[h] > outer ? exec[h] - outer : 0;   /* its own iterations */
+            if (j - h + 1 > 512 || (wgt > 0 && wgt < 64)) continue;
+            int ok = 1, nx = 0; uint64_t xt[64];
+            for (size_t k = h; k <= j && ok; k++) {
+                uint32_t x = w[k]; int cc; uint64_t t2 = direct_target(fb + 4 * k, x, &cc);
+                if (cc || (x & 0xfe000000) == 0xd6000000 || (x & 0xff000000) == 0xd4000000) ok = 0;
+                if (k < j && t2 && !cc && t2 >= fb + 4 * h && t2 <= fb + 4 * k) ok = 0;   /* a loop inside it: not innermost */
+                if (loopof[k]) ok = 0;                                   /* overlaps one already taken */
+                if (k > h && m->lab && (m->lab[k0 + k] & 1)) ok = 0;    /* a way in from outside the function */
+                if (!f[k].t) continue;
+                size_t ti = (size_t)((f[k].t - fb) / 4);
+                if (f[k].t - fb < fl && ti >= h && ti <= j) continue;
+                if (!(f[k].t - fb < fl) && !(f[k].t - m->tb < m->tlen)) ok = 0;   /* out of the image: no thunk to reach */
+                int seen = 0; for (int q = 0; q < nx; q++) if (xt[q] == f[k].t) seen = 1;
+                if (!seen) { if (nx == 64) ok = 0; else xt[nx++] = f[k].t; }
+            }
+            for (size_t i = 0; i < n && ok; i++)                      /* a branch from outside it into its middle */
+                if ((i < h || i > j) && f[i].succ_in) { size_t ti = (size_t)((f[i].t - fb) / 4); if (ti > h && ti <= j) ok = 0; }
+            if (!ok) continue;
+            struct lpinfo *L = &LPS[NLP];
+            L->lk = sk;
+            if (loop_map(&L->lk.map, &sk.map, w + h, j - h + 1, exec + h) <= 0) continue;
+            L->h = h; L->j = j; L->nx = nx; memcpy(L->xt, xt, sizeof xt);
+            for (size_t k = h; k <= j; k++) loopof[k] = (int8_t)(NLP + 1);
+            NLP++;
+        }
+        if (NLP) LST.loops++;
+    }
     /* layout: stubs, thunks, then the body */
-    size_t sz = n * 96 + 8192;
+    size_t sz = n * 96 + 8192 + (size_t)NLP * 6144;
     uint8_t *p, *p0;
     if (m->lazy) {                                                      /* the image's own room, in rel32 of its slots */
         img_t *mw = (img_t *)m;
@@ -4250,7 +4332,7 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
         if (p) mw->scur += sz;                                          /* the unused tail is given back below */
     } else p = code_alloc(sz);
     p0 = p;
-    if (!p) return -2;
+    if (!p) { NLP = 0; free(loopof); return -2; }
     p = emit_image_stubs(&sk, p);                                       /* exit/helper/lookup in the skill's map */
     E e;
     for (int call = 0; call < 2; call++) {                               /* indirect branches: back to the image's map first */
@@ -4267,7 +4349,7 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
                 int seen = 0; for (size_t j = 0; j < nu; j++) if (u[j] == f[k].t) seen = 1;
                 if (!seen) { if (nu == 256) over = 1; else u[nu++] = f[k].t; }
             }
-        if (over) { room_back(m, p0, sz, p0); free(f); free(lin); free(lout); free(label); free(off); free(fo); free(fi); free(nf); return -4; }
+        if (over) { room_back(m, p0, sz, p0); free(f); free(lin); free(lout); free(label); free(off); free(fo); free(fi); free(nf); NLP = 0; free(loopof); return -4; }
     }
     SK_NOUT = 0;
     for (size_t k = 0; k < n; k++)                                       /* direct branches that leave the function */
@@ -4281,6 +4363,15 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
             p = place(&e, p);
         }
     uint64_t endt; { e.n = 0; e.va = (uint64_t)(uintptr_t)p; remap(&e, &sk.map, &m->map); jmp_to(&e, slot_of(m, fb + fl)); endt = e.va; p = place(&e, p); }
+    for (int l = 0; l < NLP; l++) {
+        struct lpinfo *L = &LPS[l];
+        p = emit_image_stubs(&L->lk, p);                                /* exit, helper, lookups in the loop's map */
+        CM = &sk.map; OPT = m->opt;
+        E t; t.n = 0; t.va = 0; remap(&t, &L->lk.map, &sk.map);
+        int stride = (t.n + 5 + 15) & ~15;
+        for (int q = 0; q < L->nx; q++) L->xa[q] = (uint64_t)(uintptr_t)(p + q * stride);
+        p += L->nx * stride;                                             /* written once the body's offsets are known */
+    }
     uint64_t entry; uint8_t *ep = p; p += 256;                           /* entry thunk, written after the body is placed */
     SK_IMG = &sk; SK_FB = fb; SK_FL = fl; SK_BASE = (uint64_t)(uintptr_t)p; SK_OFF = off;
     uint32_t *untag = calloc(n, sizeof *untag);
@@ -4289,22 +4380,43 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
     for (int pass = 0; pass < 2; pass++) {
         uint64_t at = 0; int carry = 0;
         for (size_t k = 0; k < n; k++) {
-            if (pass == 1 && at != off[k]) { X.tgt = 0; memset(&X, 0, sizeof X); UNTAG = 0; free(untag); room_back(m, p0, sz, p0); return -3; }
+            if (pass == 1 && at != off[k]) { X.tgt = 0; memset(&X, 0, sizeof X); NLP = 0; LPI = -1; free(loopof); CM = &sk.map; UNTAG = 0; free(untag); room_back(m, p0, sz, p0); return -3; }
             off[k] = at;
+            int lq = loopof ? loopof[k] - 1 : -1;
+            struct lpinfo *L = lq >= 0 ? &LPS[lq] : 0;
+            if (L && k == L->h) {                                        /* ways in from outside the loop: into its map */
+                E pb; pb.n = 0; pb.va = SK_BASE + at; remap(&pb, &sk.map, &L->lk.map);
+                if (pass == 1) memcpy(p + at, pb.buf, (size_t)pb.n);
+                at += (uint64_t)pb.n; L->hbody = at; carry = 0;
+            }
+            int inl = L != 0;
+            const img_t *im = L ? &L->lk : &sk;
+            CM = &im->map; LPI = lq;
             X.fuse_out = fo[k]; X.fuse_in = fi[k]; X.noflag = nf[k];
             E b; b.n = 0; b.va = SK_BASE + at; b.seq = 0;
             UNTAG = untag[k];
             if (carry) { FW.e = &b; FW.seq = b.seq; FW_CARRY = 1; }      /* the last one ended storing a register this one may read */
-            int fall, kind = emit_insn(&b, &sk, fb + 4 * k, w[k], &fall);
+            int fall, kind = emit_insn(&b, im, fb + 4 * k, w[k], &fall);
             carry = kind == K_TEMPLATE && fall && FW.e == &b && FW.seq == b.seq && k + 1 < n && !label[k + 1];
-            if (kind == K_HELPER) { b.n = 0; emit_helper_call(&b, &sk, fb + 4 * k); }
-            else if (kind == K_EXIT) { b.n = 0; mov_ri(&b, RDX, fb + 4 * k); jmp_to(&b, sk.exit); }
+            if (kind == K_HELPER) { b.n = 0; emit_helper_call(&b, im, fb + 4 * k); }
+            else if (kind == K_EXIT) { b.n = 0; mov_ri(&b, RDX, fb + 4 * k); jmp_to(&b, im->exit); fall = 0; }
+            if (inl && k == L->j) { if (fall) remap(&b, &L->lk.map, &sk.map); carry = 0; fw_drop(); }   /* falling out: the skill's map */
             if (pass == 1) memcpy(p + at, b.buf, (size_t)b.n);
             at += (uint64_t)b.n;
         }
         off[n] = at;
         if (pass == 1) { E t; t.n = 0; t.va = SK_BASE + at; jmp_to(&t, endt); memcpy(p + at, t.buf, (size_t)t.n); }
     }
+    for (int l = 0; l < NLP; l++)
+        for (int q = 0; q < LPS[l].nx; q++) {
+            struct lpinfo *L = &LPS[l];
+            uint64_t t = L->xt[q], dest = 0;
+            if (t - fb < fl) dest = SK_BASE + off[(t - fb) / 4];
+            else for (uint64_t jj = 0; jj < SK_NOUT; jj++) if (SK_OUTT[jj] == t) dest = SK_OUTA[jj];
+            E t2; t2.n = 0; t2.va = L->xa[q]; remap(&t2, &L->lk.map, &sk.map); jmp_to(&t2, dest ? dest : endt);
+            memcpy((void *)(uintptr_t)L->xa[q], t2.buf, (size_t)t2.n);
+        }
+    NLP = 0; LPI = -1; free(loopof); CM = &sk.map;
     memset(&X, 0, sizeof X); fw_drop(); FW_CARRY = 0; UNTAG = 0; free(untag);
     if (getenv("SLOT_DUMP_SKILL")) {                                    /* debug: every skill, appended as an assembler file */
         FILE *df = fopen(getenv("SLOT_DUMP_SKILL"), "a");               /* with each guest instruction's address and word */
