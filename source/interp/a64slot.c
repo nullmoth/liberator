@@ -46,6 +46,7 @@ static const int HOSTREGS[] = {RBP, RSI, RDI, R8, R9, R10, R11, R12, R13, R14, R
 #define NHOST ((int)(sizeof HOSTREGS / sizeof HOSTREGS[0]))
 struct rmap { int8_t g2h[32]; int n; int8_t g[16], h[16]; };
 static const struct rmap *CM;           /* the map of the image being emitted */
+static uint64_t KMASK;                  /* the TBI mask of the image being emitted (tbi_reg), 0 = none */
 
 static int32_t goff(int g) { return g == GSP ? (int32_t)offsetof(a64, sp) : (int32_t)(offsetof(a64, x) + 8 * g); }
 #define OFF_PC   ((int32_t)offsetof(a64, pc))
@@ -769,6 +770,7 @@ static int loop_map(struct rmap *lm, const struct rmap *base, const uint32_t *w,
    the branch went), the loop's own image copy (map and stubs); LPI = the one being emitted, or -1 */
 struct lpinfo { size_t h, j; uint64_t hbody; int nx; uint64_t xt[64], xa[64]; img_t lk; };
 static struct lpinfo LPS[8]; static int NLP, LPI = -1;
+static uint64_t LEARN_ENTRIES;          /* the function being learned: entries its entry counter saw (0 = none / unknown) */
 /* the stubs that spill or reload: one set per image, because each image has its own map */
 static uint8_t *emit_image_stubs(img_t *m, uint8_t *p) {
     E e;
@@ -777,6 +779,8 @@ static uint8_t *emit_image_stubs(img_t *m, uint8_t *p) {
     /* constants for the RIP-relative operands */
     m->konst = (uint64_t)(uintptr_t)p;
     memcpy(p, &m->tb, 8); memcpy(p + 8, &m->tlen, 8); memcpy(p + 16, &m->sb, 8);
+    { uint64_t mk = 0x00ffffffffffffffull; memcpy(p + 24, &mk, 8); }   /* the TBI strip's mask (tbi_reg) */
+    KMASK = m->konst + 24;
     p += 32;
     /* enter: rax = slot */
     e.n = 0; e.va = (uint64_t)p; m->enter = e.va;
@@ -964,7 +968,17 @@ static int tbi_base(int rn) { return rn != 31 && rn != 29 && !((UNTAG >> rn) & 1
 /* MEASURED 12-02: `and r, [rbx + mask]` instead (one uop, one cycle of latency) was no faster, a little slower
    (Music 6.0/6.2, 5.7/6.0 ms per frame): memory-heavy code is short of load ports, not of shift ports. And no strip at
    all is not an option: backboardd and the Music app both fault on a tag within a minute */
-static void tbi_rcx(E *e) { sh_ri(e, 4, 1, RCX, 8); sh_ri(e, 5, 1, RCX, 8); }
+/* the strip as one AND with the image's mask (konst + 24, RIP-relative): one cycle on the address's path, not the two
+   of shl / shr (12-03). KMASK = the mask of the image being emitted, 0 = none known (then the shifts). A mask out of
+   rel32 reach falls back too. Off by default (ARM2X86_SLOTS_TBIAND=1 on): measured a wash - the pointer chase 4% faster,
+   objc_msgSend 4% slower (the mask's load) */
+static int tbiand_on(void) { static int v = -1; if (v < 0) { const char *x = getenv("ARM2X86_SLOTS_TBIAND"); v = x && atoi(x) > 0; } return v; }
+static void tbi_reg(E *e, int r) {
+    int64_t d = (int64_t)(KMASK - (ecur(e) + 7));
+    if (KMASK && tbiand_on() && d == (int32_t)d) op_rip(e, 1, 0x23, r, KMASK);   /* and r, [rip + mask] */
+    else { sh_ri(e, 4, 1, r, 8); sh_ri(e, 5, 1, r, 8); }
+}
+static void tbi_rcx(E *e) { tbi_reg(e, RCX); }
 /* load/store address -> M; may load rcx (base) and rdx (index) */
 static M ldst_addr(E *e, const struct a64_dec *d, int pair, int64_t *wboff, int *wb) {
     gld(e, RCX, d->rn, 1);
@@ -3648,7 +3662,7 @@ static int emit_insn(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall) {
             if (ht >= 0) { rex(e, 0, 0, 0, ht, 0); b1(e, 0x50 + ((unsigned)ht & 7)); }   /* push Xt */
             else op_m(e, 0, 0, 0, 0xff, -1, 6, mb(RBX, goff((int)rt)));                  /* push qword [Xt] */
             gld(e, RSI, (int)rn, 1);
-            if (tbi_base((int)rn)) { sh_ri(e, 4, 1, RSI, 8); sh_ri(e, 5, 1, RSI, 8); }
+            if (tbi_base((int)rn)) tbi_reg(e, RSI);
             b1(e, 0xf7); b1(e, 0xc6); b4(e, 15);                    /* test esi, 15 */
             int jmis = jcc8(e, 5);
             b1(e, 0x53);                                            /* push rbx */
@@ -3809,7 +3823,7 @@ static void emit_backedge_count(E *e, img_t *m, uint64_t A) {
 }
 uint64_t slot_force_lo, slot_force_hi;     /* [lo, hi): templates replaced by the helper (debug bisection) */
 static int place_insn(img_t *m, uint64_t A, uint32_t insn) {
-    CM = &m->map; OPT = m->opt;
+    CM = &m->map; OPT = m->opt; KMASK = m->konst ? m->konst + 24 : 0;
     uint8_t *slot = (uint8_t *)(uintptr_t)slot_of(m, A);
     E e; e.n = 0; e.va = (uint64_t)(uintptr_t)slot;
     emit_label_nop(&e, m, A);
@@ -4321,7 +4335,10 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
             if (!t || c || t < fb || t > fb + 4 * j) continue;
             size_t h = (size_t)((t - fb) / 4);
             uint64_t outer = h ? exec[h - 1] : 1, wgt = exec[h] > outer ? exec[h] - outer : 0;   /* its own iterations */
-            if (j - h + 1 > 512 || (wgt > 0 && wgt < 64)) continue;
+            /* the way in pays the remap: at least 4 iterations a time in. Times in: each function entry and each turn of
+               an outer loop (12-03: unmeasured loops taken on faith made the Music app's tab switches slower) */
+            uint64_t ins = LEARN_ENTRIES + (outer > 1 ? outer - 1 : 0);
+            if (j - h + 1 > 512 || wgt < 64 || wgt < 4 * (ins ? ins : 1)) continue;
             int ok = 1, nx = 0; uint64_t xt[64];
             for (size_t k = h; k <= j && ok; k++) {
                 uint32_t x = w[k]; int cc; uint64_t t2 = direct_target(fb + 4 * k, x, &cc);
@@ -4417,7 +4434,7 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
             }
             int inl = L != 0;
             const img_t *im = L ? &L->lk : &sk;
-            CM = &im->map; LPI = lq;
+            CM = &im->map; LPI = lq; KMASK = im->konst ? im->konst + 24 : 0;
             X.fuse_out = fo[k]; X.fuse_in = fi[k]; X.noflag = nf[k];
             E b; b.n = 0; b.va = SK_BASE + at; b.seq = 0;
             UNTAG = untag[k];
@@ -4522,6 +4539,12 @@ static void learn_fn(img_t *m, uint64_t lo, uint64_t hi, uint64_t hotk, int unif
             int call; uint64_t t = direct_target(m->tb + 4 * k, slot_word(m->tb + 4 * k), &call);
             if (t >= lo && t <= m->tb + 4 * k) for (size_t i = (t - lo) / 4; i <= j; i++) ex[i] += taken;
         }
+    /* the function's own entry counter (lab 8 at its start): how often it was entered over the episode */
+    LEARN_ENTRIES = 0;
+    if (m->cnt && m->lab && (m->lab[k0] & 8)) {
+        uint32_t c0 = m->cnt[k0];
+        LEARN_ENTRIES = k0 == hotk ? (uint64_t)slot_hot_threshold : c0 <= (uint32_t)slot_hot_threshold ? (uint64_t)(slot_hot_threshold - (int)c0) : 0;
+    }
     if (m->cnt) for (size_t j = 0; j < n; j++) m->cnt[k0 + j] = CNT_NEVER;
     int rc = consolidate_in(lo, hi - lo, ex, 0, 0, 1);
     free(ex);
