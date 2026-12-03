@@ -2491,6 +2491,32 @@ static int emit_simd_vimage(E *e, const img_t *m, uint64_t A, uint32_t i) {
         }
         return K_TEMPLATE;
     }
+    /* LD1 / ST1, multiple structures, 1 to 4 consecutive registers (opcodes 0111 1010 0110 0010): no interleaving, so
+       a plain block copy, 8 or 16 bytes a register (the 8-byte form zeroes each register's top half), the registers
+       wrapping at v31; no offset (bits 29:23 = 0011000, Rm = 0) or post-index (0011001: by the bytes moved when Rm = 31,
+       else by Xm). 12-03 census, the Music app playing a 24/96 FLAC: 81% of 97 million helper calls were these LD1s, in
+       its audio path (the render thread missed its deadlines) */
+    if ((i & 0xbfbf0000) == 0x0c000000 || (i & 0xbfa00000) == 0x0c800000) {
+        unsigned opc = B(i, 15, 12), L = BIT(i, 22), post = BIT(i, 23);
+        int nr = opc == 7 ? 1 : opc == 10 ? 2 : opc == 6 ? 3 : opc == 2 ? 4 : 0;
+        if (!nr) return -1;                                         /* LD2 LD3 LD4 ST2 ST3 ST4: the helper */
+        unsigned w = Q ? 16 : 8;
+        gld(e, RCX, (int)rn, 1);
+        if (tbi_base((int)rn)) tbi_rcx(e);
+        for (int k = 0; k < nr; k++) {
+            int vr = (int)((rd + (unsigned)k) & 31);
+            M a = mb(RCX, (int32_t)(w * (unsigned)k));
+            if (L) { if (Q) sse_m(e, 0xf3, 0x6f, XMM0, a); else sse_m(e, 0xf3, 0x7e, XMM0, a); vst(e, vr, XMM0); }   /* movdqu / movq */
+            else if (Q) { vld(e, XMM0, vr); sse_m(e, 0xf3, 0x7f, XMM0, a); }
+            else { ld64(e, RAX, mb(RBX, OFF_V(vr))); st64(e, a, RAX); }
+        }
+        if (post) {                                                 /* the base as the guest had it, tag and all */
+            gld(e, RCX, (int)rn, 1);
+            if (rm == 31) lea(e, RCX, mb(RCX, (int32_t)(w * (unsigned)nr))); else { gld(e, RDX, (int)rm, 0); alu_rr(e, 0x01, 1, RCX, RDX); }
+            gst(e, (int)rn, RCX, 1, 1);
+        }
+        return K_TEMPLATE;
+    }
     return -1;
 }
 
