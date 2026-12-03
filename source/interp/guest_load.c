@@ -411,10 +411,13 @@ static void fg_swift_ticks(void) {
     }
     if (n != 2) fprintf(stderr, "[host] swift ticks: %d of libswift_Concurrency's 2 conversions rewritten\n", n);
 }
-/* ARM2X86_CACHE_PATCH=<part of a program's path>@<address>=<word>[,<word>...][;...]: those arm64 words written over the
-   shared cache's code at that address (the cache's own, unslid), in that program only, once the mapping that holds it
-   is in. For a look a debugger would give: 12-01, os_log_type_enabled answering yes (mov w0, #1; ret) in SpringBoard, so
-   its debug-level messages reach the log. */
+/* ARM2X86_CACHE_PATCH=<part of a program's path>@<address>[:<old word>]=<word>[,<word>...][;...]: those arm64 words
+   written over the shared cache's code at that address (the cache's own, unslid), in that program only (an empty part:
+   every program), once the mapping that holds it is in. With :<old word> only where the first word is still that one
+   (another runtime's cache is left alone, and says so). For a look a debugger would give: 12-01, os_log_type_enabled
+   answering yes (mov w0, #1; ret) in SpringBoard, so its debug-level messages reach the log. 12-02: backboardd's
+   IOSurfaceQueryTransactionList fails in the host kernel twice a frame and logs a fault each time (112 KB of log per 4
+   tab taps); `@1f68de460:940041f2=d2800000` (its os_log_type_enabled call -> mov x0, #0) skips that one message. */
 static int g_patch_done;
 static void fg_cache_patch(void) {
     static const char *spec = (const char *)1;
@@ -433,9 +436,12 @@ static void fg_cache_patch(void) {
         if (at && (size_t)(at - e) < sizeof who) { memcpy(who, e, (size_t)(at - e)); who[at - e] = 0; }
         if (at && prog && strstr(prog, who)) {
             char *q; unsigned long a = strtoul(at + 1, &q, 16) + slide;
-            uint32_t w[16]; int n = 0;
+            uint32_t w[16]; int n = 0, chk = 0; uint32_t old = 0;
+            if (*q == ':') { old = (uint32_t)strtoul(q + 1, &q, 16); chk = 1; }
             if (*q == '=') for (q++; n < 16 && q < end; ) { w[n++] = (uint32_t)strtoul(q, &q, 16); if (*q == ',') q++; else break; }
-            if (n && fg_readable(a, 4u * n)) {
+            if (n && chk && fg_readable(a, 4) && *(uint32_t *)a != old) {
+                fprintf(stderr, "[host] cache patch: 0x%lx holds %08x, not %08x: left alone\n", a, *(uint32_t *)a, old);
+            } else if (n && fg_readable(a, 4u * n)) {
                 unsigned long pg = a & ~0xfffUL, pe = (a + 4u * n + 0xfff) & ~0xfffUL;
                 if (!mprotect((void *)pg, pe - pg, PROT_READ | PROT_WRITE)) {
                     memcpy((void *)a, w, 4u * n);
