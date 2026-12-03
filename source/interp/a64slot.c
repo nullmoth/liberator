@@ -1221,6 +1221,7 @@ static void slow_tail(E *e, const img_t *m, uint64_t A, int jslow) {
     fix8(e, jd);
 }
 static int slot_nov(void);
+static int slot_has_sse41(void), slot_has_f16c(void);
 static int emit_fpsimd(E *e, const img_t *m, uint64_t A, uint32_t i) {
     unsigned rd = B(i, 4, 0), rn = B(i, 9, 5), rm = B(i, 20, 16);
     if (slot_nov() & 8) return -1;
@@ -1288,6 +1289,43 @@ static int emit_fpsimd(E *e, const img_t *m, uint64_t A, uint32_t i) {
         return K_TEMPLATE;
     }
 
+    /* FCVT to and from half precision (12-02 census: a third of backboardd's helper calls, two instructions of its glass
+       code): F16C's vcvtph2ps / vcvtps2ph (the rounding MXCSR's, as the interpreter's); a NaN goes to the helper */
+    if ((i & 0xff3f7c00) == 0x1e224000 && B(i, 23, 22) == 3 && slot_has_f16c()) {          /* FCVT Sd / Dd, Hn */
+        unsigned to_d = BIT(i, 15);
+        op_m(e, 0, 0, 0, 0x0f, 0xb7, RAX, mb(RBX, OFF_V(rn)));                            /* movzx eax, word [vn] */
+        sse_r(e, 0x66, 0, 0x6e, XMM0, RAX);                                               /* movd xmm0, eax */
+        b1(e, 0xc4); b1(e, 0xe2); b1(e, 0x79); b1(e, 0x13); b1(e, 0xc8);                  /* vcvtph2ps xmm1, xmm0 */
+        sse_r(e, 0, 0, 0x2e, XMM1, XMM1);                                                 /* ucomiss: a NaN */
+        int js = jcc8(e, 0xa);
+        if (to_d) { b1(e, 0x0f); b1(e, 0x57); b1(e, 0xc0); sse_r(e, 0xf3, 0, 0x5a, XMM0, XMM1); sse_m(e, 0xf3, 0x7f, XMM0, mb(RBX, OFF_V(rd))); }
+        else sse_m(e, 0xf3, 0x7f, XMM1, mb(RBX, OFF_V(rd)));
+        slow_tail(e, m, A, js);
+        return K_TEMPLATE;
+    }
+    if ((i & 0xfffffc00) == 0x1e23c000 && slot_has_f16c()) {                              /* FCVT Hd, Sn */
+        sse_m(e, 0xf3, 0x10, XMM0, mb(RBX, OFF_V(rn)));                                   /* movss: the rest zero */
+        sse_r(e, 0, 0, 0x2e, XMM0, XMM0);
+        int js = jcc8(e, 0xa);
+        b1(e, 0xc4); b1(e, 0xe3); b1(e, 0x79); b1(e, 0x1d); b1(e, 0xc1); b1(e, 4);        /* vcvtps2ph xmm1, xmm0, MXCSR */
+        sse_m(e, 0xf3, 0x7f, XMM1, mb(RBX, OFF_V(rd)));                                   /* the half, the rest zero */
+        slow_tail(e, m, A, js);
+        return K_TEMPLATE;
+    }
+    /* FABD (scalar): |n - m|, a NaN to the helper */
+    if ((i & 0xffa0fc00) == 0x7ea0d400) {
+        unsigned dbl = BIT(i, 22), pfx = dbl ? 0xf2 : 0xf3;
+        sse_m(e, pfx, 0x10, XMM0, mb(RBX, OFF_V(rn))); sse_m(e, pfx, 0x10, XMM1, mb(RBX, OFF_V(rm)));
+        sse_r(e, pfx, 0, 0x5c, XMM0, XMM1);                                               /* subsd / subss */
+        sse_r(e, dbl ? 0x66 : 0, 0, 0x2e, XMM0, XMM0);
+        int js = jcc8(e, 0xa);
+        mov_ri(e, RAX, dbl ? 0x7fffffffffffffffull : 0x7fffffffull);
+        sse_r(e, 0x66, 1, 0x6e, XMM1, RAX);                                               /* movq xmm1, rax: the mask */
+        sse_r(e, 0x66, 0, 0xdb, XMM0, XMM1);                                              /* pand: the sign off, the rest zero */
+        sse_m(e, 0xf3, 0x7f, XMM0, mb(RBX, OFF_V(rd)));
+        slow_tail(e, m, A, js);
+        return K_TEMPLATE;
+    }
     /* scalar floating point: M=0 S=0 11110 type 1 ..., single (type 0) and double (type 1) only */
     if (B(i, 30, 24) == 0x1e && BIT(i, 21) && B(i, 23, 22) <= 1) {
         unsigned type = B(i, 23, 22), sf = BIT(i, 31);
@@ -1296,6 +1334,34 @@ static int emit_fpsimd(E *e, const img_t *m, uint64_t A, uint32_t i) {
         if (!sf && B(i, 11, 10) == 2) {                             /* 2-source: FMUL FDIV FADD FSUB */
             unsigned opcode = B(i, 15, 12);
             static const unsigned OP[4] = {0x59, 0x5e, 0x58, 0x5c};
+            if (opcode >= 4 && opcode <= 7) {                       /* FMAX FMIN FMAXNM FMINNM: a NaN in either to the helper */
+                int mn = opcode & 1, pp = type ? 0x66 : 0;
+                sse_m(e, pfx, 0x10, XMM0, vn); sse_m(e, pfx, 0x10, XMM1, vm);
+                sse_r(e, pp, 0, 0x2e, XMM0, XMM1);                  /* ucomis: unordered = a NaN */
+                int js = jcc8(e, 0xa);
+                /* equal inputs (the zeros of both signs among them): their bits ANDed (max: +0) or ORed (min: -0) */
+                int jne = jcc8(e, 5);
+                sse_r(e, pp, 0, mn ? 0x56 : 0x54, XMM0, XMM1);       /* orps / andps */
+                int jd = jcc8(e, -1);
+                fix8(e, jne);
+                sse_r(e, pfx, 0, mn ? 0x5d : 0x5f, XMM0, XMM1);      /* minsd / maxsd */
+                fix8(e, jd);
+                sse_m(e, 0xf3, 0x7f, XMM0, vd);
+                slow_tail(e, m, A, js);
+                return K_TEMPLATE;
+            }
+            if (opcode == 8) {                                      /* FNMUL: -(n * m), a NaN to the helper */
+                sse_m(e, pfx, 0x10, XMM0, vn); sse_m(e, pfx, 0x10, XMM1, vm);
+                sse_r(e, pfx, 0, 0x59, XMM0, XMM1);
+                sse_r(e, type ? 0x66 : 0, 0, 0x2e, XMM0, XMM0);
+                int js = jcc8(e, 0xa);
+                mov_ri(e, RAX, type ? 0x8000000000000000ull : 0x80000000ull);
+                sse_r(e, 0x66, 1, 0x6e, XMM1, RAX);
+                sse_r(e, 0x66, 0, 0xef, XMM0, XMM1);                /* pxor: the sign turned */
+                sse_m(e, 0xf3, 0x7f, XMM0, vd);
+                slow_tail(e, m, A, js);
+                return K_TEMPLATE;
+            }
             if (opcode > 3) return -1;
             sse_m(e, pfx, 0x10, XMM0, vn); sse_m(e, pfx, 0x10, XMM1, vm);
             sse_r(e, pfx, 0, OP[opcode], XMM0, XMM1);
@@ -1303,6 +1369,25 @@ static int emit_fpsimd(E *e, const img_t *m, uint64_t A, uint32_t i) {
             int js = jcc8(e, 0xa);
             sse_m(e, 0xf3, 0x7f, XMM0, vd);
             slow_tail(e, m, A, js);
+            return K_TEMPLATE;
+        }
+        if (!sf && B(i, 11, 10) == 1) {                             /* FCCMP / FCCMPE: FCMP's flags, or #nzcv */
+            int cc = CC[B(i, 15, 12)], jf = -1;
+            unsigned nzcv = B(i, 3, 0);
+            if (cc >= 0) { flags_load(e); jf = jcc8(e, cc ^ 1); }   /* the condition fails: the immediate flags */
+            sse_m(e, pfx, 0x10, XMM0, vn); sse_m(e, pfx, 0x10, XMM1, vm);
+            sse_r(e, type ? 0x66 : 0, 0, 0x2e, XMM0, XMM1);
+            mov_ri(e, RAX, img_of(0, 0, 1, 0));                     /* greater */
+            mov_ri(e, RCX, img_of(1, 0, 0, 0)); cmov(e, 2, 0, RAX, RCX);   /* below: less */
+            mov_ri(e, RCX, img_of(0, 1, 1, 0)); cmov(e, 4, 0, RAX, RCX);   /* equal */
+            mov_ri(e, RCX, img_of(0, 0, 1, 1)); cmov(e, 0xa, 0, RAX, RCX); /* parity: unordered */
+            if (cc >= 0) {
+                int jd = jcc8(e, -1);
+                fix8(e, jf);
+                mov_ri(e, RAX, img_of(nzcv >> 3, (nzcv >> 2) & 1, (nzcv >> 1) & 1, nzcv & 1));
+                fix8(e, jd);
+            }
+            op_m(e, 0, 0, 0, 0x89, -1, RAX, mb(RBX, OFF_NZ));
             return K_TEMPLATE;
         }
         if (!sf && B(i, 11, 10) == 3) {                             /* FCSEL */
@@ -1331,6 +1416,19 @@ static int emit_fpsimd(E *e, const img_t *m, uint64_t A, uint32_t i) {
                 if (type) { ld64(e, RAX, vn); if (opcode) { op_r(e, 1, 0, 0x0f, 0xba, opcode == 1 ? 6 : 7, RAX); b1(e, 63); } }
                 else { op_m(e, 0, 0, 0, 0x8b, -1, RAX, vn); if (opcode) { op_r(e, 0, 0, 0x0f, 0xba, opcode == 1 ? 6 : 7, RAX); b1(e, 31); } }
                 v_set_gp(e, (int)rd, RAX);
+                return K_TEMPLATE;
+            }
+            /* FRINTN P M Z (8-11), X I (14, 15): roundss / roundsd (SSE4.1); FRINTA (ties away) has no x86 mode */
+            if ((opcode >= 8 && opcode <= 11) || opcode == 14 || opcode == 15) {
+                if (!slot_has_sse41()) return -1;
+                static const uint8_t RM[16] = {[8] = 0, [9] = 2, [10] = 1, [11] = 3, [14] = 4, [15] = 4};
+                sse_m(e, pfx, 0x10, XMM0, vn);
+                sse_r(e, type ? 0x66 : 0, 0, 0x2e, XMM0, XMM0);
+                int js = jcc8(e, 0xa);
+                b1(e, 0x0f); b1(e, 0x57); b1(e, 0xc9);              /* xorps xmm1, xmm1: the result's top zero */
+                b1(e, 0x66); b1(e, 0x0f); b1(e, 0x3a); b1(e, type ? 0x0b : 0x0a); b1(e, 0xc8); b1(e, RM[opcode] | 8);   /* round xmm1, xmm0 */
+                sse_m(e, 0xf3, 0x7f, XMM1, vd);
+                slow_tail(e, m, A, js);
                 return K_TEMPLATE;
             }
             if (opcode == 3 || (opcode == 5 && type == 0) || (opcode == 4 && type == 1)) {   /* FSQRT, FCVT s->d, d->s */
@@ -1694,6 +1792,28 @@ static int emit_simd_vimage(E *e, const img_t *m, uint64_t A, uint32_t i) {
         }
     }
     if (nov & 4) return -1;
+    /* ADDP (vector, integer): 0 Q 0 01110 size 1 Rm 10111 1 Rn Rd: n's pairs, then m's (phaddw / phaddd; .2D by the
+       unpacks). 12-02 census: 5% of backboardd's helper calls */
+    if ((i & 0xbf20fc00) == 0x0e20bc00 && B(i, 23, 22) && (Q || B(i, 23, 22) < 3) && slot_has_sse41()) {
+        unsigned size = B(i, 23, 22);
+        vld(e, 0, (int)rn); vld(e, 1, (int)rm);
+        if (size == 3) { vop(e, 0x6f, 2, 0); vop(e, 0x6c, 2, 1); vop(e, 0x6d, 0, 1); vop(e, 0xd4, 0, 2); }   /* [n0 m0] + [n1 m1] */
+        else {
+            if (!Q) vop(e, 0x6c, 0, 1);                               /* punpcklqdq: n's low half, m's beside it */
+            vop38(e, size == 1 ? 0x01 : 0x02, 0, Q ? 1 : 0);          /* phaddw / phaddd */
+            if (!Q) vzhi(e, 0);
+        }
+        vst(e, (int)rd, 0);
+        return K_TEMPLATE;
+    }
+    /* EXT: 0 Q 101110 000 Rm 0 imm4 0 Rn Rd, bytes imm.. of m:n (palignr; the 64-bit form by an unpack and a shift) */
+    if ((i & 0xbfe08400) == 0x2e000000 && (Q || !BIT(i, 14)) && slot_has_sse41()) {
+        unsigned imm = B(i, 14, 11);
+        vld(e, 0, (int)rn); vld(e, 1, (int)rm);
+        if (Q) { b1(e, 0x66); b1(e, 0x0f); b1(e, 0x3a); b1(e, 0x0f); b1(e, 0xc8); b1(e, imm); vst(e, (int)rd, 1); }   /* palignr xmm1, xmm0 */
+        else { vop(e, 0x6c, 0, 1); vsh(e, 0x73, 3, 0, imm); vzhi(e, 0); vst(e, (int)rd, 0); }                       /* psrldq */
+        return K_TEMPLATE;
+    }
     /* BSL BIT BIF: 0 Q 1 01110 size(01 10 11) 1 Rm 00011 1 Rn Rd, by xor and and: BSL d = m ^ ((n ^ m) & d),
        BIT d = d ^ ((n ^ d) & m), BIF d = d ^ ((n ^ d) & ~m) */
     if ((i & 0xbf20fc00) == 0x2e201c00 && B(i, 23, 22)) {
@@ -2271,6 +2391,22 @@ static int emit_insn(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall) {
         if ((sf && opc == 3) || (!sf && opc == 2)) {                /* REV */
             gld(e, RAX, (int)rn, 0);
             rex(e, sf, 0, 0, RAX, 0); b1(e, 0x0f); b1(e, 0xc8);
+            gst(e, (int)rd, RAX, sf, 0);
+            return K_TEMPLATE;
+        }
+        if (opc == 0) {                                             /* RBIT: the bytes reversed, then the bits of each */
+            /* 12-02 census: 14% of the Music app's helper calls, 5% of backboardd's (rbit + clz is the arm64 ctz) */
+            static const uint64_t MK[3] = {0x0f0f0f0f0f0f0f0full, 0x3333333333333333ull, 0x5555555555555555ull};
+            gld(e, RAX, (int)rn, 0);
+            rex(e, sf, 0, 0, RAX, 0); b1(e, 0x0f); b1(e, 0xc8);     /* bswap */
+            for (int k = 0; k < 3; k++) {
+                int sh = 4 >> k;
+                mov_ri(e, RDX, sf ? MK[k] : (uint32_t)MK[k]);
+                mov_rr(e, sf, RCX, RAX);
+                sh_ri(e, 5, sf, RAX, sh); alu_rr(e, 0x21, sf, RAX, RDX);   /* (x >> sh) & m */
+                alu_rr(e, 0x21, sf, RCX, RDX); sh_ri(e, 4, sf, RCX, sh);   /* (x & m) << sh */
+                alu_rr(e, 0x09, sf, RAX, RCX);
+            }
             gst(e, (int)rd, RAX, sf, 0);
             return K_TEMPLATE;
         }
