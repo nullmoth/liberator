@@ -32,6 +32,7 @@
 #include <mach/mach_vm.h>
 #endif
 #include "a64slot.h"
+#include "a64_esttab.h"
 
 enum { RAX = 0, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8, R9, R10, R11, R12, R13, R14, R15 };
 #define SLOT 32
@@ -1198,6 +1199,7 @@ static void sse_r(E *e, unsigned pfx, int w, unsigned op, int reg, int rm) {
 #define XMM0 0
 #define XMM1 1
 #define XMM2 2
+#define XMM3 3
 static void v_load(E *e, M a, unsigned n, int vr) {
     if (n == 16) { sse_m(e, 0xf3, 0x6f, XMM0, a); sse_m(e, 0xf3, 0x7f, XMM0, mb(RBX, OFF_V(vr))); return; }
     if (n == 8) sse_m(e, 0xf3, 0x7e, XMM0, a);                      /* movq xmm0, m64 (zero-extends) */
@@ -1223,6 +1225,15 @@ static void slow_tail(E *e, const img_t *m, uint64_t A, int jslow) {
 }
 static int slot_nov(void);
 static int slot_has_sse41(void), slot_has_f16c(void), slot_has_aes(void);
+/* after cvtt*2si rax: the condition code for "the result does not fit" - a W result outside int32 / uint32, an
+   unsigned X one negative, the convert's sentinel (out of range or NaN) - which takes the slow road */
+static int cvt_unfit(E *e, int uns, int w64) {
+    if (!uns && w64) { mov_ri(e, RCX, 0x8000000000000000ull); alu_rr(e, 0x39, 1, RAX, RCX); return 4; }
+    if (uns && w64) { alu_rr(e, 0x85, 1, RAX, RAX); return 8; }
+    if (!uns) op_r(e, 1, 0, 0x63, -1, RCX, RAX); else mov_rr(e, 0, RCX, RAX);   /* movsxd rcx, eax / mov ecx, eax */
+    alu_rr(e, 0x39, 1, RCX, RAX);
+    return 5;
+}
 static int emit_fpsimd(E *e, const img_t *m, uint64_t A, uint32_t i) {
     unsigned rd = B(i, 4, 0), rn = B(i, 9, 5), rm = B(i, 20, 16);
     if (slot_nov() & 8) return -1;
@@ -1336,6 +1347,24 @@ static int emit_fpsimd(E *e, const img_t *m, uint64_t A, uint32_t i) {
         b1(e, 0xc4); b1(e, 0xe3); b1(e, 0x79); b1(e, 0x1d); b1(e, 0xc1); b1(e, 4);        /* vcvtps2ph xmm1, xmm0, MXCSR */
         sse_m(e, 0xf3, 0x7f, XMM1, mb(RBX, OFF_V(rd)));                                   /* the half, the rest zero */
         slow_tail(e, m, A, js);
+        return K_TEMPLATE;
+    }
+    /* FCMP / FCMPE Hn, Hm and #0.0: both widened by vcvtph2ps (exact), then FCMP's flags from ucomiss. 12-02 census:
+       4% of backboardd's helper calls (with FMOV Hd, #imm, in the group-1 forms below) */
+    if ((i & 0xffe0fc07) == 0x1ee02000 && slot_has_f16c()) {
+        op_m(e, 0, 0, 0, 0x0f, 0xb7, RAX, mb(RBX, OFF_V(rn))); sse_r(e, 0x66, 0, 0x6e, XMM0, RAX);
+        b1(e, 0xc4); b1(e, 0xe2); b1(e, 0x79); b1(e, 0x13); b1(e, 0xc0);                  /* vcvtph2ps xmm0, xmm0 */
+        if (BIT(i, 3)) { b1(e, 0x0f); b1(e, 0x57); b1(e, 0xc9); }                         /* xorps xmm1, xmm1 */
+        else {
+            op_m(e, 0, 0, 0, 0x0f, 0xb7, RAX, mb(RBX, OFF_V(rm))); sse_r(e, 0x66, 0, 0x6e, XMM1, RAX);
+            b1(e, 0xc4); b1(e, 0xe2); b1(e, 0x79); b1(e, 0x13); b1(e, 0xc9);              /* vcvtph2ps xmm1, xmm1 */
+        }
+        sse_r(e, 0, 0, 0x2e, XMM0, XMM1);                                                 /* ucomiss */
+        mov_ri(e, RAX, img_of(0, 0, 1, 0));
+        mov_ri(e, RCX, img_of(1, 0, 0, 0)); cmov(e, 2, 0, RAX, RCX);
+        mov_ri(e, RCX, img_of(0, 1, 1, 0)); cmov(e, 4, 0, RAX, RCX);
+        mov_ri(e, RCX, img_of(0, 0, 1, 1)); cmov(e, 0xa, 0, RAX, RCX);
+        op_m(e, 0, 0, 0, 0x89, -1, RAX, mb(RBX, OFF_NZ));
         return K_TEMPLATE;
     }
     /* FABD (scalar): |n - m|, a NaN to the helper */
@@ -1485,13 +1514,28 @@ static int emit_fpsimd(E *e, const img_t *m, uint64_t A, uint32_t i) {
                 else sse_m(e, 0xf3, 0x7f, XMM0, vd);
                 return K_TEMPLATE;
             }
-            if (rmode == 3 && opcode == 0) {                        /* FCVTZS */
+            /* FCVTNS FCVTPS FCVTMS FCVTZS and the U forms (rmode N P M Z; opcode 0 signed, 1 unsigned): roundsd / roundss
+               to the mode (Z is the truncating convert's own), then cvtt*2si to 64 bits. A result that does not fit
+               goes to the helper, which saturates as the interpreter does (rnd, then sat_s / sat_u). 12-02 census:
+               FCVTMS 5% of backboardd's helper calls, FCVTZU 3% of the Music app's */
+            if (opcode <= 1 && (rmode == 3 || slot_has_sse41())) {
+                static const uint8_t RM[3] = {0, 2, 1};             /* N nearest-even, P up, M down */
                 sse_m(e, pfx, 0x10, XMM0, vn);
-                sse_r(e, pfx, (int)sf, 0x2c, RAX, XMM0);            /* cvtt{s,d}2si */
-                if (sf) { mov_ri(e, RCX, 0x8000000000000000ull); alu_rr(e, 0x39, 1, RAX, RCX); }
-                else alu_ri(e, 7, 0, RAX, (int32_t)0x80000000);
-                int js = jcc8(e, 4);
+                if (rmode != 3) { b1(e, 0x66); b1(e, 0x0f); b1(e, 0x3a); b1(e, type ? 0x0b : 0x0a); b1(e, 0xc0); b1(e, RM[rmode] | 8); }
+                sse_r(e, pfx, 1, 0x2c, RAX, XMM0);                  /* cvtt{s,d}2si rax */
+                int js = jcc8(e, cvt_unfit(e, (int)opcode, (int)sf));
                 gst(e, (int)rd, RAX, (int)sf, 0);
+                slow_tail(e, m, A, js);
+                return K_TEMPLATE;
+            }
+            if (rmode == 0 && opcode == 3 && sf) {                  /* UCVTF from X below 2^63 is SCVTF's (through a double) */
+                gld(e, RAX, (int)rn, 0);
+                alu_rr(e, 0x85, 1, RAX, RAX);
+                int js = jcc8(e, 8);                                /* js: the top bit set */
+                b1(e, 0x0f); b1(e, 0x57); b1(e, 0xc0);
+                sse_r(e, 0xf2, 1, 0x2a, XMM0, RAX);
+                if (!type) { b1(e, 0x0f); b1(e, 0x57); b1(e, 0xc9); sse_r(e, 0xf2, 0, 0x5a, XMM1, XMM0); sse_m(e, 0xf3, 0x7f, XMM1, vd); }
+                else sse_m(e, 0xf3, 0x7f, XMM0, vd);
                 slow_tail(e, m, A, js);
                 return K_TEMPLATE;
             }
@@ -1540,7 +1584,14 @@ static int slot_has_aes(void) {                 /* AES-NI: CPUID.1 ECX bit 25 */
     if (v < 0) { unsigned a = 1, b, c, d; __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d) : "c"(0)); v = (c >> 25) & 1; }
     return v;
 }
-/* VEX.128.66.0F38 op (FMA3 "231": d = s1 * s2 +/- d), xmm0..xmm7 only; W = 1 doubles, 0 singles */
+/* AVX2 (CPUID.7 EBX bit 5), with the OS saving the AVX state */
+static int slot_has_avx2(void) {
+    static int v = -1;
+    if (v < 0) { unsigned a = 7, b, c, d; __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d) : "c"(0)); v = ((b >> 5) & 1) && slot_has_fma(); }
+    return v;
+}
+/* VEX.128.66.0F38 op (FMA3 "231": d = s1 * s2 +/- d), xmm0..xmm7 only; W = 1 doubles, 0 singles. The same encoding
+   serves AVX2's per-lane shifts (vpsllv 47, vpsrlv 45, vpsrav 46: d = s1 shifted by s2's lanes; W = 1 quadwords) */
 static void vfma(E *e, unsigned op, int W, int d, int s1, int s2) {
     b1(e, 0xc4); b1(e, 0xe2); b1(e, (W ? 0x80u : 0) | ((~(unsigned)s1 & 15) << 3) | 1); b1(e, op); b1(e, 0xc0 | (unsigned)d << 3 | (unsigned)s2);
 }
@@ -1640,10 +1691,11 @@ static int emit_simd_vimage(E *e, const img_t *m, uint64_t A, uint32_t i) {
             return K_TEMPLATE;
         }
         /* FMOV Sd / Dd, #imm: 0001 1110 type 1 imm8 100 00000 Rd, the constant expanded here (VFPExpandImm) */
-        if (!(nov & 0x40) && (i & 0xff201fe0) == 0x1e201000 && B(i, 23, 22) <= 1) {
+        if (!(nov & 0x40) && (i & 0xff201fe0) == 0x1e201000 && B(i, 23, 22) != 2) {   /* single, double, half */
             unsigned ty = B(i, 23, 22), imm8 = B(i, 20, 13), a = imm8 >> 7, bb = (imm8 >> 6) & 1, cd = (imm8 >> 4) & 3, f4 = imm8 & 15;
             uint64_t v;
-            if (ty) v = (uint64_t)a << 63 | (uint64_t)(!bb) << 62 | (bb ? 0xffull : 0) << 54 | (uint64_t)cd << 52 | (uint64_t)f4 << 48;
+            if (ty == 3) v = a << 15 | (unsigned)(!bb) << 14 | (bb ? 3u : 0) << 12 | cd << 10 | f4 << 6;
+            else if (ty) v = (uint64_t)a << 63 | (uint64_t)(!bb) << 62 | (bb ? 0xffull : 0) << 54 | (uint64_t)cd << 52 | (uint64_t)f4 << 48;
             else v = (uint64_t)(a << 31 | (unsigned)(!bb) << 30 | (bb ? 0x1fu : 0) << 25 | cd << 23 | f4 << 19);
             mov_ri(e, RAX, v);
             v_set_gp(e, (int)rd, RAX);
@@ -1675,6 +1727,24 @@ static int emit_simd_vimage(E *e, const img_t *m, uint64_t A, uint32_t i) {
                 if (opc == 0x1a && U) return -1;                      /* FADDP / FABD */
                 vld(e, 2, (int)rn); vld(e, 1, (int)rm);
                 sse_r(e, pfx, 0, op, 2, 1);
+                if (!Q) vzhi(e, 2);
+                int js = NANCHK(sz, 1);
+                vst(e, (int)rd, 2);
+                slow_tail(e, m, A, js);
+                return K_TEMPLATE;
+            }
+            if (opc == 0x19 && !U && fma) {                         /* FMLA (E0) FMLS (E1): fused, as by element */
+                vld(e, 2, (int)rd); vld(e, 0, (int)rn); vld(e, 1, (int)rm);
+                vfma(e, E ? 0xbc : 0xb8, (int)sz, 2, 0, 1);          /* vfmadd231 / vfnmadd231 */
+                if (!Q) vzhi(e, 2);
+                int js = NANCHK(sz, 1);
+                vst(e, (int)rd, 2);
+                slow_tail(e, m, A, js);
+                return K_TEMPLATE;
+            }
+            if (opc == 0x1f && U && !E) {                            /* FDIV */
+                vld(e, 2, (int)rn); vld(e, 1, (int)rm);
+                sse_r(e, pfx, 0, 0x5e, 2, 1);                        /* divpd / divps */
                 if (!Q) vzhi(e, 2);
                 int js = NANCHK(sz, 1);
                 vst(e, (int)rd, 2);
@@ -1823,6 +1893,196 @@ static int emit_simd_vimage(E *e, const img_t *m, uint64_t A, uint32_t i) {
         }
     }
     if (nov & 4) return -1;
+    /* THE SECOND 12-02 CENSUS (backboardd and the Music app over tab taps, after the first batch): FRECPE 17%, the
+       FP -> integer conversions in vector registers 12%, FCVTN 11%, UZP1 9%, SCVTF vector 6%... of backboardd's;
+       FCVTZS 6%, FMLA .4S, UCVTF, ADD Dd, TBL, CMEQ .2D, USHL .2D, CNT, UDOT of the Music app's */
+    {
+        int sse41 = slot_has_sse41();
+        /* FRECPE single (.2S .4S, Sd): the interpreter's table (a64_est.c) for a normal input whose estimate is normal
+           (biased exponent 1..252): the sign, 253 - the exponent, the table's byte for the top 8 fraction bits. Any
+           other lane (zero, subnormal, too large, inf, NaN) sends the instruction to the helper before anything is
+           written */
+        if (((i & 0xbffffc00) == 0x0ea1d800 || (i & 0xfffffc00) == 0x5ea1d800) && sse41) {
+            unsigned lanes = BIT(i, 28) ? 1 : Q ? 4 : 2;
+            int js[4];
+            vop(e, 0xef, XMM1, XMM1);                               /* the lanes not written stay zero */
+            for (unsigned k = 0; k < lanes; k++) {
+                op_m(e, 0, 0, 0, 0x8b, -1, RAX, mb(RBX, OFF_V(rn) + (int32_t)(4 * k)));
+                mov_rr(e, 0, RDX, RAX); sh_ri(e, 5, 0, RDX, 23); op_r(e, 0, 0, 0x0f, 0xb6, RDX, RDX);   /* the exponent */
+                op_m(e, 0, 0, 0, 0x8d, -1, RCX, mb(RDX, -1)); alu_ri(e, 7, 0, RCX, 251);
+                js[k] = jcc32(e, 7);                                /* ja: not 1..252 */
+                unary(e, 3, 0, RDX); alu_ri(e, 0, 0, RDX, 253); sh_ri(e, 4, 0, RDX, 23);
+                mov_rr(e, 0, RCX, RAX); sh_ri(e, 5, 0, RCX, 15); op_r(e, 0, 0, 0x0f, 0xb6, RCX, RCX);   /* the table index */
+                alu_ri(e, 4, 0, RAX, (int32_t)0x80000000); alu_rr(e, 0x09, 0, RAX, RDX);
+                mov_ri(e, RDX, (uint64_t)(uintptr_t)A64_RECIP_TAB);
+                M t = {RDX, RCX, 0, 0}; op_m(e, 0, 0, 0, 0x0f, 0xb6, RDX, t);   /* movzx edx, byte [rdx + rcx] */
+                sh_ri(e, 4, 0, RDX, 15); alu_rr(e, 0x09, 0, RAX, RDX);
+                b1(e, 0x66); b1(e, 0x0f); b1(e, 0x3a); b1(e, 0x22); b1(e, 0xc8); b1(e, k);   /* pinsrd xmm1, eax, k */
+            }
+            vst(e, (int)rd, XMM1);
+            int jd = jcc8(e, -1);
+            for (unsigned k = 0; k < lanes; k++) fix32(e, js[k]);
+            emit_helper_call(e, m, A);
+            fix8(e, jd);
+            return K_TEMPLATE;
+        }
+        static const uint8_t RMODE[3] = {0, 1, 2};                  /* o2:o1 = N M P (Z: the truncating convert) */
+        #define ROUND(op) (b1(e, 0x66), b1(e, 0x0f), b1(e, 0x3a), b1(e, op), b1(e, 0xc0), b1(e, RMODE[mode] | 8))   /* xmm0 */
+        /* FCVTNS FCVTMS FCVTPS FCVTZS and the U forms, scalar in a vector register: 01 U 11110 o2 sz 10000 1101 o1 10,
+           as the conversions to a general register; the result zero-extended into Vd */
+        if ((i & 0xdf3fec00) == 0x5e21a800 && sse41) {
+            unsigned dbl = BIT(i, 22), mode = BIT(i, 23) << 1 | BIT(i, 12);
+            sse_m(e, dbl ? 0xf2 : 0xf3, 0x10, XMM0, mb(RBX, OFF_V(rn)));
+            if (mode != 3) ROUND(dbl ? 0x0b : 0x0a);
+            sse_r(e, dbl ? 0xf2 : 0xf3, 1, 0x2c, RAX, XMM0);
+            int js = jcc8(e, cvt_unfit(e, (int)U, (int)dbl));
+            if (!dbl) mov_rr(e, 0, RAX, RAX);
+            v_set_gp(e, (int)rd, RAX);
+            slow_tail(e, m, A, js);
+            return K_TEMPLATE;
+        }
+        /* the same, vector, signed: .4S / .2S by roundps and cvttps2dq (its sentinel in any lane: the helper), .2D a
+           lane at a time */
+        if ((i & 0xbf3fec00) == 0x0e21a800 && (Q || !BIT(i, 22)) && sse41) {
+            unsigned dbl = BIT(i, 22), mode = BIT(i, 23) << 1 | BIT(i, 12);
+            if (!dbl) {
+                vld(e, XMM0, (int)rn);
+                if (!Q) vzhi(e, XMM0);
+                if (mode != 3) ROUND(0x08);
+                sse_r(e, 0xf3, 0, 0x5b, XMM0, XMM0);                /* cvttps2dq */
+                mov_ri(e, RAX, 0x80000000u); sse_r(e, 0x66, 0, 0x6e, XMM1, RAX); vop(e, 0x70, XMM1, XMM1); b1(e, 0);
+                vop(e, 0x76, XMM1, XMM0);                           /* pcmpeqd: the sentinel's lanes */
+                sse_r(e, 0x66, 0, 0xd7, RAX, XMM1); alu_rr(e, 0x85, 0, RAX, RAX);   /* pmovmskb */
+                int js = jcc8(e, 5);
+                vst(e, (int)rd, XMM0);
+                slow_tail(e, m, A, js);
+                return K_TEMPLATE;
+            }
+            int js[2];
+            for (int k = 0; k < 2; k++) {
+                sse_m(e, 0xf2, 0x10, XMM0, mb(RBX, OFF_V(rn) + 8 * k));
+                if (mode != 3) ROUND(0x0b);
+                sse_r(e, 0xf2, 1, 0x2c, RAX, XMM0);
+                js[k] = jcc8(e, cvt_unfit(e, 0, 1));
+                sse_r(e, 0x66, 1, 0x6e, k ? XMM2 : XMM1, RAX);      /* movq */
+            }
+            vop(e, 0x6c, XMM1, XMM2);                               /* punpcklqdq */
+            vst(e, (int)rd, XMM1);
+            int jd = jcc8(e, -1);
+            fix8(e, js[0]); fix8(e, js[1]);
+            emit_helper_call(e, m, A);
+            fix8(e, jd);
+            return K_TEMPLATE;
+        }
+        #undef ROUND
+        /* SCVTF (vector, integer): .4S / .2S by cvtdq2ps, .2D a lane at a time by cvtsi2sd (the interpreter's casts,
+           in the MXCSR rounding) */
+        if ((i & 0xbfbffc00) == 0x0e21d800 && (Q || !BIT(i, 22))) {
+            if (!BIT(i, 22)) { vld(e, XMM0, (int)rn); sse_r(e, 0, 0, 0x5b, XMM0, XMM0); if (!Q) vzhi(e, XMM0); vst(e, (int)rd, XMM0); }
+            else {
+                for (int k = 0; k < 2; k++) { ld64(e, RAX, mb(RBX, OFF_V(rn) + 8 * k)); sse_r(e, 0xf2, 1, 0x2a, k ? XMM2 : XMM1, RAX); }
+                vop(e, 0x14, XMM1, XMM2);                           /* unpcklpd */
+                vst(e, (int)rd, XMM1);
+            }
+            return K_TEMPLATE;
+        }
+        /* FCVTN / FCVTN2: 0 Q 0 01110 0 sz 10000 10110 10 Rn Rd. Doubles to singles by cvtpd2ps, singles to halves by
+           F16C's vcvtps2ph (both in the MXCSR rounding, as the interpreter's casts); a NaN in any lane goes to the
+           helper. The 2 form writes the top half and keeps the bottom */
+        if ((i & 0xbfbffc00) == 0x0e216800 && (BIT(i, 22) || slot_has_f16c())) {
+            unsigned dbl = BIT(i, 22);
+            vld(e, XMM0, (int)rn);
+            vop(e, 0x6f, 3, 0); sse_r(e, dbl ? 0x66 : 0, 0, 0xc2, 3, 0); b1(e, 3);   /* unordered with itself */
+            sse_r(e, dbl ? 0x66 : 0, 0, 0x50, RAX, 3); alu_rr(e, 0x85, 0, RAX, RAX);
+            int js = jcc8(e, 5);
+            if (dbl) sse_r(e, 0x66, 0, 0x5a, XMM1, XMM0);           /* cvtpd2ps: the top half zero */
+            else { b1(e, 0xc4); b1(e, 0xe3); b1(e, 0x79); b1(e, 0x1d); b1(e, 0xc1); b1(e, 4); }   /* vcvtps2ph xmm1, xmm0 */
+            if (Q) { vld(e, XMM2, (int)rd); vop(e, 0x6c, XMM2, XMM1); vst(e, (int)rd, XMM2); }
+            else vst(e, (int)rd, XMM1);
+            slow_tail(e, m, A, js);
+            return K_TEMPLATE;
+        }
+        /* UZP1 / UZP2: 0 Q 001110 size 0 Rm 0 op 0110 Rn Rd, the even (odd) elements of n, then of m. The 64-bit forms
+           join n's and m's low halves first and take the low half of the same. Bytes by a mask (a shift) and packuswb,
+           halfwords sign-extended (shifted) and packssdw (neither can saturate then), words by shufps, .2D unpacks */
+        if ((i & 0xbf20bc00) == 0x0e001800 && (Q || B(i, 23, 22) != 3)) {
+            unsigned size = B(i, 23, 22), odd = BIT(i, 14);
+            vld(e, XMM0, (int)rn); vld(e, XMM1, (int)rm);
+            if (!Q) { vop(e, 0x6c, XMM0, XMM1); vop(e, 0x6f, XMM1, XMM0); }
+            if (size == 0) {
+                if (odd) { vsh(e, 0x71, 2, XMM0, 8); vsh(e, 0x71, 2, XMM1, 8); }
+                else { vop(e, 0x75, XMM2, XMM2); vsh(e, 0x71, 2, XMM2, 8); vop(e, 0xdb, XMM0, XMM2); vop(e, 0xdb, XMM1, XMM2); }
+                vop(e, 0x67, XMM0, XMM1);                           /* packuswb */
+            } else if (size == 1) {
+                if (!odd) { vsh(e, 0x72, 6, XMM0, 16); vsh(e, 0x72, 6, XMM1, 16); }
+                vsh(e, 0x72, 4, XMM0, 16); vsh(e, 0x72, 4, XMM1, 16);
+                vop(e, 0x6b, XMM0, XMM1);                           /* packssdw */
+            } else if (size == 2) { sse_r(e, 0, 0, 0xc6, XMM0, XMM1); b1(e, odd ? 0xdd : 0x88); }   /* shufps */
+            else vop(e, odd ? 0x6d : 0x6c, XMM0, XMM1);             /* punpckhqdq / punpcklqdq */
+            if (!Q) vzhi(e, XMM0);
+            vst(e, (int)rd, XMM0);
+            return K_TEMPLATE;
+        }
+        /* TBL, one table register: 0 Q 001110 000 Rm 0 00 000 Rn Rd. pshufb, each index of 16 and up pushed to bit 7 (a
+           saturating add of 0x70) so its byte comes out zero, as TBL's out-of-range ones do */
+        if ((i & 0xbfe0fc00) == 0x0e000000 && sse41) {
+            vld(e, XMM0, (int)rn); vld(e, XMM1, (int)rm);
+            mov_ri(e, RAX, 0x70707070u); sse_r(e, 0x66, 0, 0x6e, XMM2, RAX); vop(e, 0x70, XMM2, XMM2); b1(e, 0);
+            vop(e, 0xdc, XMM1, XMM2);                               /* paddusb */
+            vop38(e, 0x00, XMM0, XMM1);                             /* pshufb */
+            if (!Q) vzhi(e, XMM0);
+            vst(e, (int)rd, XMM0);
+            return K_TEMPLATE;
+        }
+        /* CNT .8B / .16B: each byte's two nibbles through a pshufb table of their bit counts */
+        if ((i & 0xbffffc00) == 0x0e205800 && sse41) {
+            vld(e, XMM0, (int)rn);
+            mov_ri(e, RAX, 0x0302020102010100ull); sse_r(e, 0x66, 1, 0x6e, XMM2, RAX);
+            mov_ri(e, RAX, 0x0403030203020201ull); sse_r(e, 0x66, 1, 0x6e, XMM3, RAX); vop(e, 0x6c, XMM2, XMM3);
+            mov_ri(e, RAX, 0x0f0f0f0fu); sse_r(e, 0x66, 0, 0x6e, XMM3, RAX); vop(e, 0x70, XMM3, XMM3); b1(e, 0);
+            vop(e, 0x6f, XMM1, XMM0); vsh(e, 0x71, 2, XMM1, 4);
+            vop(e, 0xdb, XMM0, XMM3); vop(e, 0xdb, XMM1, XMM3);
+            vop(e, 0x6f, 4, XMM2); vop38(e, 0x00, 4, XMM0); vop38(e, 0x00, XMM2, XMM1);
+            vop(e, 0xfc, XMM2, 4);                                  /* paddb */
+            if (!Q) vzhi(e, XMM2);
+            vst(e, (int)rd, XMM2);
+            return K_TEMPLATE;
+        }
+        /* ABS (pabsb / w / d) and NEG (0 - n), two-register miscellaneous opcode 01011 */
+        if ((i & 0x9f3ffc00) == 0x0e20b800 && (BIT(i, 29) ? (Q || B(i, 23, 22) != 3) : B(i, 23, 22) <= 2 && sse41)) {
+            unsigned size = B(i, 23, 22);
+            vld(e, XMM1, (int)rn);
+            if (!U) vop38(e, 0x1c + size, XMM0, XMM1);
+            else { static const unsigned SB[4] = {0xf8, 0xf9, 0xfa, 0xfb}; vop(e, 0xef, XMM0, XMM0); vop(e, SB[size], XMM0, XMM1); }
+            if (!Q) vzhi(e, XMM0);
+            vst(e, (int)rd, XMM0);
+            return K_TEMPLATE;
+        }
+        /* UDOT / SDOT (vector): 0 Q U 01110 10 0 Rm 1001 01 Rn Rd. The bytes widened to halfwords, pmaddwd's pairs,
+           then phaddd's pairs of those: each lane's four products, added to d */
+        if ((i & 0x9fe0fc00) == 0x0e809400 && sse41) {
+            vld(e, XMM0, (int)rn); vld(e, XMM1, (int)rm);
+            vop(e, 0x6f, XMM2, XMM0); vop(e, 0x6f, 3, XMM1);
+            if (U) { vop(e, 0xef, 5, 5); vop(e, 0x60, XMM0, 5); vop(e, 0x68, XMM2, 5); vop(e, 0x60, XMM1, 5); vop(e, 0x68, 3, 5); }
+            else {
+                vop(e, 0x60, XMM0, XMM0); vop(e, 0x68, XMM2, XMM2); vop(e, 0x60, XMM1, XMM1); vop(e, 0x68, 3, 3);
+                vsh(e, 0x71, 4, XMM0, 8); vsh(e, 0x71, 4, XMM2, 8); vsh(e, 0x71, 4, XMM1, 8); vsh(e, 0x71, 4, 3, 8);
+            }
+            vop(e, 0xf5, XMM0, XMM1); vop(e, 0xf5, XMM2, 3);        /* pmaddwd */
+            vop38(e, 0x02, XMM0, XMM2);                             /* phaddd */
+            vld(e, 4, (int)rd); vop(e, 0xfe, 4, XMM0);
+            if (!Q) vzhi(e, 4);
+            vst(e, (int)rd, 4);
+            return K_TEMPLATE;
+        }
+        /* ADD / SUB Dd, Dn, Dm */
+        if ((i & 0xdfe0fc00) == 0x5ee08400) {
+            ld64(e, RAX, mb(RBX, OFF_V(rn)));
+            op_m(e, 0, 1, 0, U ? 0x2b : 0x03, -1, RAX, mb(RBX, OFF_V(rm)));
+            v_set_gp(e, (int)rd, RAX);
+            return K_TEMPLATE;
+        }
+    }
     /* ADDP (vector, integer): 0 Q 0 01110 size 1 Rm 10111 1 Rn Rd: n's pairs, then m's (phaddw / phaddd; .2D by the
        unpacks). 12-02 census: 5% of backboardd's helper calls */
     if ((i & 0xbf20fc00) == 0x0e20bc00 && B(i, 23, 22) && (Q || B(i, 23, 22) < 3) && slot_has_sse41()) {
@@ -1951,6 +2211,16 @@ static int emit_simd_vimage(E *e, const img_t *m, uint64_t A, uint32_t i) {
             vst(e, (int)rd, XMM0);
             return K_TEMPLATE;
         }
+        if (opc == 0x0a && !U && (Q || lg != 3)) {                  /* SHL: psllw / pslld / psllq; bytes by psllw and a mask */
+            static const unsigned SHL[4] = {0x71, 0x71, 0x72, 0x73};
+            unsigned sh = ihb - es;
+            vld(e, XMM0, (int)rn);
+            vsh(e, SHL[lg], 6, XMM0, sh);
+            if (lg == 0 && sh) { mov_ri(e, RAX, ((0xffu << sh) & 0xff) * 0x01010101u); sse_r(e, 0x66, 0, 0x6e, XMM1, RAX); vop(e, 0x70, XMM1, XMM1); b1(e, 0); vop(e, 0xdb, XMM0, XMM1); }
+            if (!Q) vzhi(e, XMM0);
+            vst(e, (int)rd, XMM0);
+            return K_TEMPLATE;
+        }
         if (opc == 0x14 && lg <= 1) {                               /* SSHLL USHLL (SXTL UXTL), and the 2 forms from the top half */
             unsigned sh = ihb - es;
             vld(e, XMM0, (int)rn);
@@ -1966,6 +2236,31 @@ static int emit_simd_vimage(E *e, const img_t *m, uint64_t A, uint32_t i) {
     /* Advanced SIMD three-same, integer (the forms above take ADD SUB, logic, saturating add, CMEQ CMGT) */
     if (!BIT(i, 31) && B(i, 28, 24) == 0x0e && BIT(i, 21) && BIT(i, 10)) {
         unsigned size = B(i, 23, 22), opc = B(i, 15, 11);
+        /* SSHL USHL .2S .4S (and USHL .2D): each lane shifted by the signed low byte of m's. AVX2's per-lane shifts both
+           ways at once - the byte as the left count, its negation (mod 256) as the right one: a count of the element
+           size or more gives zero, so for either sign one of the two is the answer and the other zero. SSHL's right
+           shift (vpsrav) fills instead, so the byte's sign picks it. 12-02 census: USHL .4S 3% of backboardd's helper
+           calls, .2D 2% of the Music app's */
+        if (opc == 0x08 && (size == 2 || (size == 3 && Q && U)) && slot_has_avx2()) {
+            int W = size == 3;
+            vld(e, XMM0, (int)rn); vld(e, XMM1, (int)rm);
+            vop(e, 0x76, XMM2, XMM2); vsh(e, W ? 0x73 : 0x72, 2, XMM2, W ? 56 : 24);   /* 0xff in each lane */
+            vop(e, 0x6f, 3, XMM1); vop(e, 0xdb, 3, XMM2);           /* the left count */
+            vop(e, 0xef, 4, 4); vop(e, W ? 0xfb : 0xfa, 4, XMM1); vop(e, 0xdb, 4, XMM2);   /* the right count */
+            vfma(e, 0x47, W, 5, XMM0, 3);                           /* vpsllv */
+            vfma(e, U ? 0x45 : 0x46, W, XMM0, XMM0, 4);             /* vpsrlv / vpsrav */
+            if (U) vop(e, 0xeb, XMM0, 5);
+            else { vsh(e, 0x72, 6, XMM1, 24); vsh(e, 0x72, 4, XMM1, 31); vop(e, 0xdb, XMM0, XMM1); vop(e, 0xdf, XMM1, 5); vop(e, 0xeb, XMM0, XMM1); }
+            if (!Q) vzhi(e, XMM0);
+            vst(e, (int)rd, XMM0);
+            return K_TEMPLATE;
+        }
+        if (((opc == 0x11 && U) || (opc == 0x06 && !U)) && size == 3 && Q && (U ? slot_has_sse41() : slot_has_sse42())) {
+            vld(e, XMM0, (int)rn); vld(e, XMM1, (int)rm);           /* CMEQ / CMGT .2D: pcmpeqq / pcmpgtq */
+            vop38(e, U ? 0x29 : 0x37, XMM0, XMM1);
+            vst(e, (int)rd, XMM0);
+            return K_TEMPLATE;
+        }
         if ((opc == 0x12 || (opc == 0x13 && !U)) && (size == 1 || (size == 2 && slot_has_sse41()))) {   /* MLA MLS MUL */
             vld(e, XMM0, (int)rn);
             if (size == 1) vopm(e, 0xd5, XMM0, (int)rm);            /* pmullw */
@@ -2442,6 +2737,18 @@ static int emit_insn(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall) {
             return K_TEMPLATE;
         }
         return K_HELPER;
+    }
+    if ((i & 0x1fe0fc00) == 0x1a000000) {                          /* ADC ADCS SBC SBCS (12-02 census: 7% of the Music app's helper calls) */
+        /* the image keeps the carry in borrow form (CF = NOT C): sbb takes it as it is, adc after a cmc; ADCS's carry
+           out goes back to that form by another cmc, SBCS's borrow is already in it */
+        int sub = (int)BIT(i, 30), S = (int)BIT(i, 29);
+        gld(e, RCX, (int)rn, 0); gld(e, RDX, (int)rm, 0);
+        flags_load(e);
+        if (!sub) b1(e, 0xf5);
+        alu_rr(e, sub ? 0x19 : 0x11, sf, RCX, RDX);
+        if (S) { if (!sub) b1(e, 0xf5); flags_save(e); }
+        gst(e, (int)rd, RCX, sf, 0);
+        return K_TEMPLATE;
     }
     if (BIT(i, 29) && B(i, 28, 21) == 0xd2 && !BIT(i, 10) && !BIT(i, 4)) {   /* CCMP / CCMN, register and immediate */
         int isimm = (int)BIT(i, 11), sub = (int)BIT(i, 30);
@@ -2958,6 +3265,7 @@ static void flag_info(const img_t *m, uint64_t A, uint32_t i, uint64_t fb, uint6
     default: break;
     }
     if (B(i, 29, 29) && B(i, 28, 21) == 0xd2 && !BIT(i, 10) && !BIT(i, 4)) { f->rd = CC[B(i, 15, 12)] >= 0; f->wr = 1; return; }  /* CCMP */
+    if ((i & 0x1fe0fc00) == 0x1a000000) { f->rd = 1; f->wr = (int)BIT(i, 29); return; }                            /* ADC SBC: the carry */
     if (B(i, 30, 24) == 0x1e && BIT(i, 21) && !BIT(i, 31)) {           /* scalar FP */
         if (B(i, 15, 10) == 0x08 && !B(i, 2, 0)) { f->wr = 1; return; }  /* FCMP */
         if (B(i, 11, 10) == 3) { f->rd = 1; return; }                    /* FCSEL */
