@@ -289,8 +289,8 @@ static void a2x_slots_report(void) {
       fprintf(a2x_errf(), "[slots] learning: hot %llu skills %llu (%llu with a loop map) failed %llu no-bounds %llu too-big %llu labels patched %llu\n",
               (unsigned long long)L.hot, (unsigned long long)L.skills, (unsigned long long)L.loops, (unsigned long long)L.failed,
               (unsigned long long)L.nobounds, (unsigned long long)L.toobig, (unsigned long long)L.patched);
-      if (L.ilk || L.jt) fprintf(a2x_errf(), "[slots] indirect branches with their own lookup: %llu; switch tables read: %llu\n",
-                                 (unsigned long long)L.ilk, (unsigned long long)L.jt);
+      if (L.ilk || L.jt) fprintf(a2x_errf(), "[slots] indirect branches with their own lookup: %llu; switch tables read: %llu; flag saves on one way: %llu\n",
+                                 (unsigned long long)L.ilk, (unsigned long long)L.jt, (unsigned long long)L.efs);
       if (L.nobounds) fprintf(a2x_errf(), "[slots] no bounds: %llu none, %llu learned already, %llu outside the image, %llu calls to a stub\n",
                               (unsigned long long)L.nb[0], (unsigned long long)L.nb[1], (unsigned long long)L.nb[2], (unsigned long long)L.nb[3]);
       if (L.sc[0] + L.sc[2] + L.sc[3]) fprintf(a2x_errf(), "[slots] stub calls: %llu direct (%llu of them selector stubs), %llu other map or pointer, %llu too far\n",

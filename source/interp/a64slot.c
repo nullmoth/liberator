@@ -155,8 +155,10 @@ static void fix32(E *e, int at) { int32_t r = e->n - at; memcpy(e->buf + at - 4,
                 reads them, nothing after it does, and nothing can enter between the two);
       fuse_in   the reader finds its flags in EFLAGS and does NOT load the image;
       noflag    zeroes and +1s are done with mov/lea so they cannot disturb live EFLAGS;
-      tgt       where a direct branch to an arm64 address goes (the skill's own copy of that instruction). */
-static struct { int fuse_out, fuse_in, noflag; uint64_t (*tgt)(uint64_t); } X;
+      tgt       where a direct branch to an arm64 address goes (the skill's own copy of that instruction);
+      edge      a fused B.cond after which the flags are live on one way only: 1 = taken (the save is in a thunk on the
+                way there), 2 = not taken (the save follows the jcc), EFS below. */
+static struct { int fuse_out, fuse_in, noflag, edge; uint64_t (*tgt)(uint64_t); } X;
 static uint64_t branch_to(const void *m, uint64_t t);
 
 /* STORE FORWARDING (12-02). A guest register without a host one is written to the state and, often by the very next
@@ -930,6 +932,13 @@ static uint8_t *emit_image_stubs(img_t *m, uint8_t *p) {
         if (call) { lea(&e, RAX, mb(RDX, 4)); set_lr(&e, RAX); }
         b1(&e, 0x48); b1(&e, 0x8d); b1(&e, 0x04); b1(&e, 0xcd); b4(&e, 0);   /* lea rax, [rcx*8 + 0] (no base: mod 00, base 101) */
         op_rip(&e, 1, 0x03, RAX, m->konst + 16);                      /* add rax, [sb] */
+        if (hops_on()) {                                              /* a slot that begins with a jmp: its target */
+            b1(&e, 0x80); b1(&e, 0x38); b1(&e, 0xe9);                 /* cmp byte [rax], 0xe9 */
+            int nj = jcc8(&e, 5);
+            b1(&e, 0x48); b1(&e, 0x63); b1(&e, 0x48); b1(&e, 1);      /* movsxd rcx, dword [rax + 1] */
+            b1(&e, 0x48); b1(&e, 0x8d); b1(&e, 0x44); b1(&e, 0x08); b1(&e, 5);   /* lea rax, [rax + rcx + 5] */
+            fix8(&e, nj);
+        }
         b1(&e, 0xff); b1(&e, 0xe0);                                   /* jmp rax */
         p = place(&e, p);
     }
@@ -3429,6 +3438,15 @@ extern struct slot_learnst LST;
    called through one (12-03: 18,086 of the Music app's 55,000 stub calls in skills were too far and went through
    the stub; the slots of the cache's 1,785 images span more than 2 GB) */
 static uint64_t *SKC; static unsigned SKC_N, SKC_MAX;
+/* EFS (ARM2X86_SLOTS_EFS=0 turns it off, 12-03): a setter fused with its B.cond saved the flags for everything after
+   whenever either way out read them; when only one does, the save goes on that way alone (objc_msgSend's nil test:
+   only its rare tagged-pointer branch reads them). The taken way's saves are 16-byte thunks laid out before the body. */
+static uint8_t *ESK; static unsigned ESK_N, ESK_MAX;
+static int efs_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *v = getenv("ARM2X86_SLOTS_EFS"); on = !v || atoi(v) > 0; }
+    return on;
+}
 static int emit_stubcall(E *e, const img_t *m, uint64_t A, uint64_t t) {
     static int on = -1;
     if (on < 0) { const char *v = getenv("ARM2X86_SLOTS_STUBCALL"); on = !v || atoi(v) > 0; }
@@ -3632,7 +3650,15 @@ static int emit_insn(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall) {
         int cc = CC[d.ra];
         if (cc < 0) { jmp_to(e, branch_to(m, t)); *fall = 0; return K_TEMPLATE; }
         if (!X.fuse_in) flags_load(e);
-        jcc_to(e, cc, branch_to(m, t));
+        uint64_t to = branch_to(m, t);
+        if (X.edge == 1 && ESK && ESK_N < ESK_MAX) {                    /* the save on the way there, in a thunk */
+            E th; th.n = 0; th.va = (uint64_t)(uintptr_t)(ESK + 16 * ESK_N++);
+            flags_save(&th); jmp_to(&th, to);
+            memcpy((void *)(uintptr_t)th.va, th.buf, (size_t)th.n);
+            to = th.va;
+        }
+        jcc_to(e, cc, to);
+        if (X.edge == 2) flags_save(e);                                 /* not taken: EFLAGS still the setter's */
         return K_TEMPLATE;
     }
     case A64X_LDST_REG: {
@@ -4403,7 +4429,7 @@ uint64_t slot_run(a64 *s) {
         lk_seen = lg;
     }
     arm2img(s);
-    uint64_t r = slot_enter(s, slot_of(m, s->pc), m->enter);
+    uint64_t r = slot_enter(s, slot_resolve(m, slot_of(m, s->pc)), m->enter);   /* a learned label: straight into it */
     img2arm(s);
     st.runs++;
     /* ARM2X86_SLOTS_EXITSTATS=1: why the slots are left - every 2^16 exits, the commonest guest pcs (the next one to
@@ -4723,7 +4749,7 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
         }
     }
     /* which setter/reader pairs fuse */
-    int *fo = calloc(n, sizeof(int)), *fi = calloc(n, sizeof(int)), *nf = calloc(n, sizeof(int));
+    int *fo = calloc(n, sizeof(int)), *fi = calloc(n, sizeof(int)), *nf = calloc(n, sizeof(int)), *es = calloc(n, sizeof(int));
     int fused = 0, dead = 0;
     for (size_t k = 0; k < n; k++) {
         struct a64_dec d; int id = a64_spec(w[k], &d);
@@ -4737,6 +4763,10 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
         if (!reader) continue;
         fi[k + 1] = 1; nf[k + 1] = rid == A64X_CSEL;
         fo[k] = !lout[k + 1];                                            /* still needed after the reader: keep the save */
+        if (!fo[k] && rid == A64X_BCOND && efs_on()) {                   /* needed on one way out only: saved there */
+            int lf = k + 2 < n ? lin[k + 2] : 1, lt = f[k + 1].succ_in ? lin[(f[k + 1].t - fb) / 4] : 1;
+            if (lf != lt) { es[k + 1] = lt ? 1 : 2; fo[k] = 1; LST.efs++; }
+        }
         fused++;
     }
     /* loops of their own map (LOOP MAPS above): innermost single-entry loops that call nothing (no BL, no branch through
@@ -4786,9 +4816,9 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
         if (NLP) LST.loops++;
     }
     /* layout: stubs, thunks, then the body */
-    size_t nbl = 0;
-    for (size_t k = 0; k < n; k++) if ((w[k] & 0xfc000000) == 0x94000000) nbl++;
-    size_t sz = n * 96 + 8192 + (size_t)NLP * 6144 + jt_bytes + nbl * 8 + 8;
+    size_t nbl = 0, nbc = 0;
+    for (size_t k = 0; k < n; k++) { if ((w[k] & 0xfc000000) == 0x94000000) nbl++; if (es[k] == 1) nbc++; }
+    size_t sz = n * 96 + 8192 + (size_t)NLP * 6144 + jt_bytes + nbl * 8 + 8 + nbc * 16 + 16;
     uint8_t *p, *p0;
     if (m->lazy) {                                                      /* the image's own room, in rel32 of its slots */
         img_t *mw = (img_t *)m;
@@ -4815,7 +4845,7 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
                 int seen = 0; for (size_t j = 0; j < nu; j++) if (u[j] == f[k].t) seen = 1;
                 if (!seen) { if (nu == 256) over = 1; else u[nu++] = f[k].t; }
             }
-        if (over) { room_back(m, p0, sz, p0); free(f); free(lin); free(lout); free(label); free(off); free(fo); free(fi); free(nf); NLP = 0; free(loopof); return -4; }
+        if (over) { room_back(m, p0, sz, p0); free(f); free(lin); free(lout); free(label); free(off); free(fo); free(fi); free(nf); free(es); NLP = 0; free(loopof); return -4; }
     }
     SK_NOUT = 0;
     for (size_t k = 0; k < n; k++)                                       /* direct branches that leave the function */
@@ -4849,6 +4879,8 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
     }
     p = (uint8_t *)(((uintptr_t)p + 7) & ~(uintptr_t)7);
     SKC = (uint64_t *)(void *)p; SKC_MAX = (unsigned)nbl; p += nbl * 8;  /* far callees' cells */
+    p = (uint8_t *)(((uintptr_t)p + 15) & ~(uintptr_t)15);
+    ESK = p; ESK_MAX = (unsigned)nbc; p += nbc * 16;                    /* EFS thunks */
     uint64_t entry; uint8_t *ep = p; p += 256;                           /* entry thunk, written after the body is placed */
     SK_IMG = &sk; SK_FB = fb; SK_FL = fl; SK_BASE = (uint64_t)(uintptr_t)p; SK_OFF = off;
     uint32_t *untag = calloc(n, sizeof *untag);
@@ -4856,7 +4888,7 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
     X.tgt = skill_tgt;
     for (int pass = 0; pass < 2; pass++) {
         uint64_t at = 0; int carry = 0;
-        SKC_N = 0;
+        SKC_N = 0; ESK_N = 0;
         for (size_t k = 0; k < n; k++) {
             if (pass == 1 && at != off[k]) { X.tgt = 0; memset(&X, 0, sizeof X); NLP = 0; LPI = -1; free(loopof); CM = &sk.map; UNTAG = 0; free(untag); room_back(m, p0, sz, p0); return -3; }
             off[k] = at;
@@ -4870,7 +4902,7 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
             int inl = L != 0;
             const img_t *im = L ? &L->lk : &sk;
             CM = &im->map; LPI = lq; KMASK = im->konst ? im->konst + 24 : 0;
-            X.fuse_out = fo[k]; X.fuse_in = fi[k]; X.noflag = nf[k];
+            X.fuse_out = fo[k]; X.fuse_in = fi[k]; X.noflag = nf[k]; X.edge = es[k];
             E b; b.n = 0; b.va = SK_BASE + at; b.seq = 0;
             UNTAG = untag[k];
             if (carry) { FW.e = &b; FW.seq = b.seq; FW_CARRY = 1; }      /* the last one ended storing a register this one may read */
@@ -4899,7 +4931,7 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
         for (uint64_t e2 = 0; e2 <= J->span / 4; e2++) J->tab[e2] = J->fb_host;
         for (int r = 0; r < J->nt; r++) J->tab[(J->t[r] - J->lo) / 4] = SK_BASE + off[(J->t[r] - fb) / 4];
     }
-    NJT = 0; SKC = 0; SKC_MAX = 0;
+    NJT = 0; SKC = 0; SKC_MAX = 0; ESK = 0; ESK_MAX = 0;
     NLP = 0; LPI = -1; free(loopof); CM = &sk.map;
     memset(&X, 0, sizeof X); fw_drop(); FW_CARRY = 0; UNTAG = 0; free(untag);
     if (getenv("SLOT_DUMP_SKILL")) {                                    /* debug: every skill, appended as an assembler file */
@@ -4956,7 +4988,7 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
         for (int i = 0; i < sk.map.n && i < 16; i++) rep->mapped[i] = sk.map.g[i];
     }
     room_back(m, p0, sz, used);
-    (void)p0; free(f); free(lin); free(lout); free(label); free(fo); free(fi); free(nf); if (live) free(off);
+    (void)p0; free(f); free(lin); free(lout); free(label); free(fo); free(fi); free(nf); free(es); if (live) free(off);
     /* off is kept: skill_tgt is only used while emitting, but keep it simple */
     return 0;
 }

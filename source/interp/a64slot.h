@@ -33,7 +33,7 @@ int slot_consolidate(uint64_t fb, uint64_t fl, const uint64_t *exec, int control
 /* learning in a live process: the host names functions; back edges count down from slot_hot_threshold */
 extern int (*slot_func_bounds)(uint64_t a, uint64_t *lo, uint64_t *hi);
 extern int slot_learn, slot_hot_threshold;
-struct slot_learnst { uint64_t hot, skills, failed, nobounds, toobig, patched, why[8], nb[4], sc[4], loops, ilk, jt; };   /* loops: skills with a loop of its own map; ilk: indirect branches that look up their own target; jt: switch tables read */   /* sc: STUBCALL folded, of those selector stubs, other map / tagged, too far */   /* nb: no bounds, already learned, outside the image, a call through a stub */   /* why[-rc]: the failures by consolidate_in's code */
+struct slot_learnst { uint64_t hot, skills, failed, nobounds, toobig, patched, why[8], nb[4], sc[4], loops, ilk, jt, efs; };   /* loops: skills with a loop of its own map; ilk: indirect branches that look up their own target; jt: switch tables read; efs: flag saves moved onto one way out */   /* sc: STUBCALL folded, of those selector stubs, other map / tagged, too far */   /* nb: no bounds, already learned, outside the image, a call through a stub */   /* why[-rc]: the failures by consolidate_in's code */
 void slot_learn_stats(struct slot_learnst *o);
 int slot_learn_all(uint64_t tb, uint64_t tlen);     /* stress: learn every function of an image now */
 int slot_learn_function(uint64_t lo, uint64_t hi);  /* learn one function as a live process would (certifier) */
