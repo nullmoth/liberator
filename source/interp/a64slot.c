@@ -3180,6 +3180,56 @@ static void emit_ilk(E *e, const img_t *m, uint64_t A, int reg, int call) {
     LST.ilk++;
 }
 
+/* THE CLOCK IN THE SLOTS (ARM2X86_SLOTS_MTIME=0 turns it off, 12-03): arm64's mach_absolute_time trap (svc #0x80 with
+      x16 = -3; the guest's commpage says no user timebase, so its libsystem takes it on every call) left the slots each
+      time: half of the Music app's ~105,000 exits in a pass of eight tab taps. guest_sys.c answers it with this host's
+      mach_absolute_time, which is the x86 commpage's nanotime: here the same arithmetic inline (generation, rdtsc
+      between lfences, minus the TSC base, shifted, times the scale, plus the ns base, again if the generation moved),
+      in rax, rcx, rdx and two pushes. Any other call leaves as before. Flags are not touched, as by the trap. */
+static int mtime_on(void) {
+#if defined(__APPLE__) && defined(__x86_64__)
+    static int on = -1;
+    if (on < 0) { const char *v = getenv("ARM2X86_SLOTS_MTIME"); on = !v || atoi(v) > 0; }
+    return on;
+#else
+    return 0;
+#endif
+}
+static void emit_svc_time(E *e, const img_t *m, uint64_t A) {
+    gld(e, RAX, 16, 0);
+    b1(e, 0x83); b1(e, 0xf8); b1(e, 0xfd);                              /* cmp eax, -3: the trap number is w16 */
+    int other = jcc32(e, 5);
+    int top = e->n;
+    mov_ri(e, RCX, 0x7fffffe00050ull);                                  /* the x86 commpage's nanotime block */
+    op_m(e, 0, 0, 0, 0x8b, -1, RAX, mb(RCX, 0x18));                     /* mov eax, [generation] */
+    alu_rr(e, 0x85, 0, RAX, RAX);
+    b1(e, 0x74); b1(e, (uint8_t)(top - (e->n + 1)));                    /* je: being updated */
+    b1(e, 0x50);                                                        /* push rax */
+    b1(e, 0x0f); b1(e, 0xae); b1(e, 0xe8);                              /* lfence */
+    b1(e, 0x0f); b1(e, 0x31);                                           /* rdtsc */
+    b1(e, 0x0f); b1(e, 0xae); b1(e, 0xe8);                              /* lfence */
+    sh_ri(e, 4, 1, RDX, 32);
+    alu_rr(e, 0x09, 1, RAX, RDX);                                       /* rax = the TSC */
+    op_m(e, 0, 1, 0, 0x2b, -1, RAX, mb(RCX, 0));                        /* sub rax, [tsc base] */
+    b1(e, 0x51);                                                        /* push rcx */
+    op_m(e, 0, 0, 0, 0x8b, -1, RCX, mb(RCX, 0xc));                      /* mov ecx, [shift] */
+    alu_ri(e, 4, 0, RCX, 31);
+    b1(e, 0x48); b1(e, 0xd3); b1(e, 0xe0);                              /* shl rax, cl */
+    b1(e, 0x59);                                                        /* pop rcx */
+    op_m(e, 0, 0, 0, 0x8b, -1, RDX, mb(RCX, 8));                        /* mov edx, [scale] */
+    b1(e, 0x48); b1(e, 0xf7); b1(e, 0xe2);                              /* mul rdx */
+    b1(e, 0x48); b1(e, 0x0f); b1(e, 0xac); b1(e, 0xd0); b1(e, 32);      /* shrd rax, rdx, 32 */
+    op_m(e, 0, 1, 0, 0x03, -1, RAX, mb(RCX, 0x10));                     /* add rax, [ns base] */
+    b1(e, 0x5a);                                                        /* pop rdx: the generation */
+    op_m(e, 0, 0, 0, 0x3b, -1, RDX, mb(RCX, 0x18));                     /* cmp edx, [generation] */
+    b1(e, 0x0f); b1(e, 0x85); b4(e, (uint32_t)(top - (e->n + 4)));      /* jne: it moved, again */
+    gst(e, 0, RAX, 1, 0);
+    int done = jcc8(e, -1);
+    fix32(e, other);
+    mov_ri(e, RDX, A); jmp_to(e, m->exit);                              /* another call: leave before it, as before */
+    fix8(e, done);
+}
+
 /* JUMP TABLES IN SKILLS (ARM2X86_SLOTS_JT=0 turns it off, 12-03): a switch's BR left the skill (an unknown target), so
       the rest of the function ran in plain slots until it returned. The compiler's dispatch is read at learn time -
       cmp wI, #N / b.hi (or b.hs) / then straight-line adrp, add, adr, ldr{b,h,sw} [table, index], add, br - by running
@@ -4008,6 +4058,7 @@ static int emit_insn(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall) {
     /* everything else: the interpreter, from inside the slot, or a clean exit */
     unsigned op0 = B(i, 28, 25);
     if ((op0 & 0xe) == 0xa) {                                       /* branches, exceptions, system */
+        if (i == 0xd4001001 && mtime_on()) { emit_svc_time(e, m, A); return K_TEMPLATE; }   /* SVC #0x80: the clock inline */
         if (B(i, 31, 24) == 0xd4) return K_EXIT;                    /* SVC BRK HLT */
         if (B(i, 30, 26) == 0x05 || B(i, 30, 25) == 0x1a || B(i, 30, 25) == 0x1b || B(i, 31, 25) == 0x2a) return K_EXIT;
         if ((i & 0xfffff09f) == 0xd503309f && (B(i, 7, 5) == 4 || B(i, 7, 5) == 5)) {   /* DSB / DMB */
@@ -4355,6 +4406,27 @@ uint64_t slot_run(a64 *s) {
     uint64_t r = slot_enter(s, slot_of(m, s->pc), m->enter);
     img2arm(s);
     st.runs++;
+    /* ARM2X86_SLOTS_EXITSTATS=1: why the slots are left - every 2^16 exits, the commonest guest pcs (the next one to
+       run, or the event's) with their kind and word */
+    { static int on = -1; if (on < 0) on = getenv("ARM2X86_SLOTS_EXITSTATS") != 0;
+      if (on) {
+          static uint64_t pcs[1024], cnt[1024], kind[1024], total;
+          uint64_t pc = r >= SLOT_EVENT ? slot_ev_pc : s->pc;
+          unsigned hh = (unsigned)((pc >> 2) * 2654435761u) >> 22;
+          if (pcs[hh] == pc || !pcs[hh]) { pcs[hh] = pc; kind[hh] = r; __atomic_add_fetch(&cnt[hh], 1, __ATOMIC_RELAXED); }
+          if (!(__atomic_add_fetch(&total, 1, __ATOMIC_RELAXED) & 0xffff)) {
+              extern FILE *a2x_errf(void);
+              fprintf(a2x_errf(), "[exits] %llu; top:", (unsigned long long)total);
+              for (int r2 = 0; r2 < 10; r2++) { int b = -1; for (int j = 0; j < 1024; j++) if (cnt[j] && (b < 0 || cnt[j] > cnt[b])) b = j;
+                  if (b < 0) break;
+                  const img_t *mb = img_find(pcs[b]);
+                  fprintf(a2x_errf(), " %#llx(%s %08x) %llu", (unsigned long long)pcs[b], kind[b] >= SLOT_EVENT ? "ev" : "exit",
+                          mb ? slot_word(pcs[b]) : 0u, (unsigned long long)cnt[b]);
+                  cnt[b] = 0; }
+              fprintf(a2x_errf(), "\n");
+              memset(pcs, 0, sizeof pcs); memset(cnt, 0, sizeof cnt);
+          }
+      } }
     return r;
 }
 
@@ -4402,6 +4474,7 @@ static void flag_info(const img_t *m, uint64_t A, uint32_t i, uint64_t fb, uint6
         if (B(i, 11, 10) == 3) { f->rd = 1; return; }                    /* FCSEL */
         if (B(i, 11, 10) == 1) { f->rd = 1; f->wr = 1; return; }         /* FCCMP */
     }
+    if ((i & 0xffe0001f) == 0xd4000001) { f->rd = 1; f->wr = 1; return; }   /* SVC: as when it left; a BSD call sets C */
     if (B(i, 31, 25) == 0x6b) {
         unsigned opc = B(i, 24, 21);
         /* RET: an outlined callee returns flags - only one whose function holds a flag-returning callee (above) */
