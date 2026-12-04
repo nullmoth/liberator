@@ -534,15 +534,34 @@ struct slot_pair { uint64_t slot, enter; };
    running time while it switched tabs). A slot never moves once placed, so an entry stays right. The image's lookj and
    lookc stubs read the same table first (s->lk, set here on a run's first miss) and come here only on a miss. */
 struct lk_ent { uint64_t t, slot, enter, mapid; };
-/* 4096 entries (128 KB a thread), at Knuth's multiplicative hash of the target's low 32 bits (the top 12 bits of the
-   32-bit product: the stubs' imul ecx, eax, imm32 and shr ecx, 20). 12-02: 1024 entries at (t >> 2) & 1023 missed
+/* 16384 entries (512 KB a thread), at Knuth's multiplicative hash of the target's low 32 bits (the top LK_BITS bits
+   of the 32-bit product: the stubs' imul ecx, eax, imm32 and shr ecx, 32 - LK_BITS). 12-03: with 4096 the Music app
+   missed ~515,000 times in a pass of eight tab taps (ILK puts in-image targets in the table too), 16384: ~147,000. 12-02: 1024 entries at (t >> 2) & 1023 missed
    ~600,000 times a second in an app switching tabs, nearly all collisions: function entries are 16-byte aligned, so a
    quarter of the entries took everything. (The top bits of a 64-bit product with a 32-bit multiplier were worse: they
    moved once every 2 MB of address.) */
-#define LK_N 4096
+#ifndef LK_BITS
+#define LK_BITS 14
+#endif
+#define LK_N (1u << LK_BITS)
 #define LK_MUL 0x9e3779b1u
-static inline unsigned lk_index(uint64_t t) { return ((uint32_t)t * LK_MUL) >> 20; }
-static __thread struct lk_ent lk_tab[LK_N];
+static inline unsigned lk_index(uint64_t t) { return ((uint32_t)t * LK_MUL) >> (32 - LK_BITS); }
+/* each thread's table is mapped, not a __thread array: dyld zero-fills a thread's whole TLS block when it is first
+   touched, which would make every thread of every process pay 512 KB; untouched pages of a mapping cost nothing */
+static __thread struct lk_ent *lk_tab;
+static pthread_key_t lk_key; static pthread_once_t lk_once = PTHREAD_ONCE_INIT;
+static void lk_free(void *p) { munmap(p, LK_N * sizeof(struct lk_ent)); }
+static void lk_key_init(void) { pthread_key_create(&lk_key, lk_free); }
+static struct lk_ent *lk_mine(void) {
+    if (!lk_tab) {
+        void *p = mmap(0, LK_N * sizeof(struct lk_ent), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (p == MAP_FAILED) { fprintf(stderr, "a64slot: no memory for the lookup table\n"); abort(); }
+        pthread_once(&lk_once, lk_key_init);
+        pthread_setspecific(lk_key, p);
+        lk_tab = (struct lk_ent *)p;
+    }
+    return lk_tab;
+}
 /* SLOT HOPS for the table: an entry made before its function was learned points at the slot, whose jmp into the skill
    it then takes on every branch. The function starts learned since go round a ring; each thread, on its way into
    the slots, points its own entries for them past the jmp (slot_resolve). More than the ring holds: the table is
@@ -552,7 +571,7 @@ static uint64_t lr_ring[LR_N], lr_gen;
 static __thread uint64_t lk_seen;
 static struct slot_pair slot_lookup_c(uint64_t t, a64 *s) {
     struct lk_ent *tab = s->lk;
-    if (!tab) s->lk = tab = lk_tab;
+    if (!tab) s->lk = tab = lk_mine();
     struct lk_ent *en = &tab[lk_index(t)];
     if (en->t == t && t) return (struct slot_pair){en->slot, en->enter};
     const img_t *m = img_find(t);
@@ -863,7 +882,7 @@ static uint8_t *emit_image_stubs(img_t *m, uint8_t *p) {
         op_m(&e, 0, 1, 0, 0x83, -1, 7, mb(RBX, OFF_LK)); b1(&e, 0);          /* cmp qword [lk], 0 */
         int nt = jcc32(&e, 4);                                              /* je: no table yet */
         b1(&e, 0x69); b1(&e, 0xc8); b4(&e, LK_MUL);                         /* imul ecx, eax, LK_MUL */
-        sh_ri(&e, 5, 0, RCX, 20);                                           /* shr ecx, 20: lk_index */
+        sh_ri(&e, 5, 0, RCX, 32 - LK_BITS);                                 /* shr ecx, 32 - LK_BITS: lk_index */
         sh_ri(&e, 4, 0, RCX, 5);                                            /* shl ecx, 5: 32 bytes an entry */
         op_m(&e, 0, 1, 0, 0x03, -1, RCX, mb(RBX, OFF_LK));                  /* add rcx, [lk] */
         op_m(&e, 0, 1, 0, 0x3b, -1, RAX, mb(RCX, 0));                       /* cmp rax, [rcx] */
@@ -3143,7 +3162,7 @@ static void emit_ilk(E *e, const img_t *m, uint64_t A, int reg, int call) {
     if (call) { mov_ri(e, RDX, A + 4); set_lr(e, RDX); b1(e, 0x52); }   /* x30, and the pair: push rdx */
     else cr_cap(e);
     b1(e, 0x69); b1(e, 0xc8); b4(e, LK_MUL);                            /* imul ecx, eax, LK_MUL */
-    sh_ri(e, 5, 0, RCX, 20);                                            /* shr ecx, 20: lk_index */
+    sh_ri(e, 5, 0, RCX, 32 - LK_BITS);                                  /* shr ecx, 32 - LK_BITS: lk_index */
     sh_ri(e, 4, 0, RCX, 5);                                             /* shl ecx, 5: 32 bytes an entry */
     op_m(e, 0, 1, 0, 0x03, -1, RCX, mb(RBX, OFF_LK));                   /* add rcx, [lk] (slot_run set it) */
     op_m(e, 0, 1, 0, 0x3b, -1, RAX, mb(RCX, 0));                        /* cmp rax, [rcx] */
@@ -4320,10 +4339,10 @@ int slot_covers(uint64_t pc) { return img_find(pc) != 0 && !(pc & 3); }
 uint64_t slot_run(a64 *s) {
     const img_t *m = img_find(s->pc);
     if (!m || (s->pc & 3)) return SLOT_NONE;
-    if (!s->lk) s->lk = lk_tab;                                         /* ILK sites read it without a check */
+    if (!s->lk) s->lk = lk_mine();                                      /* ILK sites read it without a check */
     uint64_t lg = __atomic_load_n(&lr_gen, __ATOMIC_ACQUIRE);
     if (lg != lk_seen) {
-        if (lg - lk_seen > LR_N) memset(lk_tab, 0, sizeof lk_tab);
+        if (lg - lk_seen > LR_N) memset(lk_tab, 0, LK_N * sizeof(struct lk_ent));
         else for (uint64_t i = lk_seen; i < lg; i++) {
             uint64_t t = __atomic_load_n(&lr_ring[i % LR_N], __ATOMIC_RELAXED);
             struct lk_ent *en = &lk_tab[lk_index(t)];
