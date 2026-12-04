@@ -94,10 +94,10 @@ int a64x_ldst_pair(a64 *s, const struct a64_dec *d) {
     uint64_t base = rsp(s, rn), off = d->imm, a;
     a = form == 1 ? base : base + off;                      /* post-index uses the base; offset, no-allocate, pre add */
     if (V) {
-        if (L) { vzw(s, (int)rt, (const void *)(uintptr_t)a, n);
-                 vzw(s, (int)rt2, (const void *)(uintptr_t)(a + n), n); }
-        else   { cpyn((void *)(uintptr_t)a, s->v[rt], n);
-                 cpyn((void *)(uintptr_t)(a + n), s->v[rt2], n); }
+        if (L) { vzw(s, (int)rt, (const void *)(uintptr_t)tbi(a), n);
+                 vzw(s, (int)rt2, (const void *)(uintptr_t)tbi(a + n), n); }
+        else   { cpyn((void *)(uintptr_t)tbi(a), s->v[rt], n);
+                 cpyn((void *)(uintptr_t)tbi(a + n), s->v[rt2], n); }
     } else if (L) {
         /* Both loads happen before either write-back. `ldp x0, x1, [x0]` must read through the old x0;
               writing Rt first would change the base for Rt2 when they overlap. */
@@ -126,8 +126,8 @@ int a64x_ldst_reg(a64 *s, const struct a64_dec *d) {
     }
     if (prfm) { if (wb) wsp(s, rn, wbval, 1); return A64_NEXT; }
     if (V) {
-        if (is_load) vzw(s, (int)rt, (const void *)(uintptr_t)a, n);
-        else cpyn((void *)(uintptr_t)a, s->v[rt], n);
+        if (is_load) vzw(s, (int)rt, (const void *)(uintptr_t)tbi(a), n);
+        else cpyn((void *)(uintptr_t)tbi(a), s->v[rt], n);
     } else if (is_load) {
         ldwrite(s, rt, mld(a, n), n, sign, to64);
     } else {
@@ -205,7 +205,7 @@ int a64_ldst(a64 *s, uint32_t i) {
         if (o2 && !o1) {                                    /* LDAR/LDLAR, STLR/STLLR — no reservation */
             if (rs != 0x1f || rt2 != 0x1f) return A64_UNDEF;
             if (L) { ldwrite(s, rt, mld(a, n), n, 0, 0); return A64_NEXT; }
-            mst(a, trw(rz(s, rt), size == 3), n);
+            a64_st_sc(a, trw(rz(s, rt), size == 3), n);         /* ordered before a later LDAR: see a64_st_sc */
             return A64_NEXT;
         }
 
@@ -223,7 +223,7 @@ int a64_ldst(a64 *s, uint32_t i) {
         if (V) {
             unsigned n = 4u << opc;                         /* S, D, Q */
             if (opc > 2) return A64_UNDEF;
-            vzw(s, (int)rt, (const void *)(uintptr_t)a, n);
+            vzw(s, (int)rt, (const void *)(uintptr_t)tbi(a), n);
             return A64_NEXT;
         }
         switch (opc) {
@@ -244,7 +244,7 @@ int a64_ldst(a64 *s, uint32_t i) {
         unsigned size = B(i, 31, 30), opc = B(i, 23, 22), n = 1u << size;
         uint64_t a = rsp(s, rn) + (uint64_t)(int64_t)sx(B(i, 20, 12), 9);
         switch (opc) {
-        case 0: mst(a, trw(rz(s, rt), size == 3), n); break;            /* STLUR */
+        case 0: a64_st_sc(a, trw(rz(s, rt), size == 3), n); break;      /* STLUR */
         case 1: ldwrite(s, rt, mld(a, n), n, 0, 0); break;              /* LDAPUR */
         case 2: if (size == 3) return A64_UNDEF; ldwrite(s, rt, mld(a, n), n, 1, 1); break;   /* LDAPURSB/SH/SW -> X */
         default: if (size >= 2) return A64_UNDEF; ldwrite(s, rt, mld(a, n), n, 1, 0); break;  /* LDAPURSB/SH -> W */

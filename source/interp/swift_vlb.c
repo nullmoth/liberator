@@ -81,11 +81,25 @@ void a2x_vlb_Ma(void) {
     VRX(1) = 0;                                         /* MetadataState: complete */
 }
 
+/* Foundation's UUID.init(uuid:) takes the 16 bytes as 16 UInt8 arguments: x0-x7, and 8 more packed at [sp] (Apple arm64
+   packs stack arguments by size), the UUID returned through x8. The x86 init wants them in 6 registers and 10 eight-byte
+   stack slots, and the door's look at the caller found one 8-byte store (the compiler stored the 8 bytes as one word,
+   str x8, [sp, #-0x10]!), so the native init got bytes 9-15 from the words above it: every UUID built from bytes had a
+   wrong second half, and kmutil found a collection never matching the one it was linked against (12-01). This is the
+   arm64 body (ldp w10, w9, [sp]; eight strb; stp w10, w9, [x8, #8] in the arm64e Foundation). */
+extern __thread unsigned long __arm_sp;
+void a2x_uuid_init_uuid(void) {
+    uint8_t *out = (uint8_t *)(uintptr_t)__arm2x86_rfall[8];
+    for (int i = 0; i < 8; i++) out[i] = (uint8_t)__arm2x86_rfall[i];
+    memcpy(out + 8, (const void *)(uintptr_t)__arm_sp, 8);
+}
+
 /* symbol -> handler, consulted by apply() ahead of the rf table */
 void (*a2x_arm_only_handler(const char *sym))(void) {
     if (!sym) return 0;
     if (!strcmp(sym, "_$ss15__VaListBuilderC14deallocStorage9wordCount7storageySi_SpySiGtF")) return a2x_vlb_deallocStorage;
     if (!strcmp(sym, "_$ss15__VaListBuilderC7va_lists03CVaB7PointerVyF")) return a2x_vlb_va_list;
     if (!strcmp(sym, "_$ss15__VaListBuilderCMa")) return a2x_vlb_Ma;
+    if (!strcmp(sym, "_$s10Foundation4UUIDV4uuidACs5UInt8V_A15Ft_tcfC")) return a2x_uuid_init_uuid;
     return 0;
 }

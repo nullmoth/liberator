@@ -84,7 +84,7 @@ int a64_simdsh(a64 *s, uint32_t i) {
         }
 
         unsigned lanes = scalar ? 1 : (Q ? 16u : 8u) / eb;
-        if (scalar && eb != 8 && opcode != 0x0a) return A64_UNDEF;
+        if (scalar && eb != 8 && opcode != 0x0a && opcode != 0x0c && opcode != 0x0e) return A64_UNDEF;
         vreg t = (vreg){{0}};
         unsigned w = eb * 8;
 
@@ -126,6 +126,20 @@ int a64_simdsh(a64 *s, uint32_t i) {
                     uint64_t keep = sh == 0 ? 0 : (m >> (w - sh));
                     r = ((x << sh) | (d & keep)) & m;
                 }
+                break;
+            }
+            case 0x0c: case 0x0e: {
+                /* SQSHLU (U=1, 0x0c: signed in, unsigned out), SQSHL (U=0) / UQSHL (U=1) (0x0e): shift left by
+                   immh:immb - esize, saturating to the destination's range (no FPSR.QC, as the other saturating
+                   forms here). 12-03: the Music app with a real library died on SQSHL .8H in an image path. */
+                if (opcode == 0x0c && !U) return A64_UNDEF;
+                unsigned sh = imm - w;
+                if (sh >= w) return A64_UNDEF;
+                int sgn_out = opcode == 0x0e && !U, uns_in = opcode == 0x0e && U;
+                __int128 hi = sgn_out ? ((__int128)1 << (w - 1)) - 1 : ((__int128)1 << w) - 1;
+                __int128 lo = sgn_out ? -((__int128)1 << (w - 1)) : 0;
+                __int128 v = (uns_in ? (__int128)x : (__int128)sgn(x, eb)) * ((__int128)1 << sh);
+                r = (uint64_t)(v > hi ? hi : v < lo ? lo : v) & m;
                 break;
             }
             case 0x1c: {                                        /* SCVTF / UCVTF (fixed point) */
@@ -274,11 +288,13 @@ int a64_simdsh(a64 *s, uint32_t i) {
         const uint8_t *sn = s->v[rn] + (Q ? 8 : 0), *sm = s->v[rm] + (Q ? 8 : 0);
         vreg t = (vreg){{0}};
 
-        if (opcode == 0x04 || opcode == 0x06) {                  /* ADDHN / SUBHN: narrow, keep the high half */
+        if (opcode == 0x04 || opcode == 0x06) {                  /* ADDHN / SUBHN, RADDHN / RSUBHN (U): narrow, keep the high half */
+            /* 12-03: the R forms add half the narrow unit first (round_const in the pseudocode); this used to drop it,
+                  and clang writes vrshrn_n_s16(x, 8) as RADDHN x, #0 - image code's rounded divide by 256 came out low */
             if (Q) memcpy(t.b, s->v[rd], 8);
             for (unsigned l = 0; l < lanes; l++) {
                 uint64_t x = lrd(s->v[rn], l, 2 * eb), y = lrd(s->v[rm], l, 2 * eb);
-                uint64_t r = (opcode == 0x04 ? x + y : x - y) & mask_eb(2 * eb);
+                uint64_t r = ((opcode == 0x04 ? x + y : x - y) + (U ? 1ULL << (eb * 8 - 1) : 0)) & mask_eb(2 * eb);
                 lwr(t.b + (Q ? 8 : 0), l, eb, (r >> (eb * 8)) & mask_eb(eb));
             }
             memcpy(s->v[rd], t.b, 16);

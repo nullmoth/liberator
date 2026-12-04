@@ -18,6 +18,10 @@
 #include <unistd.h>
 #include <execinfo.h>
 #include <pthread.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#endif
 
 extern unsigned long __arm_text_base, __arm_text_size;
 extern unsigned char *a2x_pg_sealed;     /* host.c: 1 byte per 4 KiB guest page, 1 = sealed PROT_NONE */
@@ -25,13 +29,17 @@ extern unsigned long a2x_alias_delta;
 /* one instruction word at pc, through the read-only alias when the page is sealed (B23b: 2 = unsealed, read live) */
 static inline uint32_t a64_fetch(unsigned long pc) {
     unsigned long f = pc;
-    if (a2x_pg_sealed && f - 0x100000000UL < 0x80000000UL && a2x_pg_sealed[(f - 0x100000000UL) >> 12] == 1) f += a2x_alias_delta;
+    if (a2x_pg_sealed && f - 0x100000000UL < 0x100000000UL /* host.c A2X_GUEST_BASE / A2X_GUEST_LEN */
+        && a2x_pg_sealed[(f - 0x100000000UL) >> 12] == 1) f += a2x_alias_delta;
     uint32_t w; memcpy(&w, (const void *)(uintptr_t)f, 4); return w;
 }
 extern __thread unsigned long __arm_sp;
 extern __thread unsigned long __arm_xr[96];
 extern unsigned long __arm_tsd_off;
 extern unsigned long __arm2x86_svc(unsigned long x16, unsigned long *a, unsigned long c, unsigned long addr);
+extern int a2x_fullguest_on(void);                 /* guest_sys.c */
+extern void a2x_guest_svc(a64 *s);
+extern __thread unsigned long a2x_guest_tsd;
 extern FILE *a2x_errf(void);
 /* native C++ exceptions reach the guest's catch blocks (a64_eh.c, eh_guard.ll) */
 extern int __arm2x86_eh_guard(void *fn, unsigned long *out, unsigned long a, unsigned long b, unsigned long c,
@@ -68,7 +76,7 @@ __thread const a64 *a64_cur_state;      /* the registers a crash report needs to
       "the program did not complete", which is the whole rc=7 class of the 65-app sweep.
     SO THE SENTINEL MUST LOOK LIKE A CLEAN POINTER: bits 63..48 zero, which makes bits 61 and 62 equal
       and the check pass. It still must never be a real address — 0xdead5a2cbeef is ~244 TB, far above both
-      the guest reservation (0x100000000..0x180000000) and anything mapped, so a stray jump to it faults
+      the guest reservation (0x100000000..0x200000000) and anything mapped, so a stray jump to it faults
       loudly instead of executing. Keep the top 16 bits zero in any future value. */
 #define A64_RET_SENTINEL 0x0000dead5a2cbeefULL
 
@@ -133,7 +141,7 @@ static int a2x_slots_on = -1;
 /* the crash reporter's annotation record (CrashReporterClient's layout, version 5): `message` shows in the report */
 struct a2x_crashinfo { uint64_t version, message, signature, backtrace, message2, thread, dialog_mode, abort_cause; };
 __attribute__((section("__DATA,__crash_info"), used)) struct a2x_crashinfo a2x_crash_info = {5, 0, 0, 0, 0, 0, 0, 0};
-#define A2X_SLOT_RANGES 512
+#define A2X_SLOT_RANGES 2048
 static struct { unsigned long lo, hi; int state; } a2x_sr[A2X_SLOT_RANGES];   /* state 0 noted, 1 converted, 2 refused */
 static int a2x_nsr;
 static pthread_mutex_t a2x_slots_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -188,8 +196,40 @@ static void a2x_slots_init(void) {
       slot_learn = le ? atoi(le) > 0 : file_learn >= 0 ? file_learn > 0 : 1;
       if (slot_learn) slot_func_bounds = a2x_func_bounds;
       if (ht && atoi(ht) > 0) slot_hot_threshold = atoi(ht); }
-    if (on) fprintf(a2x_errf(), "[slots] on, options %d, %d code sections noted\n", slot_opt, a2x_nsr);
+    /* A2X_FG_SLOTS=<part of a program's path>,...: in full-guest mode, the slots for those programs, lazily (a64slot.c
+       slot_lazy): their images are found as they first run (a2x_fg_code_range) and converted a page at a time. The
+       simulator's busy processes are worth it (SpringBoard's work is the wait after a fold); a hundred idle daemons
+       are not worth the memory. */
+    { extern int a2x_fullguest_on(void); extern const char *a2x_fg_program(void);
+      const char *fl = getenv("A2X_FG_SLOTS"), *me = a2x_fg_program();
+      if (fl && fl[0] && a2x_fullguest_on() && me) {
+          char b[1024]; snprintf(b, sizeof b, "%s", fl);
+          for (char *sv = 0, *t = strtok_r(b, ",", &sv); t; t = strtok_r(0, ",", &sv))
+              if (t[0] && strstr(me, t)) { on = 1; slot_lazy = 1; a2x_sl_lo = 0x100000000ul; a2x_sl_hi = 0x400000000ul; break; }
+          /* the images here are the guest's own (dyld_sim mapped them): their bounds come from guest_load.c */
+          { extern int a2x_fg_func_bounds(uint64_t, uint64_t *, uint64_t *);
+            if (slot_learn && on) slot_func_bounds = a2x_fg_func_bounds; }
+          slot_eager = getenv("A2X_FG_SLOTS_EAGER") != 0;
+      } }
+    /* LAZY SLOTS RUN ON THE HOST STACK. With OPT_RSP the guest sp is the host rsp inside slots, so the fault that converts
+          a lazy page - and any other signal the host takes there - pushed its frame and ran fault() and the converter on
+          the guest thread's own stack; on a small one the kernel could not deliver it and killed the process with SIGILL
+          (SpringBoard, 11-30: four crashes in a row once all of its 345 images had slots). OPT_RSP measured ~0 gain. */
+    if (slot_lazy && !o) slot_opt &= ~OPT_RSP;
+    if (on) fprintf(a2x_errf(), "[slots] on%s, options %d, %d code sections noted\n", slot_lazy ? " (lazy)" : "", slot_opt, a2x_nsr);
     slot_census = getenv("ARM2X86_SLOTS_CENSUS") != 0;
+    { extern int slot_census_shift; const char *c = getenv("ARM2X86_SLOTS_CENSUS");
+      if (c && atoi(c) >= 10 && atoi(c) <= 32) slot_census_shift = atoi(c); }
+    /* ARM2X86_SLOTS_FORCE=<lo>-<hi> (hex): those instructions' templates replaced by the helper, to find a wrong one
+       by halves (with ARM2X86_SLOTS_LEARN=0: a learned skill emits its own copies) */
+    { const char *fr = getenv("ARM2X86_SLOTS_FORCE");
+      if (fr && sscanf(fr, "%llx-%llx", (unsigned long long *)&slot_force_lo, (unsigned long long *)&slot_force_hi) == 2)
+          fprintf(a2x_errf(), "[slots] templates in 0x%llx-0x%llx go through the helper\n",
+                  (unsigned long long)slot_force_lo, (unsigned long long)slot_force_hi); }
+    { const char *ck = getenv("ARM2X86_SLOTS_CHECK");          /* <address>,... (up to 8); ARM2X86_SLOTS_CHECK_MEM=<one of
+                                                                   them>: that one logs the 9 words at x20 too */
+      for (int i = 0; ck && *ck && i < 8; i++) { char *e2; slot_check_at[i] = strtoull(ck, &e2, 16); ck = *e2 == ',' ? e2 + 1 : 0; }
+      const char *cm = getenv("ARM2X86_SLOTS_CHECK_MEM"); if (cm) slot_check_mem = strtoull(cm, 0, 16); }
     __atomic_store_n(&a2x_slots_on, on, __ATOMIC_RELEASE);
 }
 /* MEASURED on 27: with every image refused, asking the slots on each interpreter step cost 25% (awk 7.7 s ->
@@ -205,6 +245,18 @@ static uint64_t a2x_slots_try(a64 *s) {
     if (r != SLOT_NONE) return r;
     int n = __atomic_load_n(&a2x_nsr, __ATOMIC_ACQUIRE), hit = -1;
     for (int i = 0; i < n; i++) if (pc - a2x_sr[i].lo < a2x_sr[i].hi - a2x_sr[i].lo) { hit = i; break; }
+    if (hit < 0 && slot_lazy) {
+        /* lazy: an image nobody noted yet - the cache's or a library's code range, from guest_load.c. A page that is
+           no image's (a trampoline in the heap) is remembered per thread, so the interpreter does not ask on every step. */
+        static __thread unsigned long notcode;
+        extern int a2x_fg_code_range(unsigned long pc, unsigned long *lo, unsigned long *hi);
+        unsigned long lo, hi;
+        if ((pc >> 12) == notcode) return SLOT_NONE;
+        if (!a2x_fg_code_range(pc, &lo, &hi)) { notcode = pc >> 12; return SLOT_NONE; }
+        a2x_slots_note(lo, hi);
+        n = __atomic_load_n(&a2x_nsr, __ATOMIC_ACQUIRE);
+        for (int i = 0; i < n; i++) if (pc - a2x_sr[i].lo < a2x_sr[i].hi - a2x_sr[i].lo) { hit = i; break; }
+    }
     if (hit < 0 || __atomic_load_n(&a2x_sr[hit].state, __ATOMIC_ACQUIRE)) return SLOT_NONE;
     pthread_mutex_lock(&a2x_slots_mu);
     if (!a2x_sr[hit].state) {
@@ -219,22 +271,49 @@ static uint64_t a2x_slots_try(a64 *s) {
     pthread_mutex_unlock(&a2x_slots_mu);
     return slot_run(s);
 }
+static void a2x_slots_report(void);
+static void *a2x_slots_report_loop(void *arg) {
+    int sec = *(int *)arg;
+    for (;;) { sleep((unsigned)sec); a2x_slots_report(); }
+    return 0;
+}
 static void a2x_slots_report(void) {
     struct slot_stats t; slot_stats_get(&t);
     fprintf(a2x_errf(), "[slots] runs %llu helper %llu lookups %llu | slots: template %llu helper %llu exit %llu overflow %llu\n",
             (unsigned long long)t.runs, (unsigned long long)t.helper, (unsigned long long)t.ilookup,
             (unsigned long long)t.k_template, (unsigned long long)t.k_helper, (unsigned long long)t.k_exit,
             (unsigned long long)t.overflow);
+    if (slot_lazy) fprintf(a2x_errf(), "[slots] lazy: %llu images reserved, %llu pages converted\n",
+                           (unsigned long long)t.lazy_images, (unsigned long long)t.lazy_pages);
     { struct slot_learnst L; slot_learn_stats(&L);
-      fprintf(a2x_errf(), "[slots] learning: hot %llu skills %llu failed %llu no-bounds %llu too-big %llu labels patched %llu\n",
-              (unsigned long long)L.hot, (unsigned long long)L.skills, (unsigned long long)L.failed,
-              (unsigned long long)L.nobounds, (unsigned long long)L.toobig, (unsigned long long)L.patched); }
+      fprintf(a2x_errf(), "[slots] learning: hot %llu skills %llu (%llu with a loop map) failed %llu no-bounds %llu too-big %llu labels patched %llu\n",
+              (unsigned long long)L.hot, (unsigned long long)L.skills, (unsigned long long)L.loops, (unsigned long long)L.failed,
+              (unsigned long long)L.nobounds, (unsigned long long)L.toobig, (unsigned long long)L.patched);
+      if (L.ilk || L.jt) fprintf(a2x_errf(), "[slots] indirect branches with their own lookup: %llu; switch tables read: %llu; flag saves on one way: %llu\n",
+                                 (unsigned long long)L.ilk, (unsigned long long)L.jt, (unsigned long long)L.efs);
+      if (L.nobounds) fprintf(a2x_errf(), "[slots] no bounds: %llu none, %llu learned already, %llu outside the image, %llu calls to a stub\n",
+                              (unsigned long long)L.nb[0], (unsigned long long)L.nb[1], (unsigned long long)L.nb[2], (unsigned long long)L.nb[3]);
+      if (L.sc[0] + L.sc[2] + L.sc[3]) fprintf(a2x_errf(), "[slots] stub calls: %llu direct (%llu of them selector stubs), %llu other map or pointer, %llu too far\n",
+                              (unsigned long long)L.sc[0], (unsigned long long)L.sc[1], (unsigned long long)L.sc[2], (unsigned long long)L.sc[3]);
+      if (L.failed) fprintf(a2x_errf(), "[slots] failed by code: -1 %llu -2 %llu -3 %llu -4 %llu other %llu\n",
+                            (unsigned long long)L.why[1], (unsigned long long)L.why[2], (unsigned long long)L.why[3],
+                            (unsigned long long)L.why[4], (unsigned long long)(L.why[0] + L.why[5] + L.why[6] + L.why[7])); }
     if (slot_census) slot_census_dump(a2x_errf(), 40);
 }
 #endif
 
+/* FULL-GUEST MODE: every address is guest code except this host's own (guest_load.c fills the native ranges: this image
+      and the x86 shared cache, where the dyld_sim helpers and the libc they call live). Code the guest makes at run time
+      lands outside the reserved range: libobjc's block trampolines are pages remapped from its own text into the heap, and
+      a `br x17` into one was taken as a native call (SIGBUS at 0x4037b8028, sleepd, accountsd, CoreSimulatorBridge). */
+int a2x_fg_all_guest;
+unsigned long a2x_fg_native[4][2];
 static inline int in_arm_text(unsigned long a) {
-    return __arm_text_base && a >= __arm_text_base && a < __arm_text_base + __arm_text_size;
+    if (__arm_text_base && a >= __arm_text_base && a < __arm_text_base + __arm_text_size) return 1;
+    if (!a2x_fg_all_guest || a < 0x1000) return 0;
+    for (int i = 0; i < 4 && a2x_fg_native[i][1]; i++)
+        if (a >= a2x_fg_native[i][0] && a < a2x_fg_native[i][1]) return 0;
+    return 1;
 }
 
 /* THE DOOR CACHE. Everything the native-call path decides from the CALLEE ALONE (its name, whether it is
@@ -384,7 +463,7 @@ static void a2x_bs_key_make(void) { (void)pthread_key_create(&a2x_bs_key, a2x_bs
     HLT (also A64_BRK in the decoder) keeps the old RT_TRAP path. */
 #include <signal.h>
 static void a64_guest_trap_die(unsigned long pc, unsigned insn, unsigned long lr, unsigned long x0,
-                               unsigned long x1, unsigned long x16) {
+                               unsigned long x1, unsigned long x16, unsigned long fp) {
     int is_brk = (insn & 0xffe0001fu) == 0xd4200000u;
     int is_udf = (insn >> 16) == 0;
     if (!is_brk && !is_udf) return;
@@ -392,6 +471,46 @@ static void a64_guest_trap_die(unsigned long pc, unsigned insn, unsigned long lr
     fprintf(a2x_errf(), "[host] GUEST TRAP %s at guest pc 0x%lx (insn 0x%08x) lr 0x%lx x0 0x%lx x1 0x%lx x16 0x%lx — "
             "the program's own assert; dying %s as arm64 does\n", is_brk ? "brk" : "udf", pc, insn, lr, x0, x1, x16,
             is_brk ? "SIGTRAP" : "SIGILL");
+    /* An assert usually leaves its message where x0 or x1 points (BaseBoard's _bs_set_crash_log_message, Swift's
+          fatalError). Read through the kernel so a bad pointer costs nothing. */
+#ifdef __APPLE__
+    for (int k = 0; k < 2; k++) {
+        unsigned long p = k ? x1 : x0;
+        if (p < 0x100000000UL) continue;
+        char msg[600]; mach_vm_size_t got = 0;
+        if (mach_vm_read_overwrite(mach_task_self(), (mach_vm_address_t)p, sizeof msg - 1, (mach_vm_address_t)(uintptr_t)msg, &got) != KERN_SUCCESS)
+            continue;
+        msg[got < sizeof msg ? got : sizeof msg - 1] = 0;
+        int n = 0; while (msg[n] && (msg[n] >= 32 || msg[n] == '\n' || msg[n] == '\t') && msg[n] < 127) n++;
+        if (n >= 8) fprintf(a2x_errf(), "[host]   x%d -> \"%.*s\"\n", k, n, msg);
+    }
+    /* the words at x0 (an assert's subject, often: a pthread_dependency's owner and waiter ports, a lock word) */
+    if (x0 > 0x100000000UL) {
+        uint32_t w[4]; mach_vm_size_t got = 0;
+        if (mach_vm_read_overwrite(mach_task_self(), (mach_vm_address_t)x0, sizeof w, (mach_vm_address_t)(uintptr_t)w, &got) == KERN_SUCCESS)
+            fprintf(a2x_errf(), "[host]   [x0] %08x %08x %08x %08x\n", w[0], w[1], w[2], w[3]);
+    }
+    /* the trapping frame's locals, the 0x80 bytes below fp: what a checked call left there (12-01: the vImage error,
+          buffer and format of a vImageCreateCGImageFromBuffer that answered NULL to Accelerate's Swift wrapper) */
+    if (fp > 0x100000080UL && !(fp & 7)) {
+        unsigned long w[16]; mach_vm_size_t got = 0;
+        if (mach_vm_read_overwrite(mach_task_self(), fp - 0x80, sizeof w, (mach_vm_address_t)(uintptr_t)w, &got) == KERN_SUCCESS) {
+            fprintf(a2x_errf(), "[host]   [fp-0x80]");
+            for (int k = 0; k < 16; k++) fprintf(a2x_errf(), " %lx", w[k]);
+            fprintf(a2x_errf(), "\n");
+        }
+    }
+    /* and who called: the frame-pointer chain (a cold path's own caller is only in lr) */
+    fprintf(a2x_errf(), "[host]   frames:");
+    for (int k = 0; k < 24 && fp > 0x100000000UL && !(fp & 7); k++) {
+        unsigned long w[2]; mach_vm_size_t got = 0;
+        if (mach_vm_read_overwrite(mach_task_self(), fp, 16, (mach_vm_address_t)(uintptr_t)w, &got) != KERN_SUCCESS) break;
+        fprintf(a2x_errf(), " 0x%lx", w[1]);
+        if (w[0] <= fp) break;
+        fp = w[0];
+    }
+    fprintf(a2x_errf(), "\n");
+#endif
     fflush(a2x_errf());
 #if A2X_SLOTS
     /* the crash report's "Application Specific Information": the guest pc and the last functions learning compiled.
@@ -473,6 +592,8 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
     unsigned long self = 0;
     __asm__ volatile("movq %%gs:0, %0" : "=r"(self));
     s.tsd = self + __arm_tsd_off;
+    /* full-guest mode: the guest's own libpthread set its thread pointer with the platform call (guest_sys.c) */
+    if (a2x_fullguest_on() && a2x_guest_tsd) s.tsd = a2x_guest_tsd;
 
     /* THE NATIVE CALL IS WHAT MAKES THIS AN OS FEATURE RATHER THAN A PER-APP TRICK. An interpreted
           program spends most of its life calling the real x86 frameworks; refusing at that boundary meant
@@ -543,7 +664,18 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
     static pthread_once_t slots_once = PTHREAD_ONCE_INIT;
     pthread_once(&slots_once, a2x_slots_init);
     static int slots_rep = -1;
-    if (slots_rep < 0) { slots_rep = getenv("ARM2X86_SLOTS_STATS") ? 1 : 0; if (slots_rep) atexit(a2x_slots_report); }
+    if (slots_rep < 0) {
+        const char *sv = getenv("ARM2X86_SLOTS_STATS");
+        slots_rep = sv ? 1 : 0;
+        if (slots_rep) atexit(a2x_slots_report);
+        /* ARM2X86_SLOTS_STATS=<seconds> (2 or more): the same report every that many seconds too, from a host thread of
+           its own (it runs no guest code), for a process that is killed rather than exiting */
+        static int every; every = sv ? atoi(sv) : 0;
+        if (every >= 2) {
+            pthread_t th;
+            if (!pthread_create(&th, 0, a2x_slots_report_loop, &every)) pthread_detach(th);
+        }
+    }
     const int slots = a2x_slots_on > 0 && tsteps_l <= 0 && !nwatch;   /* the step trace and the watch see every instruction */
     unsigned long slot_skip = 1;                                      /* the pc the interpreter must run next (never a real pc) */
 #endif
@@ -595,8 +727,46 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
                 for (int wi = 0; wi < nwatch; wi++)
                     if (wpc[wi] == s.pc) {
                         whits++;
-                        fprintf(a2x_errf(), "[watch] 0x%lx  x0=%lx x1=%lx x2=%lx x3=%lx x4=%lx x5=%lx x6=%lx x7=%lx x19=%lx x25=%lx errno=%d lr=%lx\n",
-                                s.pc, s.x[0], s.x[1], s.x[2], s.x[3], s.x[4], s.x[5], s.x[6], s.x[7], s.x[19], s.x[25], errno, s.x[30]);
+                        fprintf(a2x_errf(), "[watch] 0x%lx  x0=%lx x1=%lx x2=%lx x3=%lx x4=%lx x5=%lx x6=%lx x7=%lx x19=%lx x20=%lx x21=%lx x22=%lx x23=%lx x25=%lx errno=%d lr=%lx\n",
+                                s.pc, s.x[0], s.x[1], s.x[2], s.x[3], s.x[4], s.x[5], s.x[6], s.x[7], s.x[19], s.x[20], s.x[21], s.x[22], s.x[23], s.x[25], errno, s.x[30]);
+                        /* ARM2X86_INTERP_WATCH_STRINGS=1: the text reachable from x0 (two pointer hops), e.g. an NSException's
+                           name and reason at objc_exception_throw */
+                        static int wstr = -1;
+                        if (wstr < 0) wstr = getenv("ARM2X86_INTERP_WATCH_STRINGS") != 0;
+#ifdef __APPLE__
+                        if (wstr && s.x[0] > 0x100000000UL) {
+                            unsigned long lv1[12]; mach_vm_size_t got = 0;
+                            if (mach_vm_read_overwrite(mach_task_self(), s.x[0], sizeof lv1, (mach_vm_address_t)(uintptr_t)lv1, &got) == KERN_SUCCESS)
+                                for (int q = 1; q < 12; q++) {
+                                    unsigned long p1 = lv1[q] & 0x00ffffffffffffffUL;
+                                    if (p1 < 0x100000000UL || p1 > 0x7fffffffffffUL) continue;
+                                    unsigned char b2[256]; got = 0;
+                                    if (mach_vm_read_overwrite(mach_task_self(), p1, sizeof b2, (mach_vm_address_t)(uintptr_t)b2, &got) != KERN_SUCCESS) continue;
+                                    for (int hop = 0; hop < 2; hop++) {
+                                        int run = 0, st = 0;
+                                        for (int k = 0; k <= (int)sizeof b2; k++) {
+                                            if (k < (int)sizeof b2 && b2[k] >= 32 && b2[k] < 127) { if (!run) st = k; run++; continue; }
+                                            if (run >= 6) fprintf(a2x_errf(), "[watch]   x0[%d]%s: \"%.*s\"\n", q, hop ? "->ptr" : "", run, b2 + st);
+                                            run = 0;
+                                        }
+                                        if (hop) break;
+                                        /* CFString keeps long text out of line: a pointer at +16 */
+                                        unsigned long p2; memcpy(&p2, b2 + 16, 8); p2 &= 0x00ffffffffffffffUL;
+                                        if (p2 < 0x100000000UL || p2 > 0x7fffffffffffUL) break;
+                                        if (mach_vm_read_overwrite(mach_task_self(), p2, sizeof b2, (mach_vm_address_t)(uintptr_t)b2, &got) != KERN_SUCCESS) break;
+                                    }
+                                }
+                        }
+#endif
+                        /* ARM2X86_INTERP_WATCH_MEM=N (0-30): also the 64 bytes x<N> points at */
+                        static int wmem = -2;
+                        if (wmem == -2) { const char *e = getenv("ARM2X86_INTERP_WATCH_MEM"); wmem = e ? atoi(e) : -1; }
+                        if (wmem >= 0 && wmem < 31 && s.x[wmem] > 0x10000) {
+                            const unsigned char *m = (const unsigned char *)(uintptr_t)s.x[wmem];
+                            fprintf(a2x_errf(), "[watch]   [x%d]", wmem);
+                            for (int k = 0; k < 64; k++) fprintf(a2x_errf(), "%s%02x", k % 8 ? "" : " ", m[k]);
+                            fprintf(a2x_errf(), "\n");
+                        }
                         break;
                     }
             ev = a64_step(&s, insn);
@@ -635,6 +805,24 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
                 memcpy(xs2, s.x, 31 * sizeof(unsigned long));
                 xs2[31] = s.sp;
                 unsigned long tgt = s.pc;
+                /* 11-28 A THREAD-LOCAL'S THUNK CHANGES x0 AND NOTHING ELSE. Darwin's tlv_get_addr contract leaves
+                      every register but x0 (x16, x17 and lr aside) as it was, and clang counts on it: Xcode 27's
+                      swift-frontend keeps an ArrayRef's length in x2 across the `blr` of two thread-local reads in
+                      clang::driver::Driver::ParseArgStrings. Our thunk is written straight into the descriptors, so
+                      it has no bound name, and an unnamed native target takes the Swift door -- which writes rcx and
+                      r8 back into x2 and x3 as swiftcc's third and fourth return registers. x2 came back holding a
+                      stack address, OptTable::internalParseArgs took it for the argument count, and
+                      `swift-frontend --version` died in "SmallVector unable to grow". Called here directly, with
+                      x0 in and x0 out, every other guest register untouched. */
+                extern void *__arm2x86_tlv_get(unsigned long *);
+                if (tgt == (unsigned long)(uintptr_t)&__arm2x86_tlv_get) {
+                    s.x[0] = (unsigned long)(uintptr_t)__arm2x86_tlv_get((unsigned long *)(uintptr_t)s.x[0]);
+                    a64_mark_argregs(&a64_s6, &a64_s7, &s);
+                    ncalls++;
+                    s.pc = s.x[30];
+                    if (s.pc == A64_RET_SENTINEL) goto done;
+                    continue;
+                }
                 /* A VARIADIC CALLEE NEEDS ITS ARGUMENTS MOVED, not just handed over: arm64 put them on
                       the stack and x86 reads them from registers (vararg.c). The host names the symbol at
                       this address; without a name nothing is re-marshalled. */
@@ -849,6 +1037,7 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
             continue;
         case A64_SVC: {
             a64_cur_pc = ipc; a64_cur_insn = 0; repub = 1;
+            if (a2x_fullguest_on()) { a2x_guest_svc(&s); continue; }   /* guest_sys.c: the trap is the boundary */
             unsigned long a[9];
             for (int k = 0; k < 9; k++) a[k] = s.x[k];
             unsigned long r = __arm2x86_svc(s.x[16], a, 0, s.pc - 4);
@@ -857,7 +1046,7 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
             continue;
         }
         case A64_BRK:
-            a64_guest_trap_die(ipc, a64_fetch(ipc), s.x[30], s.x[0], s.x[1], s.x[16]);   /* C6: returns for HLT only */
+            a64_guest_trap_die(ipc, a64_fetch(ipc), s.x[30], s.x[0], s.x[1], s.x[16], s.x[29]);   /* C6: returns for HLT only */
             rc = RT_TRAP; fault_at = s.pc; fault_insn = a64_fetch(ipc);
             goto done;
         default:

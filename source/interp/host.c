@@ -13,6 +13,7 @@
 #include <errno.h>
 #include <string.h>
 #include <stdint.h>
+#include <limits.h>   /* PATH_MAX, for struct image below */
 #include <unistd.h>
 #include <fcntl.h>
 #include <dlfcn.h>
@@ -110,7 +111,15 @@ static char g_stage_path[1024];
       host has carried exactly this reservation. 2 GB is address space, not memory: it costs
       nothing until touched, and no single app image comes near it. */
 #define A2X_GUEST_BASE 0x100000000UL
-#define A2X_GUEST_LEN  0x80000000UL
+/* 11-27 4 GB, was 2: Xcode 27's xcodebuild filled 2 GB by its 56th image (CoreDevice, "outside the reserved
+      range") before its loader library had finished loading. The alias window below moves up by the same
+      amount, so the gap between the two -- where the guest's stack and the host's own mmap(0) land -- stays. */
+#ifndef A2X_GUEST_LEN
+#define A2X_GUEST_LEN  0x100000000UL
+#endif
+/* 11-29 a full-guest host (guest_load.c) is built with -DA2X_GUEST_LEN=0x300000000UL: the arm64 simulator cache wants a fixed
+      place across 0x200000000, where an ordinary host's own mmap(0) lands, so its reservation runs up to the image at
+      0x400000000. The alias window above (code sealing) is made only when images are sealed, which full-guest mode never does. */
 __attribute__((section("__ARMRSV,__rsv,zerofill"), used)) static char a2x_rsv[A2X_GUEST_LEN];
 
 /* Guest code pages are sealed PROT_NONE after load, and the interpreter fetches from a read-only alias.
@@ -122,7 +131,7 @@ __attribute__((section("__ARMRSV,__rsv,zerofill"), used)) static char a2x_rsv[A2
    page + a2x_alias_delta. Anything that touches a sealed page by data access (a literal pool in __text, a
    host peek, a store) takes a fault that unseals just that page and retries, so correctness never depends on
    the seal; only the speed of native->guest calls into that one page does. */
-#define A2X_ALIAS_BASE 0x200000000UL
+#define A2X_ALIAS_BASE 0x300000000UL   /* + A2X_GUEST_LEN ends at the host's own image base, 0x400000000 */
 #define A2X_PG_SHIFT   12
 unsigned char *a2x_pg_sealed;
 unsigned long a2x_alias_delta;
@@ -435,6 +444,8 @@ struct image {
     uint32_t trie_size;
     struct objc_secs objc;
     char path[1024];
+    /* The file itself, symlinks and ../ resolved: what "is this image already loaded" compares. */
+    char real[PATH_MAX];
 };
 static struct image g_img[IMAGES_MAX];
 static unsigned g_nimg;
@@ -445,6 +456,20 @@ int a2x_guest_image_at(uint64_t pc, const uint8_t **file, uint64_t *flen, uint64
             *file = g_img[i].file; *flen = g_img[i].flen; *slide = g_img[i].slide; return 1;
         }
     return 0;
+}
+
+/* ONE FILE IS ONE IMAGE, HOWEVER IT WAS NAMED. Dependencies are found through each image's own run paths, so
+      the same dylib can arrive under two spellings, one through a ../ and one without. Compared as strings
+      those were two images: the second copy was mapped, initialised and registered too -- Xcode 27's
+      swift-frontend printed "Class _TtC20_CompilerSwiftSyntax14RawSyntaxArena is implemented in both" for
+      every class of its syntax library. dyld keeps one image per file; so does this: the stored path as
+      given, or the same file by its real path. */
+static int image_of_file(const char *path) {
+    char rp[PATH_MAX];
+    const char *r = realpath(path, rp) ? rp : path;
+    for (unsigned j = 0; j < g_nimg; j++)
+        if (!strcmp(g_img[j].path, path) || (g_img[j].real[0] && !strcmp(g_img[j].real, r))) return (int)j;
+    return -1;
 }
 
 /* IS THIS ADDRESS INSIDE SOMETHING WE MAPPED? The guest's whole range is reserved at link time, so
@@ -708,6 +733,10 @@ static int remember(unsigned long addr, const char *name) {
     pthread_mutex_unlock(&g_namesm);
     return added;   /* a caller frees a name that was not kept */
 }
+/* 11-29 FULL-GUEST MODE (guest_load.c): dyld_sim calls libc's variadic open, fcntl and ioctl through its helper table, which
+      no bind named, so they took the plain door and their stack-borne third argument never arrived (fcntl(F_GETPATH) wrote
+      to whatever x2 held: EFAULT, and no shared cache). Named here, they get the variadic fixups. */
+void a2x_name_native(unsigned long addr, const char *name) { remember(addr, name); }
 
 /* The program's C++ library is a guest image when the vendored arm64 libc++ was found: Apple arm64 lays std::string out as
    {data, size, cap|bit63} / {chars, size in byte 23}, the native x86-64 libc++ as {cap|1, size, data} / {size*2, chars}, so any
@@ -1076,6 +1105,7 @@ static int load_guest(const char *path, uint64_t slide, int trace, uint64_t *ent
     im->vmlo = (uint64_t)-1;        /* lowered by each mapped segment; vmlo > vmend means nothing yet */
     im->file = whole; im->flen = ssz; im->slide = slide;   /* r13m: the arm64 slice only */
     snprintf(im->path, sizeof im->path, "%s", path);
+    if (!realpath(path, im->real)) snprintf(im->real, sizeof im->real, "%s", im->path);
 
     long ps = sysconf(_SC_PAGESIZE);
     int have_text = 0;
@@ -2047,6 +2077,7 @@ static void a2x_trap(int sig, siginfo_t *si, void *uc) {
 }
 
 static int g_errfd = 2;
+void a2x_set_errfd(int fd) { g_errfd = fd; }   /* full-guest mode's own log (guest_sys.c a2x_fg_open_log) */
 static __thread int g_fault_depth, g_lowstack_said;
 static const struct mach_header_64 *guest_mh(unsigned i);
 static void a2x_report_swift_types(unsigned long rsp, unsigned long hi) {
@@ -2320,6 +2351,11 @@ void a2x_stop_objc(const char *sel, const char *cls) { g_stop_sel = sel; g_stop_
 static void fault(int sig, siginfo_t *si, void *uc) {
     /* a native caller entering guest code is not a crash: it is a call that needs the interpreter */
     unsigned long fa = si ? (unsigned long)(uintptr_t)si->si_addr : 0;
+#if A2X_SLOTS
+    extern int slot_lazy; extern int slot_lazy_fault(unsigned long);
+    /* a lazy image's slots, run into for the first time (a64slot.c slot_lazy): converted now, and the access runs again */
+    if ((sig == SIGSEGV || sig == SIGBUS) && slot_lazy && fa) { if (slot_lazy_fault(fa)) return; }
+#endif
     { extern void a2x_exc_front_tick(void); a2x_exc_front_tick(); }   /* exc_front.c: the host's port ahead of a program's exception handler */
     if (a2x_sse_align_fixup(uc)) return;
     fault_lowstack_check(sig, fa, uc);   /* 1102g diag (patch_lowstack.py) */
@@ -2774,13 +2810,41 @@ static void a2x_sigtramp(void *catcher, int style, int sig, siginfo_t *si, void 
     ssize_t ig = write(2, b, (size_t)n); (void)ig;
     a2x_stop("returning from a signal handler failed", ""); __builtin_trap();
 }
+/* AN ALTERNATE SIGNAL STACK FOR EVERY THREAD THAT RUNS GUEST CODE. The fault handler converts lazy slot pages and recovers
+      native->guest calls; on the thread's own stack it ran wherever rsp happened to be, and where the kernel could not
+      push the frame it ended the process with SIGILL and not a line of ours (SpringBoard on lazy slots, 11-30: a dozen
+      deaths, "last terminating signal = Illegal instruction"). 1 MB, a guard page under it, touched only as used, and
+      unmapped when the thread ends. */
+#define A2X_ALTSTACK (1u << 20)
+static pthread_key_t g_alt_key;
+static pthread_once_t g_alt_once = PTHREAD_ONCE_INIT;
+static void alt_free(void *p) {
+    stack_t ss; memset(&ss, 0, sizeof ss); ss.ss_flags = SS_DISABLE; sigaltstack(&ss, 0);
+    munmap(p, A2X_ALTSTACK + 4096);
+}
+static void alt_key(void) { pthread_key_create(&g_alt_key, alt_free); }
+void a2x_altstack(void) {
+    static __thread int have;
+    if (have) return;
+    have = 1;
+    extern void a2x_prof_thread(void); a2x_prof_thread();     /* guest_load.c: the profiler may read this thread now */
+    pthread_once(&g_alt_once, alt_key);
+    void *p = mmap(0, A2X_ALTSTACK + 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (p == MAP_FAILED) return;
+    mprotect(p, 4096, PROT_NONE);
+    stack_t ss; memset(&ss, 0, sizeof ss);
+    ss.ss_sp = (char *)p + 4096; ss.ss_size = A2X_ALTSTACK;
+    if (sigaltstack(&ss, 0)) { munmap(p, A2X_ALTSTACK + 4096); return; }
+    pthread_setspecific(g_alt_key, p);
+}
 static void install_fault_handler(void) {
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_sigaction = fault;
+    a2x_altstack();
     /* SA_NODEFER: a recovered call runs guest code INSIDE the handler, and that guest code may itself
           call back out into another guest function. Without it the second fault kills the process. */
-    sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+    sa.sa_flags = SA_SIGINFO | SA_NODEFER | SA_ONSTACK;
     g_trace_tramp = A2X_DBGENV("ARM2X86_TRACE_TRAMP") ? 1 : 0;
     sigaction(SIGSEGV, &sa, 0);
     sigaction(SIGBUS, &sa, 0);
@@ -2894,8 +2958,7 @@ static int scan_deps(unsigned from, uint64_t *next_slide, int trace, unsigned lo
                 char rp[1024];
                 if (bundle_relative(nm, exe_path, g_img[0].path, rp, sizeof rp)) {
                     struct stat ds;
-                    int already = 0;
-                    for (unsigned j = 0; j < g_nimg; j++) if (!strcmp(g_img[j].path, rp)) already = 1;
+                    int already = image_of_file(rp) >= 0;
                     /* A BUNDLE-RELATIVE DEPENDENCY THAT IS NOT IN THE BUNDLE IS DROPPED ENTIRELY: it
                           is not loaded as a guest and, because the name does not start with '/', it is
                           not dlopen'd either. Every bind to it then resolves to 0 and only the import
@@ -2918,9 +2981,7 @@ static int scan_deps(unsigned from, uint64_t *next_slide, int trace, unsigned lo
                 } else if (nm[0] == '/') {
                     uint64_t preferred = 0;
                     if (a2x_aot_dependency(nm, &preferred)) {
-                        int already = 0;
-                        for (unsigned j = 0; j < g_nimg; j++)
-                            if (!strcmp(g_img[j].path, nm)) already = 1;
+                        int already = image_of_file(nm) >= 0;
                         if (!already) {
                             fprintf(stderr, "[host] translated dependency: loading original ARM slice %s\n", nm);
                             stage(ST_DEP_LOAD, (int)g_nimg, 0, nm);
@@ -2984,6 +3045,13 @@ static void a2x_seal_code(unsigned first) {
                        MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
         if (w == MAP_FAILED) {
             fprintf(stderr, "[host] code seal OFF: no address space for the alias window (errno %d)\n", errno);
+            return;
+        }
+        /* The address is only a hint: something already there moves the window, and every alias read below
+              would then land A2X_ALIAS_BASE - w away from it. Off rather than wrong. */
+        if (w != (void *)A2X_ALIAS_BASE) {
+            munmap(w, A2X_GUEST_LEN);
+            fprintf(stderr, "[host] code seal OFF: the alias window could not be placed at 0x%lx\n", A2X_ALIAS_BASE);
             return;
         }
         void *t = mmap(0, A2X_GUEST_LEN >> A2X_PG_SHIFT, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
@@ -3165,6 +3233,24 @@ static int finish_images(unsigned first, uint64_t text, int trace) {
         This does NOT fix a mutual dependency between two frameworks, and that is not claimed: it would
           need a fixpoint across all images. Named here so the next failure of this shape is not read as
           this one already being handled. */
+    /* 11-27 EVERY IMAGE'S CLASSES, THEN EVERY IMAGE'S CATEGORIES -- libobjc's own order (map_images realizes the
+          classes of the whole batch before it attaches a category). Descending index is NOT a dependency order
+          once an image arrives by more than one path: Xcode 27's xcodebuild opens libxcodebuildLoader, whose
+          dependency walk reaches XCTestCore early (image 73) and a framework with a category on XCTestCore's
+          XCActivityRecord later, at a higher index. Registered image by image, that category ran first: its
+          target was a guest record no image had registered, add_methods() handed it to libobjc, libobjc realized
+          it on the spot -- its data word became a class_rw_t -- and when image 73 came to register the class
+          itself it read the ivar list out of that class_rw_t (SIGSEGV at 0x80080004 in __arm2x86_objc_register).
+          A class whose superclass is not registered yet was already carried from call to call (gOwed), so the
+          class pass needs no order at all; only categories and class/super references need every class to
+          exist, and the second pass gives them that. */
+    for (unsigned k = g_nimg; k-- > first;) {
+        const unsigned i = k;
+        const struct objc_secs *o = &g_img[i].objc;
+        if (!o->classlist) continue;
+        stage(ST_OBJC_CLASS, (int)i, 0, g_img[i].path);
+        __arm2x86_objc_register(o->classlist, o->nclass, 0, 0, 0, 0, 0, 0);
+    }
     for (unsigned k = g_nimg; k-- > first;) {
         const unsigned i = k;
         const struct objc_secs *o = &g_img[i].objc;
@@ -3186,7 +3272,7 @@ static int finish_images(unsigned first, uint64_t text, int trace) {
             continue;
         }
         stage(ST_OBJC_CLASS, (int)i, 0, g_img[i].path);
-        __arm2x86_objc_register(o->classlist, o->nclass, o->catlist, o->ncat,
+        __arm2x86_objc_register(0, 0, o->catlist, o->ncat,
                                 o->classrefs, o->nclassref, o->superrefs, o->nsuperref);
         if (o->ncat2) {
             extern void __arm2x86_objc_register_stubcats(unsigned long, unsigned long);
@@ -3337,10 +3423,7 @@ static int map_guest_libcxx(uint64_t *next_slide, int trace) {
     return 0;
 }
 static int late_find(const char *path) {
-    char rp[PATH_MAX];
-    const char *r = realpath(path, rp) ? rp : path;
-    for (unsigned j = 0; j < g_nimg; j++) if (!strcmp(g_img[j].path, path) || !strcmp(g_img[j].path, r)) return (int)j;
-    return -1;
+    return image_of_file(path);
 }
 /* 1 = the image is mapped (already, or now); 0 = it could not be */
 int a2x_late_guest_load(const char *path) {
@@ -3462,10 +3545,24 @@ static int img_of(uint64_t a) {
     for (unsigned i = 0; i < g_nimg; i++) if (a >= g_img[i].vmlo && a < g_img[i].vmend) return (int)i;
     return -1;
 }
+/* The LAST occurrence of `needle`: a framework's own folder is the innermost one in its path. */
+static const char *last_strstr(const char *hay, const char *needle) {
+    const char *r = 0;
+    for (const char *p = strstr(hay, needle); p; p = strstr(p + 1, needle)) r = p;
+    return r;
+}
 static int bundle_dir_of(const char *exe, char *out, size_t n) {
-    const char *m = strstr(exe, ".framework/");              /* Foo.framework/Versions/A/Foo -> Foo.framework */
+    /* 11-28 THE INNERMOST BUNDLE OF THE REAL PATH. A dependency loaded through @loader_path keeps the spelling it was
+          found by: Xcode 27's appintentsmetadataprocessor loads ".../AppIntentsMetadataExtractor.framework/Versions/A/
+          ../../..//AppIntentSchemas.framework/Versions/A/AppIntentSchemas", and the first ".framework/" in that is the
+          OTHER framework. Bundle(for: SchemaLibrary.self) then named AppIntentsMetadataExtractor.framework, which has
+          no AppIntentSchemas.sqlite, and the tool stopped with "databaseFileMissing". Resolved first, then the last
+          ".framework/" (a framework nested in another's Frameworks folder is the inner one). */
+    char real[PATH_MAX];
+    if (realpath(exe, real)) exe = real;
+    const char *m = last_strstr(exe, ".framework/");         /* Foo.framework/Versions/A/Foo -> Foo.framework */
     if (m) { size_t l = (size_t)(m - exe) + 10; if (l >= n) return 0; memcpy(out, exe, l); out[l] = 0; return 1; }
-    m = strstr(exe, "/Contents/MacOS/");                     /* Foo.app/Contents/MacOS/Foo -> Foo.app */
+    m = last_strstr(exe, "/Contents/MacOS/");                /* Foo.app/Contents/MacOS/Foo -> Foo.app */
     if (m) { size_t l = (size_t)(m - exe); if (l >= n) return 0; memcpy(out, exe, l); out[l] = 0; return 1; }
     return 0;
 }
@@ -3878,6 +3975,20 @@ static void a2x_route_native_dl(void) {
         fprintf(stderr, "[host] native dl route: SkyLight %s, %u dlopen/dlsym slots redirected\n", found ? "found" : "not loaded", hits);
 }
 static void *w_dlopen(const char *p, int fl) {
+    /* 11-27 A RELATIVE NAME IS THE CALLER'S, NOT THE HOST'S. A guest's dlopen("@rpath/...") went to dyld as
+          written, and dyld resolves @rpath, @loader_path and @executable_path against the image that called
+          it -- here this host, which declares no LC_RPATH. Xcode 27's xcodebuild opens its own
+          @rpath/libxcodebuildLoader.dylib that way: "no LC_RPATH's found", and nothing past -version ran. The
+          call site is in a64_cur_pc (the interpreter writes it as control leaves for native code), so the
+          name is resolved the way a load-time dependency is, against that image and then the program, and
+          what follows sees an absolute path. A call site in no guest image falls back to the program. */
+    char rel_[PATH_MAX];
+    if (p && p[0] == '@') {
+        const char *caller = g_nimg ? g_img[0].path : 0;
+        for (unsigned i = 0; i < g_nimg; i++)
+            if (a64_cur_pc >= g_img[i].vmlo && a64_cur_pc < g_img[i].vmend) { caller = g_img[i].path; break; }
+        if (caller && bundle_relative(p, caller, g_img[0].path, rel_, sizeof rel_)) p = rel_;
+    }
     if (fl & RTLD_NOLOAD) {   /* 1102j: a presence query never loads (review finding 2) */
         int j = p ? late_find(p) : -1; char ga_[1024];
         if (j < 0 && p && a2x_sysdylib_guest_path(p, ga_, sizeof ga_)) j = late_find(ga_);
@@ -4944,6 +5055,10 @@ int main(int argc, char **argv, char **envp) {
     int trace = A2X_DBGENV("ARM2X86_HOST_TRACE") != 0;
     stage(ST_START, -1, 0, "");
     map_arm64_commpage(trace);   /* before any guest code */
+    /* 11-29 FULL-GUEST MODE (guest_load.c): an iOS simulator program, started through its runtime's dyld_sim with every
+          library guest code; nothing below (the binding loader) applies to it. */
+    { extern int a2x_fullguest_on(void), a2x_fullguest_main(const char *, int, char **, char **);
+      if (a2x_fullguest_on()) return a2x_fullguest_main(gpath, gargc, gargv, envp); }
 
     /* ── 1. the executable, at the base it asks for ── */
     uint64_t entryoff = 0;

@@ -3381,7 +3381,14 @@ void __arm2x86_objc_register(unsigned long cl, unsigned long ncl, unsigned long 
               realized on first use, and just below because the category needs it now). Scoped to a guest record whose
               is-Swift bits are set and that no gCls entry holds, so every other category is untouched. */
         {   unsigned long tg = *(unsigned long *)(ct + 8);
-            if (tc == (Class)tg && is_arm(tg) && (*(unsigned long *)(tg + 0x20) & 3)) {
+            /* 11-28 A SWIFT CLASS REGISTERED IN PLACE ALSO MAPS TO ITS OWN RECORD, so `tc == tg` cannot tell "never
+                  registered" from "registered in place". With every image's classes registered before any category
+                  (host.c finish_images), the listed class is already in gCls by the time its category arrives, and
+                  this branch registered the same record a second time: "Class _TtC13DVTFoundation16DVTKnownPlatform is
+                  implemented in both ?? (0x1425d6080) and ?? (0x1425d6080)". Only a record no entry holds is new. */
+            int held = 0;
+            for (unsigned long k = 0; k < gNCls; k++) if (gCls[k].a == tg) { held = 1; break; }
+            if (!held && tc == (Class)tg && is_arm(tg) && (*(unsigned long *)(tg + 0x20) & 3)) {
                 unsigned long tsup = *(unsigned long *)(tg + 8);
                 /* MEASURED on Reminders (0x1005926f0): isa and the SUPERCLASS WORD ARE BOTH SET BY THE SWIFT RUNTIME LATER —
                       the static record's superclass slot is 0 and so is its metaclass's, with no bind on either. It is a metadata

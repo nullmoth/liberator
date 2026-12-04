@@ -117,6 +117,7 @@ typedef int8_t s8_t; typedef int16_t s16_t; typedef int32_t s32_t; typedef int64
     } while (0)
 
 uint64_t a64_rmw(uint64_t a, unsigned n, unsigned op, uint64_t v) {
+    a = tbi(a);
     switch (n) {
     case 1: RMW_BODY(uint8_t, s8_t);
     case 2: RMW_BODY(uint16_t, s16_t);
@@ -126,7 +127,20 @@ uint64_t a64_rmw(uint64_t a, unsigned n, unsigned op, uint64_t v) {
 }
 #undef RMW_BODY
 
+/* STLR / STLLR / STLUR: a store-release is ordered before a later LDAR, and C++ and Swift seq_cst atomics on arm64
+      are exactly that pair. On x86 a plain store may be passed by a later load from another address (the store
+      buffer), so the release store is a seq_cst one: xchg, as x86 compilers emit seq_cst stores. */
+void a64_st_sc(uint64_t a, uint64_t v, unsigned n) {
+    a = tbi(a);
+    switch (n) {
+    case 1: __atomic_store_n((uint8_t *)(uintptr_t)a, (uint8_t)v, __ATOMIC_SEQ_CST); break;
+    case 2: __atomic_store_n((uint16_t *)(uintptr_t)a, (uint16_t)v, __ATOMIC_SEQ_CST); break;
+    case 4: __atomic_store_n((uint32_t *)(uintptr_t)a, (uint32_t)v, __ATOMIC_SEQ_CST); break;
+    default: __atomic_store_n((uint64_t *)(uintptr_t)a, v, __ATOMIC_SEQ_CST); break;
+    }
+}
 uint64_t a64_swp(uint64_t a, unsigned n, uint64_t v) {
+    a = tbi(a);
     switch (n) {
     case 1: return __atomic_exchange_n((uint8_t *)(uintptr_t)a, (uint8_t)v, __ATOMIC_SEQ_CST);
     case 2: return __atomic_exchange_n((uint16_t *)(uintptr_t)a, (uint16_t)v, __ATOMIC_SEQ_CST);
@@ -137,6 +151,7 @@ uint64_t a64_swp(uint64_t a, unsigned n, uint64_t v) {
 
 /* returns what memory HELD (CAS writes the old value back into Rs, success or not) */
 uint64_t a64_cas(uint64_t a, unsigned n, uint64_t expect, uint64_t nw) {
+    a = tbi(a);
     switch (n) {
     case 1: { uint8_t e = (uint8_t)expect;
         __atomic_compare_exchange_n((uint8_t *)(uintptr_t)a, &e, (uint8_t)nw, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); return e; }
@@ -150,6 +165,7 @@ uint64_t a64_cas(uint64_t a, unsigned n, uint64_t expect, uint64_t nw) {
 }
 
 int a64_casp(uint64_t a, unsigned n, uint64_t *e0, uint64_t *e1, uint64_t n0, uint64_t n1) {
+    a = tbi(a);
     if (n == 4) {
         uint64_t e = ((*e0) & 0xffffffffULL) | ((*e1) << 32);
         uint64_t w = (n0 & 0xffffffffULL) | (n1 << 32);
@@ -241,6 +257,22 @@ T a64_vminnm##SUF(T a, T b) {                                                   
 }
 MINMAX(float, f)
 MINMAX(double, d)
+
+/* Half precision (FEAT_FP16: the AdvSIMD .4h/.8h forms and the H-register ones), the same rules at 16 bits:
+      SpringBoard's run reached FNEG .4h and FCMGT .4h in its first minutes (11-29). */
+static int snan_h(_Float16 v) {
+    uint16_t u; memcpy(&u, &v, 2);
+    return (u & 0x7c00u) == 0x7c00u && (u & 0x3ffu) && !(u & 0x200u);
+}
+static _Float16 qt_h(_Float16 v) { uint16_t u; memcpy(&u, &v, 2); u |= 0x0200u; memcpy(&v, &u, 2); return v; }
+int a64_fpnan2h(_Float16 a, _Float16 b, _Float16 *out) {
+    if (snan_h(a)) { *out = qt_h(a); return 1; }
+    if (snan_h(b)) { *out = qt_h(b); return 1; }
+    if (__builtin_isnan(a)) { *out = a; return 1; }
+    if (__builtin_isnan(b)) { *out = b; return 1; }
+    return 0;
+}
+MINMAX(_Float16, h)
 
 /* the code-change generation the decode caches compare (a64_priv.h, a64_code_changed) */
 unsigned a64_code_gen;

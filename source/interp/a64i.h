@@ -35,6 +35,7 @@ typedef struct a64 {
     // any other generic instruction) hands control back so the run takes a new epoch before the next fetch.
     unsigned cgen;
     uint64_t hostsp;                // the slot engine's host stack pointer while guest sp lives in rsp (a64slot.c OPT_RSP)
+    void *lk;                       // the slot engine's table of indirect-branch targets this thread went to (a64slot.c)
 } a64;
 
 enum {
