@@ -264,6 +264,7 @@ typedef struct {
     uint8_t *scur, *send;       /* lazy: this image's own room for skills, within rel32 of its slots */
     uint32_t mapid;             /* the same for images whose maps are the same (a branch between them needs no remap) */
     uint64_t retmiss;           /* CALLRET: a RET whose x30 is not the top pair's (rax = x30, rdx = the RET) */
+    uint64_t ijmpf, icallf;     /* ILK's miss: rax = target, rcx = its table entry, rdx = the branch (shared map only) */
 } img_t;
 #define MAXIMG 2048                         /* SpringBoard runs code from ~260 images, the cache has 1785 */
 static img_t imgs[MAXIMG];
@@ -903,6 +904,37 @@ static uint8_t *emit_image_stubs(img_t *m, uint8_t *p) {
         b1(&e, 0x48); b1(&e, 0x8d); b1(&e, 0x04); b1(&e, 0xcd); b4(&e, 0);   /* lea rax, [rcx*8 + 0] (no base: mod 00, base 101) */
         op_rip(&e, 1, 0x03, RAX, m->konst + 16);                      /* add rax, [sb] */
         b1(&e, 0xff); b1(&e, 0xe0);                                   /* jmp rax */
+        p = place(&e, p);
+    }
+    /* ILK's miss path (emit_ilk): rax = target, rcx = its entry in the thread's table, rdx = the branch. A target in
+       this image is written into the entry (so the site finds it next time) and jumped to; any other goes to lookj /
+       lookc as before. Only in the shared map: a skill or loop with a map of its own keeps the image's */
+    if (cr_ok())
+    for (int call = 0; call < 2; call++) {
+        e.n = 0; e.va = (uint64_t)p;
+        if (call) m->icallf = e.va; else m->ijmpf = e.va;
+        b1(&e, 0x51);                                                 /* push rcx: the entry */
+        mov_rr(&e, 1, RCX, RAX);
+        op_rip(&e, 1, 0x2b, RCX, m->konst);                           /* sub rcx, [tb] */
+        op_rip(&e, 1, 0x3b, RCX, m->konst + 8);                       /* cmp rcx, [tlen] */
+        int out = jcc8(&e, 3);                                        /* jae: not in this image */
+        b1(&e, 0xf6); b1(&e, 0xc1); b1(&e, 3);                        /* test cl, 3 */
+        int out2 = jcc8(&e, 5);
+        b1(&e, 0x48); b1(&e, 0x8d); b1(&e, 0x0c); b1(&e, 0xcd); b4(&e, 0);   /* lea rcx, [rcx*8 + 0] */
+        op_rip(&e, 1, 0x03, RCX, m->konst + 16);                      /* add rcx, [sb]: the slot */
+        b1(&e, 0x5a);                                                 /* pop rdx: the entry */
+        /* its target last, after a zero (a signal handler on this thread may read the table in between) */
+        op_m(&e, 0, 1, 0, 0xc7, -1, 0, mb(RDX, 0)); b4(&e, 0);         /* mov qword [rdx], 0 */
+        st64(&e, mb(RDX, 8), RCX);
+        op_m(&e, 0, 1, 0, 0xc7, -1, 0, mb(RDX, 24)); b4(&e, m->mapid); /* mov qword [rdx + 24], mapid */
+        b1(&e, 0x50);                                                 /* push rax */
+        mov_ri(&e, RAX, m->enter); st64(&e, mb(RDX, 16), RAX);
+        b1(&e, 0x58);                                                 /* pop rax */
+        st64(&e, mb(RDX, 0), RAX);
+        b1(&e, 0xff); b1(&e, 0xe1);                                   /* jmp rcx */
+        fix8(&e, out); fix8(&e, out2);
+        b1(&e, 0x59);                                                 /* pop rcx */
+        jmp_to(&e, call ? m->lookc : m->lookj);
         p = place(&e, p);
     }
     if (cr_ok()) {                                  /* a skill with a map of its own keeps the image's retmiss */
@@ -3055,6 +3087,46 @@ static int emit_simd_vimage(E *e, const img_t *m, uint64_t A, uint32_t i) {
     return -1;
 }
 
+/* ILK (ARM2X86_SLOTS_ILK=0 turns it off, 12-03): AN INDIRECT BRANCH IN A SKILL LOOKS ITS TARGET UP ITSELF. BR and BLR
+      went to the image's ijmp (in this image: its slot) and from there to lookj / lookc (the thread's table), ~15
+      instructions and two jumps before one indirect jmp that every indirect branch of the image shared, so the CPU
+      predicted all of them from one place (the stubs were ~5% of the Music app's main thread switching tabs, 12-03).
+      Now the site hashes the target into the same table and jumps through the entry itself: its own indirect jump.
+      A miss goes to ijmpf / icallf, which fill the entry for a target in the same image (ijmp never did: switch
+      tables and in-image calls stayed on the stub path) and otherwise take lookj / lookc as before. A BR in a skill
+      with a map of its own goes back to the shared map first, as its stub did. BLR keeps no stack cap check (BL has
+      none); BR keeps it (Swift async functions return through BR). Skills only: plain slots have 32 bytes. */
+extern struct slot_learnst LST;
+static int ilk_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *v = getenv("ARM2X86_SLOTS_ILK"); on = !v || atoi(v) > 0; }
+    return on;
+}
+static void emit_ilk(E *e, const img_t *m, uint64_t A, int reg, int call) {
+    const struct rmap *was = CM;
+    if (!cr_ok()) { remap(e, CM, &FIXED_MAP); CM = &FIXED_MAP; }   /* BR only: a BLR is here in the shared map */
+    gld(e, RAX, reg, 0);
+    if (call) { mov_ri(e, RDX, A + 4); set_lr(e, RDX); b1(e, 0x52); }   /* x30, and the pair: push rdx */
+    else cr_cap(e);
+    b1(e, 0x69); b1(e, 0xc8); b4(e, LK_MUL);                            /* imul ecx, eax, LK_MUL */
+    sh_ri(e, 5, 0, RCX, 20);                                            /* shr ecx, 20: lk_index */
+    sh_ri(e, 4, 0, RCX, 5);                                             /* shl ecx, 5: 32 bytes an entry */
+    op_m(e, 0, 1, 0, 0x03, -1, RCX, mb(RBX, OFF_LK));                   /* add rcx, [lk] (slot_run set it) */
+    op_m(e, 0, 1, 0, 0x3b, -1, RAX, mb(RCX, 0));                        /* cmp rax, [rcx] */
+    int ne = jcc8(e, 5);
+    op_m(e, 0, 0, 0, 0x81, -1, 7, mb(RCX, 24)); b4(e, m->mapid);       /* cmp dword [rcx + 24], mapid */
+    int om = jcc8(e, 5);
+    int done = -1;
+    if (call) { op_m(e, 0, 0, 0, 0xff, -1, 2, mb(RCX, 8)); done = jcc8(e, -1); }   /* call [rcx + 8]; then on */
+    else op_m(e, 0, 0, 0, 0xff, -1, 4, mb(RCX, 8));                     /* jmp [rcx + 8] */
+    fix8(e, ne); fix8(e, om);
+    mov_ri(e, RDX, A);
+    if (call) { call_to(e, m->icallf); fix8(e, done); }
+    else jmp_to(e, m->ijmpf);
+    CM = was;
+    LST.ilk++;
+}
+
 /* Emit the code for one instruction. Returns the kind; for K_TEMPLATE the code is in e. fall = does control reach
    the end of the code (then it must continue at the next slot). */
 /* STUBFOLD (ARM2X86_SLOTS_STUBFOLD=0 turns it off): AN IMPORT STUB IN ITS OWN THREE SLOTS. adrp x16 / ldr x16, [x16, #o]
@@ -3565,6 +3637,11 @@ static int emit_insn(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall) {
             *fall = 0;
             return K_TEMPLATE;
         }
+        if (X.tgt && ilk_on() && (opc == 1 ? cr_ok() && m->icallf : cr_on() && m->ijmpf)) {
+            emit_ilk(e, m, A, reg, opc == 1);
+            *fall = opc == 1;
+            return K_TEMPLATE;
+        }
         gld(e, RAX, reg, 0);
         mov_ri(e, RDX, A);
         if (opc == 1 && cr_ok()) {                                      /* CALLRET: the pair, then icall by call */
@@ -3984,10 +4061,11 @@ static int image_add_locked(uint64_t tb, uint64_t tlen) {
     if (mapf()) {
         fprintf(mapf(), "I %llx %llx %llx\n", (unsigned long long)m->sb, (unsigned long long)tb, (unsigned long long)tlen);
         /* its stubs and overflow area, so a profiler can tell the engine's own traffic from the image's code */
-        fprintf(mapf(), "T %llx enter %llx exit %llx helper %llx ijmp %llx icall %llx lookj %llx lookc %llx hot %llx ovf %llx %llx\n",
+        fprintf(mapf(), "T %llx enter %llx exit %llx helper %llx ijmp %llx icall %llx lookj %llx lookc %llx hot %llx ijmpf %llx icallf %llx ovf %llx %llx\n",
                 (unsigned long long)tb, (unsigned long long)m->enter, (unsigned long long)m->exit, (unsigned long long)m->helper,
                 (unsigned long long)m->ijmp, (unsigned long long)m->icall, (unsigned long long)m->lookj, (unsigned long long)m->lookc,
-                (unsigned long long)m->hot, (unsigned long long)(uintptr_t)m->ovf, (unsigned long long)(uintptr_t)m->ovf_end);
+                (unsigned long long)m->hot, (unsigned long long)m->ijmpf, (unsigned long long)m->icallf,
+                (unsigned long long)(uintptr_t)m->ovf, (unsigned long long)(uintptr_t)m->ovf_end);
         fflush(mapf());
     }
     /* counted only now: another thread may look images up while this one is being converted */
@@ -4064,6 +4142,7 @@ int slot_covers(uint64_t pc) { return img_find(pc) != 0 && !(pc & 3); }
 uint64_t slot_run(a64 *s) {
     const img_t *m = img_find(s->pc);
     if (!m || (s->pc & 3)) return SLOT_NONE;
+    if (!s->lk) s->lk = lk_tab;                                         /* ILK sites read it without a check */
     arm2img(s);
     uint64_t r = slot_enter(s, slot_of(m, s->pc), m->enter);
     img2arm(s);
@@ -4423,6 +4502,7 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
     p0 = p;
     if (!p) { NLP = 0; free(loopof); return -2; }
     p = emit_image_stubs(&sk, p);                                       /* exit/helper/lookup in the skill's map */
+    sk.ijmpf = m->ijmpf; sk.icallf = m->icallf;                         /* ILK's misses: the image's, in the shared map */
     E e;
     for (int call = 0; call < 2; call++) {                               /* indirect branches: back to the image's map first */
         e.n = 0; e.va = (uint64_t)(uintptr_t)p;
