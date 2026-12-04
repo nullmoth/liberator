@@ -27,6 +27,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <pthread.h>
+#include <unistd.h>
 #ifdef __APPLE__
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
@@ -3434,6 +3435,13 @@ static int emit_stubfold(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall
       way. Only a plain pointer, into an image with the same map, whose slot a rel32 reaches. ARM2X86_SLOTS_STUBCALL=0:
       off */
 extern struct slot_learnst LST;
+/* a call's x30 (A + 4) and the guest half of its CALLRET pair, pushed: when x30 has a host register (the shared map)
+   the address goes straight into it and is pushed from there, one move fewer on every call */
+static void lr_set(E *e, uint64_t ret) { if (CM->g2h[30] >= 0) mov_ri(e, CM->g2h[30], ret); else { mov_ri(e, RCX, ret); set_lr(e, RCX); } }
+static void lr_push(E *e) {
+    int h = CM->g2h[30];
+    if (h >= 0) { rex(e, 0, 0, 0, h, 0); b1(e, 0x50 + ((unsigned)h & 7)); } else b1(e, 0x51);   /* push x30's register / rcx */
+}
 /* a skill's pointer cells, one per BL (consolidate_in lays them out before the body): a callee no rel32 reaches is
    called through one (12-03: 18,086 of the Music app's 55,000 stub calls in skills were too far and went through
    the stub; the slots of the cache's 1,785 images span more than 2 GB) */
@@ -3494,18 +3502,18 @@ static int emit_stubcall(E *e, const img_t *m, uint64_t A, uint64_t t) {
         if (sel == 2) { b1(e, 0x48); b1(e, 0xa1); b8(e, selv); } else mov_ri(e, RAX, selv);   /* mov rax, [moffs64] */
         gst(e, 1, RAX, 1, 0);
     }
-    mov_ri(e, RCX, A + 4); set_lr(e, RCX);
+    lr_set(e, A + 4);
     if (got) { b1(e, 0x48); b1(e, 0xa1); b8(e, at); } else mov_ri(e, RAX, c);   /* mov rax, [the pointer] */
     gst(e, 16, RAX, 1, 0);                                              /* x16, as the stub leaves it */
     int miss = -1;
     if (got) { mov_ri(e, RDX, c); alu_rr(e, 0x39, 1, RAX, RDX); miss = jcc8(e, 5); }
-    b1(e, 0x51);                                                        /* push rcx (the pair) */
+    lr_push(e);                                                         /* the pair */
     if (cell) op_rip(e, 0, 0xff, 2, (uint64_t)(uintptr_t)cell);         /* call [cell] */
     else call_to(e, S);                                                 /* the callee's slot */
     if (got) {
         int jd = jcc8(e, -1);
         fix8(e, miss);
-        b1(e, 0x51); call_to(e, branch_to(m, t0));                      /* the pointer changed: through the stub */
+        lr_push(e); call_to(e, branch_to(m, t0));                       /* the pointer changed: through the stub */
         fix8(e, jd);
     }
     return K_TEMPLATE;
@@ -3618,7 +3626,7 @@ static int emit_insn(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall) {
         if (!in_img(m, t)) return K_EXIT;
         if (d.op && cr_ok() && X.tgt && stubfold_on()) { int r = emit_stubcall(e, m, A, t); if (r >= 0) { *fall = 1; return r; } }
         if (d.op && cr_ok()) {                                          /* CALLRET: the pair, and the callee by call */
-            mov_ri(e, RCX, A + 4); set_lr(e, RCX); b1(e, 0x51);         /* push rcx */
+            lr_set(e, A + 4); lr_push(e);
             call_to(e, branch_to(m, t));
             *fall = 1;                                                  /* its return comes back here, to go on at A + 4 */
             return K_TEMPLATE;
@@ -4140,7 +4148,18 @@ static const uint8_t LABNOP[5] = {0x0f, 0x1f, 0x44, 0x00, 0x00};
 /* SLOT_MAPFILE=<path>: where generated code came from, for a sampling profiler (images and skills) */
 static FILE *mapf(void) {
     static FILE *f; static int tried;
-    if (!tried) { tried = 1; const char *p = getenv("SLOT_MAPFILE"); if (p) f = fopen(p, "w"); }
+    /* SLOT_MAPFILE=<path>, a "%d" in it the pid: set for a daemon through launchctl, every process started meanwhile
+       opens it too, and one shared file came out overwritten (12-03) */
+    if (!tried) {
+        tried = 1;
+        const char *p = getenv("SLOT_MAPFILE");
+        if (p) {
+            char path[1024]; const char *pc = strstr(p, "%d");
+            if (pc) snprintf(path, sizeof path, "%.*s%d%s", (int)(pc - p), p, (int)getpid(), pc + 2);
+            else snprintf(path, sizeof path, "%s", p);
+            f = fopen(path, "w");
+        }
+    }
     return f;
 }
 #define CNT_NEVER 0x7fffffffu
