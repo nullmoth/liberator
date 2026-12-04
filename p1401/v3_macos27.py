@@ -50,6 +50,8 @@ UNKNOWN_MAX = "26.99.99"           # where a kext nobody has run on macOS 27 sto
 # macOS 27 config is built. NOT removed: -v (required here - without it 27.2 stops at the progress screen),
 # keepsyms (only makes a panic readable), the driver's own nvfb/nvaccel flags, amfi/amfi_get_out_of_my_way (needed
 # for the unsigned kexts), -no_compat_check. A token with "=" matches by its key; a bare token matches whole.
+# What macOS 27 itself needs in the boot arguments on every machine (nullmoth-golden-gate.sh NEED27_ARGS).
+NEED27_ARGS = ("amfi=0x80", "amfi_get_out_of_my_way=0x1", "ipc_control_port_options=0", "a2xbootarm=1")
 DIAG_BOOT_ARGS = ("debug", "msgbuf", "pmsg", "serial", "-liludbgall", "-liludbg", "iog_debug",
                   "io_debug", "pcidbg", "nvdebug", "-nvdbg", "watchdog")
 
@@ -414,6 +416,11 @@ def apply(efi_dir, kit, notices, report=None, kit_model=False):
         if "=" in a:
             args = [t for t in args if t == a or not t.startswith(a.split("=")[0] + "=")]
     added = [a for a in wanted if a not in args]
+    # what macOS 27 itself needs whatever the macOS 26 config carried (nullmoth-golden-gate.sh need27_args has the
+    # same list): without them AMFI kills the interpreter's first process. A name already given keeps its value.
+    for a in NEED27_ARGS:
+        if not any(t.split("=", 1)[0] == a.split("=", 1)[0] for t in args + added):
+            added.append(a)
     nv["boot-args"] = " ".join(args + added)
     if added:
         changes.append({"v3": "boot-args", "added": added})

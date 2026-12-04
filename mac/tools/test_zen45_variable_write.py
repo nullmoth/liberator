@@ -1,5 +1,5 @@
-"""Setup turns DisableVariableWrite on for existing Zen 4/5 Ryzen EFIs (a restart from macOS froze an AM5 board, chat
-10-12), only with OpenRuntime.efi loaded, and leaves every other CPU alone."""
+"""Setup turns DisableVariableWrite on for existing Zen 4/5 Ryzen EFIs (a restart from macOS froze an AM5 board, chat),
+only with OpenRuntime.efi loaded, and leaves every other CPU alone."""
 import pathlib
 import plistlib
 import subprocess
@@ -56,7 +56,7 @@ class Zen45VariableWrite(unittest.TestCase):
             self.assertIn("DVW_NEW=0", out, cpu)
 
     def test_a_zen3_board_with_the_memory_map_rewritten_gets_it(self):
-        # an AM4 5600X stopped POSTing after macOS on 1.9 (chat 10-10); the risk is the remapped NVRAM write, not Zen 4
+        # an AM4 5600X stopped POSTing after macOS on 1.9 (chat); the risk is the remapped NVRAM write, not Zen 4
         for kw in ({"svm": True}, {"devirt": True}):
             out = run("AMD Ryzen 5 5600X 6-Core Processor", **kw)
             self.assertIn("DisableVariableWrite|-bool|true", out, kw)

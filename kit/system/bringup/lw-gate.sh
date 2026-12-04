@@ -12,9 +12,9 @@ WSGATE_DONE=/var/run/ws-gate.done                     # ws-gate.sh's per-boot ma
 LW_FIRST_RUN=/var/run/com.apple.loginwindow.didRunThisBoot
 LW_PREFS=/Library/Preferences/com.apple.loginwindow
 JOB=${XPC_SERVICE_NAME:-com.apple.loginwindow}        # launchd sets XPC_SERVICE_NAME to this job's label
-WAIT_TRIES=180                                        # x 2 s = 360 s for WindowServer
+WAIT_TRIES=720                                        # x 0.5 s = 360 s for WindowServer (same bound, finer poll)
 WSREADY=/Library/NullMoth/bringup/wsready             # exit 0 once com.apple.windowserver.active answers a lookup
-SETTLE_SECS=5                                         # let WindowServer finish its display setup first
+SETTLE_SECS=2                                         # let WindowServer finish its display setup first
 
 say() { echo "$(date '+%F %T') lw-gate: $*" >> "$LOG"; }
 start_loginwindow() { exec "$LW" "$@"; }
@@ -24,18 +24,18 @@ wait_for_windowserver() {
   if [ ! -x "$WSREADY" ]; then
     for i in $(seq 1 "$WAIT_TRIES"); do
       if [ -e "$WSGATE_DONE" ] && pgrep -x WindowServer >/dev/null; then
-        echo "WindowServer process up after ~$((i * 2)) s ($WSREADY is missing: not checked that it serves - loginwindow may exit)"; return 0; fi
-      sleep 2
+        echo "WindowServer process up after ~$((i / 2)) s ($WSREADY is missing: not checked that it serves - loginwindow may exit)"; return 0; fi
+      sleep 0.5
     done
-    echo "timed out after $((WAIT_TRIES * 2)) s"; return 1
+    echo "timed out after $((WAIT_TRIES / 2)) s"; return 1
   fi
   for i in $(seq 1 "$WAIT_TRIES"); do
     if [ -e "$WSGATE_DONE" ] && pid=$(pgrep -x WindowServer | head -1) && [ -n "$pid" ]; then
-      if "$WSREADY" 0 >/dev/null 2>&1; then echo "WindowServer $pid serving com.apple.windowserver.active after ~$((i * 2)) s"; return 0; fi
+      if "$WSREADY" 0 >/dev/null 2>&1; then echo "WindowServer $pid serving com.apple.windowserver.active after ~$((i / 2)) s"; return 0; fi
     fi
-    sleep 2
+    sleep 0.5
   done
-  echo "timed out after $((WAIT_TRIES * 2)) s (WindowServer ${pid:-not running}; com.apple.windowserver.active never answered)"
+  echo "timed out after $((WAIT_TRIES / 2)) s (WindowServer ${pid:-not running}; com.apple.windowserver.active never answered)"
   return 1
 }
 

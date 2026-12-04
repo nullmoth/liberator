@@ -30,6 +30,8 @@ def kext(folder, name, bid):
 def touch(path, text="x"):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     open(path, "w").write(text)
+    if os.path.basename(path) == "ggmacho":
+        os.chmod(path, 0o755)
 
 
 def world(td):
@@ -41,6 +43,8 @@ def world(td):
               "Library/LaunchAgents/com.nullmoth.audsel.plist", "Library/LaunchAgents/com.nullmoth.rbcpu.agent.plist"):
         touch(os.path.join(p, f))
     touch(os.path.join(pay, "MANIFEST"), "# no checked files in this stand-in\n")
+    # ggmacho stand-in: addlc copies the file, rebuild runs the test's dscx/rebuild.py stand-in
+    touch(os.path.join(pay, "ggmacho"), '#!/bin/sh\ncase "$1" in addlc) cp "$2" "$3";; rebuild) exec python3 "$(dirname "$0")/dscx/rebuild.py" "$2" "$3" "$4";; esac\n')
     sysv, data = os.path.join(td, "sys"), os.path.join(td, "data")
     for f in ("System/Library/KernelCollections/BootKernelExtensions.kc", "System/Library/KernelCollections/SystemKernelExtensions.kc",
               "System/Library/Kernels/kernel"):
@@ -59,18 +63,36 @@ def world(td):
     return pay, sysv, data, ext, km
 
 
-def run(td, mode, kind=None, model=None):
+def run(td, mode, kind=None, model=None, ids=None):
     pay, sysv, data, ext, km = world(td)
+    for bid in (ids or "").split():
+        kext(ext, bid.split(".")[-1] + ".kext", bid)
     env = dict(os.environ)
     env.pop("GG_EFIKIND", None)
     if kind:
         env["GG_EFIKIND"] = kind
     a = ["/bin/bash", SCRIPT, "--payload", pay, "--system", sysv, "--data", data, mode,
-         "--kmutil", km, "--tahoe-ext", ext, "--gfx-ids", f"{CFL} {CPUPM}"]
+         "--kmutil", km, "--tahoe-ext", ext, "--gfx-ids", ids or f"{CFL} {CPUPM}"]
     if model:
         a += ["--model", model]
     r = subprocess.run(a, capture_output=True, text=True, env=env)
     return r.returncode, r.stdout + r.stderr, sysv, data
+
+
+# What Tahoe has loaded on PCs with other graphics, beside drivers that are not graphics (each must be left behind).
+NAVI = ("com.apple.kext.AMDRadeonX6000 com.apple.kext.AMDRadeonX6000Framebuffer com.apple.kext.AMDRadeonX6000HWServices "
+        "com.apple.kext.AMDSupport com.apple.driver.AppleMCCSControl")
+POLARIS = ("com.apple.kext.AMDRadeonX4000 com.apple.kext.AMD9500Controller com.apple.kext.AMDFramebuffer "
+           "com.apple.kext.AMDRadeonX4000HWServices com.apple.kext.AMDSupport")
+ICL = "com.apple.driver.AppleIntelICLGraphics com.apple.driver.AppleIntelICLLPGraphicsFramebuffer"
+NOTGFX = "com.apple.driver.AppleIntelCPUPowerManagement com.apple.driver.AppleHDAController com.apple.iokit.IOHDAFamily"
+
+
+def carried(out):
+    for line in out.splitlines():
+        if "drivers that macOS 27 lacks" in line:
+            return line
+    return ""
 
 
 def main():
@@ -81,6 +103,12 @@ def main():
         rc, out, _, _ = run(os.path.join(td, "b"), "--dry-run", kind="mac", model="iMac19,1")
         arm("control: a real Mac still carries every driver its Tahoe has that macOS 27 lacks", rc == 0 and "2 drivers that macOS 27 lacks" in out, out)
         rc, out, _, _ = run(os.path.join(td, "c"), "--dry-run")
+        for label, ids in (("a Radeon RX 6000 card", NAVI), ("a Radeon RX 400/500 card", POLARIS), ("Ice Lake built-in graphics", ICL)):
+            with tempfile.TemporaryDirectory() as t2:
+                rc2, out2, _, _ = run(t2, "--dry-run", kind="pc", ids=f"{ids} {NOTGFX}")
+                n = len(ids.split())
+                arm(f"a PC with {label}: all {n} of its graphics drivers are counted to carry and none of the 3 others",
+                    rc2 == 0 and f" {n} drivers that macOS 27 lacks" in carried(out2), carried(out2) or out2[-300:])
         arm("with no machine kind from Golden Gate and no model given, nothing is changed", rc == 1 and "did not say which this is" in out, out)
         rc, out, sysv, data = run(os.path.join(td, "d"), "--apply", kind="pc")
         aux = os.path.join(data, "Library", "KernelCollections", "AuxiliaryKernelExtensions.kc")

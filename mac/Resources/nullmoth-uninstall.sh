@@ -7,7 +7,7 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH
 # the NVIDIA driver and the audio driver it carries (install.sh puts NMXAudio in on macOS 26). The AMD/Intel GPU and
 # NPU drivers are separate products with their own uninstallers, and removing another product's kext from this one
 # would take out a driver the user still wants.
-KEXTS="NVRM NVAccel NVRMFB NVRMAGDC NVPrimarySelector NMXAudio"; EXT=/Library/Extensions; GB=/Library/GPUBundles
+KEXTS="NVRM NVAccel NVRMFB NVRMAGDC NVPrimarySelector NMXAudio NMIntelFB NMGopFB"; EXT=/Library/Extensions; GB=/Library/GPUBundles
 KC=/Library/KernelCollections/AuxiliaryKernelExtensions.kc
 K=/System/Library/Kernels/kernel
 KARG=(--allow-missing-kdk); [ -f "$K" ] && KARG+=(--kernel "$K")   # without a matching Kernel Debug Kit, kmutil needs --allow-missing-kdk
@@ -87,17 +87,32 @@ done
 REMOVING=1
 for k in $KEXTS; do rm -rf "$EXT/$k.kext" || die "cannot remove $k"; done
 for b in NVMTLDriver.bundle NVIDIAShared.bundle nvmtl nvmtl-allow.txt; do rm -rf "$GB/$b" || die "cannot remove $b"; done
+# the optional Safari copy (package/safari_gpu_copy.sh), if one was made
+[ ! -f "$(dirname "$0")/safari_gpu_copy.sh" ] || /bin/bash "$(dirname "$0")/safari_gpu_copy.sh" remove || true
 rm -rf /Library/NullMoth/kexts /Library/NullMoth/nvfw /Library/NullMoth/licenses /Library/NullMoth/dlss /Library/NullMoth/driver-version /Library/NullMoth/update-pending /Library/LaunchDaemons/com.nullmoth.osupdate.plist || die "cannot remove the cached driver or update switcher"
 # the firmware used to live here; an install no longer writes it, so take the leftover with us
 rm -rf /Users/Shared/nvfw 2>/dev/null || true
 # the install's fallback job and the boot guard's counters (a removed driver has nothing to fall back to)
+# the optional GPU boost daemon (package/boost_daemon.sh), if one was installed
+[ ! -f "$(dirname "$0")/boost_daemon.sh" ] || /bin/bash "$(dirname "$0")/boost_daemon.sh" remove || true
 launchctl bootout system/com.nullmoth.lastgood 2>/dev/null || true
 rm -f /Library/LaunchDaemons/com.nullmoth.lastgood.plist /Library/NullMoth/lastgood.sh || die "cannot remove the fallback job"
 launchctl bootout system/com.nullmoth.bootguard 2>/dev/null || true
 rm -f /Library/LaunchDaemons/com.nullmoth.bootguard.plist /Library/NullMoth/bootguard.sh || die "cannot remove the boot-guard job"
+launchctl bootout system/com.nullmoth.backlight 2>/dev/null || true
+rm -f /Library/LaunchDaemons/com.nullmoth.backlight.plist /Library/NullMoth/backlight.sh /Library/NullMoth/backlight.level /Library/NullMoth/backlight.log || die "cannot remove the backlight job"
 nvram -d 7C436110-AB2A-4BBB-A880-FE41995C9F82:nullmoth-nv-starts 2>/dev/null || true
 nvram -d 7C436110-AB2A-4BBB-A880-FE41995C9F82:nullmoth-nv-ok 2>/dev/null || true
 nvram -d 7C436110-AB2A-4BBB-A880-FE41995C9F82:nullmoth-backlight 2>/dev/null || true
+# The installer may have added gfxrst=4 to the NVRAM boot-args (WhateverGreen's boot screen copy). Take out only that one,
+# and only when the installer recorded adding it.
+if grep -qx "gfxrst=4" /Library/NullMoth/added-boot-args 2>/dev/null; then
+  cur=$(nvram boot-args 2>/dev/null | cut -f2-); kept=""
+  for a in $cur; do [ "$a" = "gfxrst=4" ] || kept="$kept $a"; done
+  kept=${kept# }
+  if [ -n "$kept" ]; then nvram boot-args="$kept" 2>/dev/null || true; else nvram -d boot-args 2>/dev/null || true; fi
+  rm -f /Library/NullMoth/added-boot-args
+fi
 if [ "$REMOVE_KC" = 1 ]; then
   rm -f "$KC" "$KC.nullmoth-install-new" "$KC.nullmoth-update-new" "$KC.nullmoth-remove-new" || die "cannot remove the auxiliary collection"
 elif [ "$CANDIDATE" = "$NEWKC" ]; then

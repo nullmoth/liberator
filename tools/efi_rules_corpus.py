@@ -1,6 +1,6 @@
 """Runs the EFI rules over uploaded stick configs and the OpenCore log each one sent with it, read-only.
 
-python3 tools/efi_rules_corpus.py <incoming archive> [--since 2026-10-01]
+python3 tools/efi_rules_corpus.py <incoming archive> [--since YYYY-MM-DD]
 
 For each upload batch with a stick-config and an opencore log: the CPU comes from the log's "OCCPU: Found" line, the
 outcome from the same log (stopped in boot.efi at EB.MM.AKM, or reached the kernel hand-off). The board, GPU and target

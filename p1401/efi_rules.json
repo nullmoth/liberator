@@ -97,7 +97,7 @@
     {
       "id": "keep-boot-args",
       "scope": ["stick"],
-      "scope_why": "Installer stick only. The Mac app's setup (nullmoth-setup.sh) adds boot-args to NVRAM Delete on the EFI a Mac starts from, on purpose, so OpenCore rewrites the driver's boot flags every start; of 196 stick configs uploaded 10-20 to 10-25 that delete boot-args, 180 carry 1401's own logging setting and 154 the driver's boot-args, so they are 1401 sticks changed after the build.",
+      "scope_why": "Installer stick only. The Mac app's setup (nullmoth-setup.sh) adds boot-args to NVRAM Delete on the EFI a Mac starts from, on purpose, so OpenCore rewrites the driver's boot flags every start; of 196 stick configs uploaded that delete boot-args, 180 carry 1401's own logging setting and 154 the driver's boot-args, so they are 1401 sticks changed after the build.",
       "match": {},
       "expect": [{"list_lacks": ["NVRAM.Delete.7C436110-AB2A-4BBB-A880-FE41995C9F82", "boot-args"]}],
       "restart": false,
@@ -205,7 +205,7 @@
       "title": "Ryzen startup stops at EB.MM.AKM with SetupVirtualMap on",
       "what": "On Ryzen boards newer than the 300 series, boot.efi can't place the kernel in memory with SetupVirtualMap on (EB.MM.AKM, STOP 0x16).",
       "steps": ["Open config.plist in EFI/OC.", "Under Booter > Quirks, set SetupVirtualMap to false.", "Restart."],
-      "source": "stick logs 10-07; Dortania AMD Zen config"
+      "source": "stick logs; Dortania AMD Zen config"
     },
     {
       "id": "amd-devirtualisemmio",
@@ -227,7 +227,7 @@
       "title": "Ryzen 7000, 8000 and 9000 stop at EB.MM.AKM without two memory settings",
       "what": "On Zen 4 and Zen 5, startup stopped at EB.MM.AKM in 60 boots and passed in 14 with DevirtualiseMmio off. With it and SetupVirtualMap on, boards that had stopped passed on their next start.",
       "steps": ["Open config.plist in EFI/OC.", "Under Booter > Quirks, set DevirtualiseMmio and SetupVirtualMap to true.", "Restart."],
-      "source": "every stick log through 2026-10-10; five AM5 boards before and after"
+      "source": "every stick log; five AM5 boards before and after"
     },
     {
       "id": "amd-zen4-variable-write",
@@ -286,7 +286,7 @@
       "title": "macOS can write to your board's firmware in a way that stopped boards from starting",
       "what": "With the memory map rewritten, settings macOS saved to firmware stopped several AMD boards from powering on, some needing a BIOS flashback. DisableVariableWrite blocks those writes.",
       "steps": ["Open config.plist in EFI/OC.", "Under Booter > Quirks, set DisableVariableWrite to true.", "Restart."],
-      "source": "chat 10-10 to 10-15: X870, B650 and a 5600X"
+      "source": "chat: X870, B650 and a 5600X"
     },
     {
       "id": "tahoe-realtek-ethernet",
@@ -317,7 +317,8 @@
   "builder_only": {
     "about": "policy.py changes that are build decisions, not facts a working EFI must match. The Mac checker never reports these.",
     "ids": ["excluded-kexts", "tahoe-weg-args", "arrow-lake-ctrsmt", "hybrid-intel-bios", "nullmoth-installer-bar", "sip-minimal",
-            "known-machine", "bootlog-note", "amd-nvram-emulated-write", "amd-emulated-nvram-driver", "amd-emulated-logouthook",
-            "amd-emulated-openruntime-early", "amd-emulated-legacyschema", "boot-logo", "storage-drive-warning", "legal-comments"]
+            "known-machine", "machine-recipe", "bootlog-note", "amd-nvram-emulated-write", "amd-emulated-nvram-driver", "amd-emulated-logouthook",
+            "amd-emulated-openruntime-early", "amd-emulated-legacyschema", "boot-logo", "storage-drive-warning", "legal-comments",
+            "amd-laptop-mmio-ff000000", "amd-ssdt-plug-off", "ethernet-built-in", "vault-optional", "coffee-lake-h-reserved-page"]
   }
 }

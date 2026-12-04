@@ -1,4 +1,4 @@
-"""An EFI built for the NullMoth driver carries AMFIPass and Lilu: the driver's Mac setup stops without them (10-10)."""
+"""An EFI built for the NullMoth driver carries AMFIPass and Lilu: the driver's Mac setup stops without them."""
 import copy
 import types
 import unittest

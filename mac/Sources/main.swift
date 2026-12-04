@@ -9,10 +9,10 @@ import WebKit
 import UniformTypeIdentifiers
 
 struct Package {
-    static let version = "2.8.1"
-    static let name = "nullmoth-nvidia-2.8.1.tar.gz"
-    static let url = URL(string: "https://github.com/nullmoth/nvidia-macos-driver/releases/download/v2.8.1/nullmoth-nvidia-2.8.1.tar.gz")!
-    static let sha256 = "1aa25a7f0ae28a27e77e1a761420cef9655af8b2b8effc1433142d1071795df8"
+    static let version = "3.1"
+    static let name = "nullmoth-nvidia-3.1.tar.gz"
+    static let url = URL(string: "https://github.com/nullmoth/nvidia-macos-driver/releases/download/v3.1/nullmoth-nvidia-3.1.tar.gz")!
+    static let sha256 = "e59b3183c53c9946fd123613bb06536a4a5c587120cb5383e62db6f1f672e4a1"
 }
 // The AMD/Intel GPU and NPU driver (test): its own product and package, pinned like the NVIDIA driver's. An empty pin
 // means no build of it is published yet.
@@ -39,7 +39,7 @@ func sysctl(_ k: String) -> String { sh("/usr/sbin/sysctl", ["-n", k]).trimmingC
 // It uses a session of its own, never URLSession.shared: the app update calls this from inside a shared-session
 // completion handler, and the shared session runs its handlers on one serial queue. A nested shared-session task's
 // handler could not run until the outer one returned, so the wait below always expired and every app update ended
-// with "could not download the update's signature" while the file sat on the release page (user report 10-17).
+// with "could not download the update's signature" while the file sat on the release page (user report).
 func syncGet(_ url: URL, timeout: TimeInterval) -> Data? {
     guard url.scheme == "https" else { return nil }
     var out: Data? = nil
@@ -113,6 +113,11 @@ func pciDisplays() -> [[String: Any]] {
                                                subsystemDevice: u32(s, "subsystem-id"),
                                                path: located ? String(cString: path) : "")
         identity["model"] = str(s, "model") ?? ""
+        // the facts the NVIDIA kext publishes on the card (BAR window, Resizable BAR, Above 4G, link power); absent when it is not running
+        var facts: [String: Any] = [:]
+        for k in ["nvrm-bar1-mb", "nvrm-bar1-firmware-mb", "nvrm-rebar-max-mb"] { if let v = u32(s, k) { facts[k] = Int(v) } }
+        for k in ["nvrm-rebar", "nvrm-above-4g", "nvrm-aspm"] { if let v = str(s, k) { facts[k] = v } }
+        if !facts.isEmpty { identity["nvrm"] = facts }
         return identity
     }
 }
@@ -440,7 +445,10 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
         cfg.userContentController.add(self, name: "nm")
         web = WKWebView(frame: .zero, configuration: cfg)
         web.uiDelegate = self
-        web.setValue(false, forKey: "drawsBackground")
+        // The web view keeps its own background on. With it off, the window showed only the animated sky layers on
+        // the NVIDIA driver (#646, RTX 2080, 3.0): a see-through web view's base layer was never put on screen, while
+        // the same page in an opaque web view drew completely. The page paints its own background, so nothing
+        // visible depends on the web view being see-through.
         // The page draws its own striped title bar under a transparent one, so the window's close, minimise and zoom
         // buttons sit on it; the strip below keeps the window draggable, since the web view takes every click.
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 760),
@@ -496,7 +504,10 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
         case "updateApp": updateApp()
         case "run":
             guard let mode = AppActions.directRunMode(b["mode"]) else { return }
-            run(mode: mode, pkg: b["pkg"] as? String ?? "", efi: b["efi"] as? String ?? "auto", extra: [])
+            // install and dry runs use the package this app chose itself, never a path from the page (remove needs none)
+            if mode == "remove" { run(mode: mode, pkg: "", efi: b["efi"] as? String ?? "auto", extra: []) }
+            else if let pkg = rootPackage() { run(mode: mode, pkg: pkg.path, efi: b["efi"] as? String ?? "auto", extra: [], expectedSha: pkg.sha) }
+            else { send("run", ["state": "end", "mode": mode, "ok": false, "why": "The checked driver package was not found, or it does not match this app's pinned SHA-256: download it again."]) }
         case "restart": NSAppleScript(source: "tell application \"System Events\" to restart")?.executeAndReturnError(nil)
         case "privacy": NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Security")!)
         case "logs": try? FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true); NSWorkspace.shared.open(logs)
@@ -530,6 +541,53 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
             send("early", ["on": UpdateChannel.isOn])
         // Intel Xe graphics through WhateverXe (setup --xe): setup downloads WhateverXe and its author's parts itself
         case "xe": run(mode: "verbose", pkg: "", efi: b["efi"] as? String ?? "auto", extra: ["--xe", (b["on"] as? Bool ?? false) ? "on" : "off"])
+        // AMD Radeon RX 9070 / 9070 XT through AMDRadeonRDNA4 (setup --rdna4): setup downloads the author's release itself
+        case "rdna4": run(mode: "verbose", pkg: "", efi: b["efi"] as? String ?? "auto", extra: ["--rdna4", (b["on"] as? Bool ?? false) ? "on" : "off"])
+        // hybrid laptops: the Intel panel driver (NMIntelFB) and the nmhybrid boot argument (setup --hybrid off|copy|import).
+        // The checked driver package rides along so setup can take the kext from it (it verifies the SHA-256 again).
+        // the user's own OpenCore config.plist, for a Mac whose startup partition cannot be confirmed (setup --config)
+        case "pickconfig":
+            let panel = NSOpenPanel()
+            panel.title = "Choose the OpenCore config.plist this Mac starts from"
+            panel.canChooseFiles = true; panel.canChooseDirectories = false; panel.allowsMultipleSelection = false
+            if panel.runModal() == .OK, let u = panel.url, ConfigChoice.path(u.path) != nil { send("configPicked", ["path": u.path]) }
+        case "autologinoff": run(mode: "verbose", pkg: "", efi: "auto", extra: ["--autologin-off"])
+        case "hybrid":
+            let level = b["level"] as? String ?? "off", efi = b["efi"] as? String ?? "auto"
+            guard ["off", "copy", "import"].contains(level) else { break }
+            if level == "off" { run(mode: "verbose", pkg: "", efi: efi, extra: ["--hybrid", "off"]); break }
+            guard let pkg = rootPackage() else {
+                send("run", ["state": "end", "mode": "verbose", "ok": false, "why": "Hybrid laptop mode needs the checked driver package: download it first."]); break }
+            run(mode: "verbose", pkg: "", efi: efi, extra: ["--hybrid", level, "--pkg", pkg.path, "--sha", pkg.sha])
+        // Ryzen laptops: the power-limit profile (setup --ryzen-power on|off); the checked driver package rides along so setup can
+        // take the NMSMN kext and the RyzenAdj build from it (it verifies the SHA-256 again). Off needs no package.
+        // GPU boost (setup --gpu-boost on|off|remove): on takes the daemon from the checked package; status is read here, no password
+        // Experimental features (setup --experimental <ids>): the page sends the whole list that should be on; unknown ids refuse it
+        case "experimental":
+            guard let list = Experimental.argument(b["items"]) else {
+                send("run", ["state": "end", "mode": "verbose", "ok": false, "why": "That list of experimental features was not accepted; nothing was changed."]); break }
+            run(mode: "verbose", pkg: "", efi: b["efi"] as? String ?? "auto", extra: ["--experimental", list])
+        case "gpuboost":
+            let op = b["op"] as? String ?? "status"
+            if op == "status" { send("boostStatus", ["text": GPUBoost.describe(installed: GPUBoost.installed(), setting: GPUBoost.setting(), trusted: GPUBoost.installedProgram().map { GPUBoost.trusted($0) } ?? true)]); break }
+            guard ["on", "off", "remove"].contains(op) else { break }
+            if op != "on" { run(mode: "verbose", pkg: "", efi: b["efi"] as? String ?? "auto", extra: ["--gpu-boost", op]); break }
+            guard let pkg = rootPackage() else {
+                send("run", ["state": "end", "mode": "verbose", "ok": false, "why": "GPU boost needs the checked driver package: download it first."]); break }
+            run(mode: "verbose", pkg: "", efi: b["efi"] as? String ?? "auto", extra: ["--gpu-boost", "on", "--pkg", pkg.path, "--sha", pkg.sha])
+        case "ryzenpower":
+            let efi = b["efi"] as? String ?? "auto"
+            if b["status"] as? Bool ?? false { run(mode: "verbose", pkg: "", efi: efi, extra: ["--ryzen-power", "status"]); break }
+            guard b["on"] as? Bool ?? false else { run(mode: "verbose", pkg: "", efi: efi, extra: ["--ryzen-power", "off"]); break }
+            // the four limits from the page, checked here as well as in setup; setup only ever installs the pinned RyzenAdj build the package carries
+            let n = { (k: String) in (b[k] as? NSNumber)?.intValue ?? -1 }
+            let lim = RyzenPower.limits(stapm: n("stapm"), slow: n("slow"), fast: n("fast"), temp: n("temp"))
+            guard let limits = lim.limits else {
+                send("run", ["state": "end", "mode": "verbose", "ok": false, "why": lim.why ?? "The limits were not accepted."]); break }
+            guard let pkg = rootPackage() else {
+                send("run", ["state": "end", "mode": "verbose", "ok": false, "why": "The Ryzen power profile needs the checked driver package: download it first."]); break }
+            run(mode: "verbose", pkg: "", efi: efi, extra: ["--ryzen-power", "on", "--ryzen-limits", limits, "--pkg", pkg.path, "--sha", pkg.sha])
+        case "settings": if !SettingsPanel.show() { send("run", ["state": "end", "mode": "verbose", "ok": false, "why": "The settings list is missing from this copy of the app."]) }
         case "gputest":
             let on = b["on"] as? Bool ?? false, efi = b["efi"] as? String ?? "auto"
             let extra = ["--gpu-test", on ? "on" : "off", "--tool", Bundle.main.resourceURL!.appendingPathComponent("NullMothSafe.efi").path]
@@ -544,8 +602,10 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
         case "osupdate":
             if b["cancel"] as? Bool ?? false {
                 run(mode: "tahoecancel", pkg: "", efi: b["efi"] as? String ?? "auto", extra: ["--update", "cancel"])
-            } else if let pk = b["pkg"] as? String, !pk.isEmpty {
-                run(mode: "tahoe", pkg: pk, efi: b["efi"] as? String ?? "auto", extra: ["--update", "prepare"])
+            } else if let pkg = rootPackage() {
+                run(mode: "tahoe", pkg: pkg.path, efi: b["efi"] as? String ?? "auto", extra: ["--update", "prepare"], expectedSha: pkg.sha)
+            } else {
+                send("run", ["state": "end", "mode": "tahoe", "ok": false, "why": "The checked driver package was not found, or it does not match this app's pinned SHA-256: download it again."])
             }
         // ARM apps (opt-in): translating Apple silicon apps for this Mac (ArmApps.swift)
         case "arm": armAction(b)
@@ -662,10 +722,12 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
         let words = Set(listing.split(whereSeparator: { $0.isWhitespace }).map(String.init))
         return expected.intersection(words).count
     }
-    // the Intel GPUs WhateverXe 0.6.1 selects a backend for (its docs/device-selection.md); setup checks the same list
-    static let xeIds: Set<String> = ["9A40", "9A49", "9A60", "9A68", "9A70", "9A78", "46D0", "46D1", "46D2", "46D3", "46D4",
-        "46A3", "46A6", "46A8", "46AA", "46B3", "46C3", "A7A0", "A7A1", "A7A8", "A7A9", "A7AA", "A7AB", "A7AC", "A7AD",
-        "4680", "4682", "4688", "468A", "468B", "4690", "4692", "4693", "A780", "A781", "A782", "A783", "A788", "A789", "A78A", "A78B"]
+    // the Intel GPUs WhateverXe 0.8.6 selects a backend for (its docs/device-selection.md); setup checks the same list
+    static let xeIds: Set<String> = ["9A40", "9A49", "9A59", "9A60", "9A68", "9A70", "9A78", "9AC0", "9AC9", "9AD9", "9AF8", "46D0", "46D1", "46D2",
+        "46D3", "46D4", "4626", "4628", "462A", "46A0", "46A1", "46A2", "46A3", "46A6", "46A8", "46AA", "46B0", "46B1",
+        "46B2", "46B3", "46C0", "46C1", "46C2", "46C3", "A720", "A7A0", "A7A8", "A7AA", "A7AB", "A721", "A7A1", "A7A9",
+        "A7AC", "A7AD", "4680", "4682", "4688", "468A", "468B", "4690", "4692", "4693", "A780", "A781", "A782", "A783",
+        "A788", "A789", "A78A", "A78B"]
     static func scanMac(_ table: [String: Any]) -> [String: Any] {
         let ids = table["ids"] as? [String: String] ?? [:], tested = table["tested"] as? [String] ?? []
         let gpus: [[String: Any]] = pciDisplays().map { g in
@@ -674,6 +736,8 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
             r["name"] = nv ? (ids[dev] ?? "NVIDIA \(dev)") : ((g["model"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "\(g["vendor"]!):\(dev)")
             r["supported"] = nv && ids[dev] != nil; r["tested"] = nv && tested.contains(dev)
             r["xe"] = g["vendor"] as? String == "8086" && App.xeIds.contains(dev.uppercased())
+            // Navi 48 (RX 9070 XT / 9070 / 9070 GRE, Radeon AI PRO R9700): the cards AMDRadeonRDNA4 0.4.0 supports; setup checks the same
+            r["rdna4"] = g["vendor"] as? String == "1002" && ["7550", "7551"].contains(dev.uppercased())
             return r
         }
         let os = ProcessInfo.processInfo.operatingSystemVersion
@@ -682,7 +746,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
         let shown = sh("/usr/bin/kmutil", ["showloaded", "--list-only"])
         let kexts = loadedDriverComponentCount(shown)
         // itlwm (not AirportItlwm) joins Wi-Fi through its HeliPort app, never the menu bar: 322 of 1,559 Macs that
-        // reached the desktop (10-23 to 10-27) loaded it and reported "no Wi-Fi interface".
+        // reached the desktop loaded it and reported "no Wi-Fi interface".
         let itlwmNeedsHeliPort = shown.contains("com.zxystd.itlwm ") && !shown.contains("com.zxystd.AirportItlwm")
             && !FileManager.default.fileExists(atPath: "/Applications/HeliPort.app")
         let fm = FileManager.default
@@ -706,7 +770,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
         }
         return ["macos": "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)", "major": os.majorVersion, "minor": os.minorVersion, "arch": arch,
                 "gpus": gpus, "opencore": oc, "kexts": kexts, "files": files, "metal": metal.names, "metalSource": metal.source,
-                "packages": findPackages(), "version": Package.version, "installedDriverVersion": recordedDriverVersion(), "safemode": safe,
+                "packages": findPackages(), "version": Package.version, "installedDriverVersion": recordedDriverVersion(), "vmdOrRaid": App.hasVmdOrRaid(), "experimentalOn": Experimental.on(record: (try? String(contentsOfFile: "/Library/NullMoth/experimental", encoding: .utf8)) ?? ""), "autologinByApp": FileManager.default.fileExists(atPath: "/private/var/db/.nullmoth-autologin"), "driverOsMajor": recordedDriverOsMajor().map { $0 as Any } ?? NSNull(), "safemode": safe,
                 "record": fm.fileExists(atPath: "/Library/NullMoth/state"), "crashes": driverCrashes().map(\.lastPathComponent),
                 "translated": sysctl("sysctl.proc_translated") == "1", "gpuHiding": hiding, "hiddenNvidia": hiddenNvidia,
                 "hwModel": sysctl("hw.model"), "itlwmNeedsHeliPort": itlwmNeedsHeliPort,
@@ -914,11 +978,16 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
         let rec = (try? String(contentsOfFile: "/Library/NullMoth/driver-version", encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !rec.isEmpty { return rec }
         // A driver installed without leaving the record (put on from the 1401 stick, or older than the record) showed no
-        // version, and Check for updates then offered the update every time (Discord 10-26). Every package since 2.1
+        // version, and Check for updates then offered the update every time (Discord). Every package since 2.1
         // stamps its version into NVRM.kext, so that is the fallback; an unstamped kext (0.1) stays unknown.
         let plist = NSDictionary(contentsOfFile: "/Library/Extensions/NVRM.kext/Contents/Info.plist")
         let v = plist?["CFBundleShortVersionString"] as? String ?? ""
         return v.range(of: #"^[0-9]+\.[0-9]+\.[0-9]+$"#, options: .regularExpression) != nil ? v : ""
+    }
+    /// The macOS major the driver was last set up for (written by setup), or nil when there is no record.
+    static func recordedDriverOsMajor() -> Int? {
+        guard let s = try? String(contentsOfFile: "/Library/NullMoth/os-major", encoding: .utf8) else { return nil }
+        return Int(s.trimmingCharacters(in: .whitespacesAndNewlines))
     }
     func installedDriverVersion() -> String { App.recordedDriverVersion() }
     func checkUpdate() {
@@ -1036,7 +1105,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
         alert.addButton(withTitle: "Download Driver")
         alert.addButton(withTitle: "Choose Driver File…")
         alert.addButton(withTitle: "Cancel")
-        alert.beginSheetModal(for: window) { response in
+        alert.beginSheetModal(for: window) { [self] response in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [unowned self] in
                 switch response {
                 case .alertFirstButtonReturn:
@@ -1049,6 +1118,20 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
                 }
             }
         }
+    }
+    /// An Intel storage controller in RAID / VMD mode (PCI class 01:04 or the Volume Management Device class 01:08 at 8086) is on
+    /// this machine: the drives behind it are hidden from macOS, so the page explains the external-drive route.
+    static func hasVmdOrRaid() -> Bool {
+        services("IOPCIDevice").contains { s in
+            defer { IOObjectRelease(s) }
+            guard u32(s, "vendor-id").map({ $0 & 0xffff }) == 0x8086, let cls = u32(s, "class-code") else { return false }
+            return cls >> 8 == 0x0104 || cls >> 8 == 0x0108 && (u32(s, "device-id").map { [0x467F, 0x9A0B, 0xA77F, 0x7D0B, 0xB60B, 0x09AB].contains($0 & 0xffff) } ?? false)
+        }
+    }
+    /// The package for a root action: chosen here from the packages this app found, the first that hashes to the SHA-256
+    /// compiled into the app (PackagePin). Nothing the page sends names it, and the hash setup gets is that pin.
+    func rootPackage() -> (path: String, sha: String)? {
+        PackagePin.choose(candidates: App.findPackages().compactMap { $0["path"] }, pinnedSha: Package.sha256, hash: { sha256(URL(fileURLWithPath: $0)) })
     }
     func selectLocalDriverFile(name: String, sha: String, efi: String?, sig: String?) {
         let panel = NSOpenPanel()
@@ -1266,7 +1349,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         guard let d = try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0),
               (try? d.write(to: dir.appendingPathComponent("Info.plist"))) != nil else { send("usbErr", "could not write the map"); return }
-        // the script wants the folder that HOLDS UTBMap.kext (10-07: passing the .kext itself failed every map)
+        // the script wants the folder that HOLDS UTBMap.kext (passing the .kext itself failed every map)
         run(mode: "usbmap", pkg: "", efi: efi, extra: ["--usbmap", dir.deletingLastPathComponent().deletingLastPathComponent().path])
     }
 
@@ -1329,7 +1412,11 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
                 NSApp.activate(ignoringOtherApps: true)
             }
             // off the main thread: the app stays responsive while the logs are collected (Privileged.swift)
-            let run = Privileged.run(cmd, timeout: 15 * 60)
+            // the password prompt is over once root has started the collector: say so, or the page keeps saying "Waiting
+            // for your Mac password" through the whole collection and it looks stuck
+            let run = Privileged.run(cmd, timeout: 15 * 60, started: {
+                DispatchQueue.main.async { self.send("logsStatus", ["text": "Collecting logs. This takes a few minutes; 1401 keeps working."]) }
+            })
             if run.cancelled {
                 DispatchQueue.main.async { self.send("logsDone", ["ok": false, "why": "Not sent: the password prompt was cancelled."]) }
                 return
@@ -1354,7 +1441,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
             var files = ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
             let sessions = (try? fm.contentsOfDirectory(at: logs.appendingPathComponent("Reports"), includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
             // Setup logs written before this app was built came from an older setup script. 1.11 sent 1.10's
-            // "AMFIPass.kext is not in this OpenCore EFI" stops under a 1.11 label (10-11: 13 uploads), beside the
+            // "AMFIPass.kext is not in this OpenCore EFI" stops under a 1.11 label (13 uploads), beside the
             // newer run that had already fixed it. Pending files are kept: they are uploads that have not gone out yet.
             let built = Bundle.main.executableURL.flatMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate } ?? .distantPast
             let retained = sessions.filter { $0 != dir }.flatMap { session in
@@ -1388,7 +1475,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
                 let cr = dir.appendingPathComponent("crash-report.txt")
                 if writeReport(Array(crashes.prefix(3)), to: cr) { files.append(cr) }
             }
-            var ids: [String] = [], errs: [String] = collectionErrors, acknowledgements: [[String: String]] = []
+            var ids: [String] = [], errs: [String] = collectionErrors
             let savedReceipt = support.appendingPathComponent("Diagnostics/diagnostic-receipt.json")
             if fm.fileExists(atPath: savedReceipt.path) {
                 do {
@@ -1403,7 +1490,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
             if err != nil { errs.append("Some system logs could not be collected. See collect.txt for details.") }
             // Directory enumeration is unordered: a stick with many boot logs could crowd out
             // the GPU state, kernel log, or crash report. Always send those first.
-            let important = ["hardware-map.json", "driver-state.txt", "driver-kernel-log.txt", "driver-display.txt", "previous-boot-kernel-log.txt", "display-trace.txt", "display-kernel.txt", "display-ws.txt", "gpu-all.txt", "driver-plugin-log.txt", "crash-report.txt", "driver-wsreset.log.txt", "diagnostic-session.json", "collect.txt", "driver-update-log.txt"]
+            let important = ["display-flicker-sample.txt", "hardware-map.json", "driver-state.txt", "driver-kernel-log.txt", "driver-display.txt", "previous-boot-kernel-log.txt", "display-trace.txt", "display-kernel.txt", "display-ws.txt", "gpu-all.txt", "driver-plugin-log.txt", "crash-report.txt", "driver-wsreset.log.txt", "diagnostic-session.json", "collect.txt", "driver-update-log.txt"]
             files.sort {
                 let a = supportCrashRank($0.lastPathComponent) ?? (important.firstIndex(of: $0.lastPathComponent) ?? important.count)
                 let b = supportCrashRank($1.lastPathComponent) ?? (important.firstIndex(of: $1.lastPathComponent) ?? important.count)
@@ -1421,7 +1508,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
                 DispatchQueue.main.async { self.send("logsDone", ["ok": false, "why": "Could not save the report queue: \(sent.errors.first ?? "")", "localPath": dir.path]) }
                 return
             }
-            ids = sent.ids; errs += sent.errors; acknowledgements = sent.acknowledgements
+            ids = sent.ids; errs += sent.errors
             DispatchQueue.main.async { self.send("logsDone", ["ok": !ids.isEmpty, "ids": ids, "errors": errs, "localPath": dir.path]) }
         }
     }
@@ -1465,7 +1552,8 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
               !runningSetup, pendingDownload == nil else { return }
         // The driver this app carries is for macOS 15 and 26; on 27 it never installs, whatever the page sent (OSGate).
         // With a v3 kit on this Mac an install on 27 is the kit's own, and setup is given the kit instead of a package.
-        let kit = GoldenGate.kit()
+        // A Mac moved to macOS 27 by Golden Gate has no kit there yet; a build that pins one gets it in setup.
+        let kit = GoldenGate.installKit(major: OSGate.currentMajor, kit: GoldenGate.kit(), kitState: App.goldenGateKitState())
         let kitInstall = OSGate.kitInstall(major: OSGate.currentMajor, kit: kit) && OSGate.kitModes.contains(mode)
         if let why = OSGate.refusal(mode: mode, major: OSGate.currentMajor, kit: kit) {
             send("run", ["state": "end", "mode": mode, "ok": false, "why": why]); return
@@ -1500,19 +1588,37 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
         // "no OpenCore config"). Opening it here first lets macOS ask the user in 1401's name before setup needs it.
         // Off the main thread and bounded: a stalled stick or a spun-down disk must not freeze the window (1.15 review).
         // Network volumes are skipped: OpenCore never starts from them, and an unreachable share would only add a wait.
+        // Each read's outcome goes into the setup log: 2.7.2 setups still stopped on "not letting 1401 read"
+        // after this read, and only this line can say whether the app's own read was refused too (permission refused
+        // before, so the System Settings switch is the fix) or allowed while the setup's root shell was refused.
         let preread = DispatchGroup()
+        let prereadLock = NSLock()
+        var prereadLines: [String] = []
         DispatchQueue.global(qos: .userInitiated).async(group: preread) {
             for volume in FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: [.volumeIsInternalKey, .volumeIsLocalKey], options: [.skipHiddenVolumes]) ?? [] {
                 let values = try? volume.resourceValues(forKeys: [.volumeIsInternalKey, .volumeIsLocalKey])
                 if values?.volumeIsInternal == true || values?.volumeIsLocal == false { continue }
                 for rel in ["EFI/OC/config.plist", "EFI/BOOT/config.plist"] {
                     let file = volume.appendingPathComponent(rel)
-                    guard FileManager.default.fileExists(atPath: file.path), let handle = FileHandle(forReadingAtPath: file.path) else { continue }
-                    _ = handle.readData(ofLength: 1); handle.closeFile()
+                    guard FileManager.default.fileExists(atPath: file.path) else { continue }
+                    let fd = open(file.path, O_RDONLY)
+                    var outcome: String
+                    if fd < 0 { outcome = "refused (errno \(errno))" } else {
+                        var byte: UInt8 = 0
+                        outcome = read(fd, &byte, 1) == 1 ? "read ok" : "read failed (errno \(errno))"
+                        close(fd)
+                    }
+                    prereadLock.lock(); prereadLines.append("NOTE app read of \(file.path): \(outcome)\n"); prereadLock.unlock()
                 }
             }
         }
-        _ = preread.wait(timeout: .now() + 3)
+        let prereadDone = preread.wait(timeout: .now() + 3) == .success
+        prereadLock.lock()
+        var prereadText = prereadLines.joined()
+        prereadLock.unlock()
+        if !prereadDone { prereadText += "NOTE app read of removable volumes not finished within 3 s (a macOS permission question may be open)\n" }
+        if prereadText.isEmpty { prereadText = "NOTE app read: no OpenCore config on a mounted removable volume\n" }
+        try? SavedReports.append(Data(prereadText.utf8), to: log)
         let res = Bundle.main.resourceURL!
         var args: [String]
         switch mode {
@@ -1534,7 +1640,8 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
             }
             args += extra
         }
-        if efi != "auto", !efi.isEmpty { args += ["--efi", efi] }
+        if let cfg = ConfigChoice.path(efi) { args += ["--config", cfg] }
+        else if efi != "auto", !efi.isEmpty, !efi.hasPrefix("config:") { args += ["--efi", efi] }
         let cmd = Privileged.bundleScript(res.appendingPathComponent("nullmoth-operation-capture.sh").path, args)
         send("run", ["state": "start", "mode": mode, "log": log.path])
         NSApp.activate(ignoringOtherApps: true)
@@ -1552,7 +1659,8 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
                 var bar = GoldenGateProgress()
                 let t = DispatchSource.makeTimerSource(queue: DispatchQueue.main)
                 t.schedule(deadline: .now() + 2, repeating: 2)
-                t.setEventHandler { [unowned self] in
+                // the outer closure already holds self strongly, and the timer is cancelled when the step ends
+                t.setEventHandler { [self] in
                     guard let d = FileManager.default.contents(atPath: GoldenGate.stepLog) else { return }
                     let r = GoldenGate.addedLines(of: String(decoding: d, as: UTF8.self), after: seen)
                     seen = r.seen

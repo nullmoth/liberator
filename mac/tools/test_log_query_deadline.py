@@ -1,6 +1,6 @@
 """Every bounded command in the collector stops at the run's deadline, so the watcher's 360 s kill never fires.
 
-A Ryzen 7 5825U report (10-17, batch afb9) ended with the watcher's status 124 and a partial previous-boot kernel log:
+A Ryzen 7 5825U report (batch afb9) ended with the watcher's status 124 and a partial previous-boot kernel log:
 the query was still inside its tail when the whole run was killed. With COLLECT_DEADLINE set, a query takes at most what
 is left of the run, and one that starts after the deadline is skipped and says so; the files already written stay whole.
 Exercises the production lshow/bounded helpers against an owned stalling command."""

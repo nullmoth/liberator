@@ -95,7 +95,7 @@ def run(step, root, kit="", *more):
             i += 1
     args = ["/bin/bash", SCRIPT, step, "--root", root] + (["--kit", kit] if kit else []) + flat
     env = {k: v for k, v in os.environ.items() if k != v3_macos27.KIT_ENV}
-    r = subprocess.run(args, capture_output=True, text=True, timeout=300, env=env)
+    r = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=300, env=env)
     return r.returncode, r.stdout + r.stderr
 
 
@@ -376,6 +376,10 @@ with tempfile.TemporaryDirectory() as td:
         c["Kernel"]["Add"] += [kx("RestrictEvents.kext", "27.99.99"), kx("CatalinaIntelI210Ethernet.kext", ""),
                                kx("AppleIntelCPUPowerManagement.kext", ""), kx("OldOnly.kext", "24.99.99")]
         c["PlatformInfo"]["Generic"]["SystemProductName"] = ""  # a patcher config keeps the Mac's own identity
+        c.setdefault("Booter", {})["Patch"] = [   # the patcher's boot loader patches for macOS 26
+            {"Comment": "Skip Board ID check", "Enabled": True, "Find": b"", "Replace": b""},
+            {"Comment": "Patch SkipLogo", "Enabled": True, "Find": b"", "Replace": b""},
+            {"Comment": "Reroute HW_BID to OC_BID", "Enabled": True, "Find": b"", "Replace": b""}]
         plistlib.dump(c, open(cp, "wb"))
         return m
 
@@ -466,7 +470,70 @@ with tempfile.TemporaryDirectory() as td:
         '[ "$1" = apple ] && [ -n "${EFIKIND:-}" ] && [ "$EFIKIND" != mac ] && return 1' not in open(SCRIPT).read(), "")
     arm("the kit's Apple package is selected by the graphics path for a real Mac, and the driver installer is told the machine kind",
         'case "$GFX" in apple|test) khas "driver_$GFX.dir"' in open(SCRIPT).read()
-        and open(SCRIPT).read().count('GG_EFIKIND=$(is_mac_efi && echo mac || echo pc)') == 2, "")
+        and open(SCRIPT).read().count('GG_EFIKIND=$(is_mac_efi && echo mac || echo pc)') == 2
+        and open(SCRIPT).read().count('GG_EFIKIND=$(machine_kind)') == 2, "")  # finish reads the config; local asks the running system
+    # On macOS 27 (local) the startup partition is not opened: the loaded drivers say which kind of machine this is
+    def kind_with(loaded):
+        with tempfile.TemporaryDirectory() as td:
+            os.makedirs(os.path.join(td, "usr/bin"))
+            k = os.path.join(td, "usr/bin/kmutil")
+            with open(k, "w") as f: f.write("#!/bin/bash\n" + ("printf '%s\\n' " + " ".join(repr(x) for x in loaded) if loaded else "exit 1") + "\n")
+            os.chmod(k, 0o755)
+            src = open(SCRIPT).read(); fn = src[src.index("machine_kind() {"):src.index("\n}\n", src.index("machine_kind() {")) + 3]
+            return subprocess.run(["/bin/bash", "-c", fn + 'C=/nonexistent; TOOLS="$1"; machine_kind', "_", td],
+                                  capture_output=True, text=True).stdout.strip()
+    k = kind_with(["com.apple.driver.AppleSMC (3.1.9)", "as.vit9696.VirtualSMC (1.3.8)"])
+    arm("local on a PC: VirtualSMC is loaded, so the driver installer is told pc", k == "pc", k)
+    k = kind_with(["com.apple.driver.AppleSMC (3.1.9)", "com.apple.driver.ACPI_SMC_PlatformPlugin (1.0.0)"])
+    arm("local on a real Mac: only Apple's SMC is loaded, so the driver installer is told mac", k == "mac", k)
+    k = kind_with([])
+    arm("local when the loaded drivers cannot be read: pc, the narrower carry", k == "pc", k)
+    arm("refresh on macOS 27: a real Mac on Apple's graphics is renewed there, a PC on other graphics is sent to macOS 26",
+        '[ "$GFX" = nvidia ] || { [ "$GFX" = apple ] && is_mac_efi; } || from_ok || { rm -rf "$SCR"; stop "on this PC' in open(SCRIPT).read()
+        and open(SCRIPT).read().index('C="$EFI/$KEPT/config.plist"') < open(SCRIPT).read().index('[ "$GFX" = apple ] && is_mac_efi; }'), "")
+    # A Mac renewed on macOS 27 keeps its own boot loader patch settings and its own efiruntime: the Mac Pro 6,1 starts
+    # macOS 27 with the board ID patch on, which a first setup turns off.
+    def keep_booter(staged, own):
+        with tempfile.TemporaryDirectory() as td:
+            for d, pats in (("SCR/OC", staged), ("EFI/OC", own)):
+                os.makedirs(os.path.join(td, d))
+                plistlib.dump({"Booter": {"Patch": [{"Comment": c, "Enabled": e} for c, e in pats]}}, open(os.path.join(td, d, "config.plist"), "wb"))
+            src = open(SCRIPT).read()
+            pex = src[src.index("pex() {"):src.index("\n", src.index("pex() {")) + 1]
+            i = src.index("    # The boot loader patches (board ID, logo) are turned off for a first macOS 27 setup")
+            loop = src[i:src.index("\n    done\n", i) + len("\n    done\n")]
+            r = subprocess.run(["/bin/bash", "-c", 'stop() { echo "STOP $*"; exit 1; }; note() { echo "NOTE $*"; }; ' + pex
+                                + 'EFI="$1/EFI"; SCR="$1/SCR"\n' + loop, "_", td], capture_output=True, text=True)
+            got = [x["Enabled"] for x in plistlib.load(open(os.path.join(td, "SCR/OC/config.plist"), "rb"))["Booter"]["Patch"]]
+            return got, r.stdout + r.stderr
+    BID, LOGO, HW = "Skip Board ID check", "Patch SkipLogo", "Reroute HW_BID to OC_BID"
+    got, o = keep_booter([(BID, False), (LOGO, False), (HW, True)], [(BID, True), (LOGO, False), (HW, True)])
+    arm("renewal on macOS 27: a Mac that starts with the board ID patch on keeps it on (and its logo patch off), and says so",
+        got == [True, False, True] and "kept this Mac's own setting of the boot loader patch 'Skip Board ID check' (true)" in o, o + repr(got))
+    got, o = keep_booter([(BID, False), (LOGO, False)], [(BID, False), (LOGO, False)])
+    arm("control: a Mac that starts with both off keeps them off, with no note", got == [False, False] and "kept" not in o, o + repr(got))
+    got, o = keep_booter([(BID, False), (HW, True)], [(HW, False)])
+    arm("control: a patch the Mac's own files do not have keeps the kit's setting, and other patches are not touched",
+        got == [False, True] and "kept" not in o, o + repr(got))
+    arm("renewal keeps a Mac's own efiruntime beside its platform driver and exec hook",
+        "for k in A2XACPIPlatform.kext a2x_exec_hook.kext efiruntime.kext; do" in open(SCRIPT).read(), "")
+    # chain_trusted: a group-writable folder is refused unless it is the mount point of a read-only volume
+    src_gg = open(SCRIPT).read()
+    arm("chain_trusted lets a group-writable folder pass only as a read-only mount point",
+        'case "$(stat -f %Lp "$d" 2>/dev/null)" in \'\'|*[2367]|*[2367]?) ro_mount "$d" || return 1;; esac' in src_gg, "")
+    def ro(info, d):
+        with tempfile.TemporaryDirectory() as td:
+            os.makedirs(os.path.join(td, "usr/sbin")); m = os.path.join(td, "usr/sbin/diskutil")
+            with open(m, "w") as f: f.write("#!/bin/bash\n[ \"$2\" = / ] || exit 1\ncat <<'X'\n" + info + "\nX\n")
+            os.chmod(m, 0o755); src = open(SCRIPT).read(); fn = src[src.index("ro_mount() {"):src.index("\nchain_trusted() {")]
+            return subprocess.run(["/bin/bash", "-c", fn + '\nTOOLS="$1"; ro_mount "$2" && echo ro || echo rw', "_", td, d],
+                                  capture_output=True, text=True).stdout.strip()
+    ro_info = "   Volume Name:               macOS 27\n   Volume Read-Only:          Yes (read-only mount flag set)"
+    rw_info = "   Volume Name:               macOS 27\n   Volume Read-Only:          No"
+    r = ro(ro_info, "/"); arm("ro_mount: the PC's read-only system volume at / reads read-only", r == "ro", r)
+    r = ro(rw_info, "/"); arm("ro_mount: a writable system volume at / is not excepted", r == "rw", r)
+    r = ro(ro_info, "/Volumes/Image"); arm("ro_mount: only / is ever excepted, never another read-only mount", r == "rw", r)
+    r = ro("   Volume Name:  Read-Only: Yes\n   Volume Read-Only:          No", "/"); arm("ro_mount: a volume name that imitates the flag does not pass", r == "rw", r)
     base_args = json.load(open(os.path.join(fx.kit_path, v3_macos27.MANIFEST))).get("boot_args", [])
     mp_kit = mac_kit("kit-mp6", graphics=["nvidia", "apple"], boot_args=base_args + ["a2x_pcibus=0x10010fe", "a2x_nondrv=1"],
                      only={"nvidia": ["NetArm2x86IOAPIC.kext"], "pc": ["-vsmcbeta"], "macpro6": ["a2x_pcibus=0x10010fe", "a2x_nondrv=1"]},
@@ -488,6 +555,25 @@ with tempfile.TemporaryDirectory() as td:
     for other in ("MacBookPro11,1", "MacPro7,1", "iMac14,2"):
         rc, out, a = staged_args("mp6-" + other.replace(",", ""), "--model", other)
         arm(f"{other} never gets them", rc == 0 and "a2x_pcibus" not in a and "a2x_nondrv" not in a and " -no_compat_check " in a, out + a)
+    rc, out, a = staged_args("imac19", "--model", "iMac19,1")
+    arm("a real Mac whose macOS 26 config lacks macOS 27's AMFI arguments gets them once, and the VT-d mapper off",
+        rc == 0 and all(f" {x} " in a for x in v3_macos27.NEED27_ARGS) and a.split().count("amfi=0x80") == 1
+        and sum(t.startswith("amfi=") for t in a.split()) == 1 and " a2x_vtdmap=0 " in a, out + a)
+    rc, out, a = staged_args("mp6-vtd", "--model", "MacPro6,1")
+    arm("control: the Mac Pro (Late 2013) keeps the VT-d mapper", rc == 0 and "a2x_vtdmap" not in a, out + a)
+    im = real_mac("imac19-booter")
+    rc, out = run("stage", im.efi, mp_kit, *STAGEARGS, "--model", "iMac19,1")
+    _bp27 = [p["Enabled"] for p in plistlib.load(open(os.path.join(im.efi, "EFI", gg.STAGED, "config.plist"), "rb")).get("Booter", {}).get("Patch", [])] if rc == 0 else []
+    _bp26 = [p["Enabled"] for p in plistlib.load(open(os.path.join(im.efi, "EFI", "OC", "config.plist"), "rb")).get("Booter", {}).get("Patch", [])]
+    arm("a real Mac's board ID and logo boot loader patches are off in the macOS 27 copy only; others and macOS 26's stay on",
+        rc == 0 and _bp27 == [False, False, True] and _bp26 == [True, True, True] and "is off for macOS 27" in out, out + repr((_bp27, _bp26)))
+    pcb = fresh(td, "pc-booter")
+    _cp = os.path.join(pcb.efi, "EFI", "OC", "config.plist"); _c = plistlib.load(open(_cp, "rb"))
+    _c.setdefault("Booter", {})["Patch"] = [{"Comment": "Skip Board ID check", "Enabled": True, "Find": b"", "Replace": b""}]
+    plistlib.dump(_c, open(_cp, "wb"))
+    rc, out = run("stage", pcb.efi, pcb.kit_path, "--macos-major", "26", "--gpu-id", "2D05", "--cpu-vendor", "GenuineIntel", "--laptop", "no")
+    _pb = [p["Enabled"] for p in plistlib.load(open(os.path.join(pcb.efi, "EFI", gg.STAGED, "config.plist"), "rb")).get("Booter", {}).get("Patch", [])] if rc == 0 else []
+    arm("control: a PC's boot loader patches are left as they are", rc == 0 and _pb == [True], out + repr(_pb))
 
     # 2d-iii. the startup log (opt-in): boot arguments that make a failed start say why; off by default
     rc, out, a = staged_args("sl-on", "--startlog", "yes")
@@ -1092,6 +1178,29 @@ echo "$me $mode $pay ${A2X_BOARD:--}" >> "$data/Library/calls.log"
     edit(rs.kit_path, lambda m: m.update({"kit": m.get("kit", "kit") + " (newer)"}))
     rc, out = run("refresh", rs.efi, rs.kit_path, "--confirm", *PCARGS)
     arm("refresh is refused where the macOS 27 startup files are only staged", rc == 1 and "nothing to renew" in out, out)
+    # A startup partition full of our own earlier backups: the oldest is moved to this Mac's disk, copied whole first.
+    rb = fresh(td, "refresh-room"); run("stage", rb.efi, rb.kit_path, *PCARGS); run("activate", rb.efi, rb.kit_path, "--confirm")
+    edit(rb.kit_path, lambda m: m.update({"kit": m.get("kit", "kit") + " (newer)"}))
+    bks = os.path.join(rb.efi, "EFI", "NullMoth-backups")
+    for n in ("OC-20261101-010101", "OC-20261120-010101"):
+        os.makedirs(os.path.join(bks, n, "Kexts"))
+        open(os.path.join(bks, n, "config.plist"), "wb").write(b"\0" * 300000)
+        open(os.path.join(bks, n, "._config.plist"), "wb").write(b"\0" * 4096)
+    def du_k(p):
+        return int(subprocess.run(["du", "-sk", p], capture_output=True, text=True).stdout.split()[0])
+    need_kb = du_k(os.path.join(rb.efi, "EFI", "OC")) + du_k(os.path.join(rb.kit_path, "Kexts")) + 8192
+    dest = os.path.join(td, "refresh-room-backups")
+    R27 = ["--macos-major", "27", "--gpu-id", "2D05", "--cpu-vendor", "GenuineIntel", "--laptop", "no"]
+    rc, out = run("refresh", rb.efi, rb.kit_path, "--confirm", *R27, "--esp-free-kb", "1", "--esp-backup", dest)
+    arm("control: when moving every earlier backup would still not make room, none is moved and nothing is changed",
+        rc == 1 and "MB free" in out and "Nothing was changed" in out and not os.path.exists(dest)
+        and all(os.path.isdir(os.path.join(bks, n)) for n in ("OC-20261101-010101", "OC-20261120-010101")), out)
+    rc, out = run("refresh", rb.efi, rb.kit_path, "--confirm", *R27, "--esp-free-kb", str(need_kb - 100), "--esp-backup", dest)
+    arm("refresh short of room moves the oldest earlier backup to this Mac's disk, copied whole, and goes on",
+        rc == 0 and "moved earlier backups of the startup files off the startup partition" in out
+        and os.path.getsize(os.path.join(dest, "OC-20261101-010101", "config.plist")) == 300000
+        and not os.path.exists(os.path.join(bks, "OC-20261101-010101")) and not os.path.exists(os.path.join(dest, "OC-20261120-010101"))
+        and "are now this kit's" in out, out)
     setup_all = (ROOT / "Resources/nullmoth-setup.sh").read_text()
     i_kc = setup_all.find('"$GGS" kit-current'); i_cancel = setup_all.find('"$GGS" cancel --root', i_kc); i_case = setup_all.find('none) ggmark "STAGE check"; gg preflight')
     arm("the one-button run asks kit-current first, takes an older kit's startup files back, and then runs as a first run does",
@@ -1703,17 +1812,52 @@ echo "$me $mode" >> "@LOG@"
     v3end = setup_src.index('V3REFRESH=1', v3i)
     arm("setup hands a macOS 27 install to the local step only with a kit, before any disk is looked at or a package opened, and confirms only for apply",
         0 < setup_src.index('[ "$(id -u)" = 0 ] ||') < v3i < setup_src.index("driver_os_ok() {") < setup_src.index('step "Checking the driver package"')
-        and '[ -f "${GGKIT:-}/v3-kit.json" ] || { echo "STOP macOS 27 is not offered by this build of 1401. Nothing was changed"' in setup_src[v3i:v3end]
+        and '[ "$ggst" = absent ] || [ -f "${GGKIT:-}/v3-kit.json" ] || { echo "STOP macOS 27 is not offered by this build of 1401. Nothing was changed"' in setup_src[v3i:v3end]
         and 'if [ "$V3I" = apply ]; then /bin/bash "$GGS" local --kit "$GGKIT" --confirm; v3rc=$?; else /bin/bash "$GGS" local --kit "$GGKIT"; exit $?; fi\n  [ $v3rc = 0 ] || exit $v3rc' in setup_src[v3i:v3end]
         and "--pkg" not in setup_src[v3i:v3end] and "$PKG" not in setup_src[v3i:v3end])
     # The macOS 27 update first gets this build's kit when the one on the Mac is another release's - only for a real
     # install (a check only says so), only when the kit script says "other", and checked against the pin either way.
     fetch = setup_src[v3i:v3end]
-    arm("a macOS 27 install gets this build's kit first only when the Mac's kit is another release's, and only for apply",
-        'status 2>/dev/null | sed -n \'s/^RESULT //p\')" = other ]' in fetch
-        and fetch.index('= other ]') < fetch.index('if [ "$V3I" = apply ]; then\n      echo "STEP Getting the macOS 27 kit')
+    arm("a macOS 27 install gets this build's kit first when the Mac's kit is another release's or missing, and only for apply",
+        '[ "$ggst" = other ] || [ "$ggst" = absent ]; then' in fetch
+        and fetch.index('= absent ]; then') < fetch.index('if [ "$V3I" = apply ]; then\n      echo "STEP Getting the macOS 27 kit')
         < fetch.index('"$GGK" get --file "$ggf"') < fetch.index('/bin/bash "$GGS" local --kit "$GGKIT" --confirm')
         and 'Install gets this build\'s kit first' in fetch)
+    # Start reports name their kit: the tag is read from the pin beside setup ($HERE was never set, so it was empty).
+    arm("setup reads the kit tag for finish from the pin beside it",
+        "$HERE" not in setup_src
+        and '--kit-tag $(sed -n \'s/^tag //p\' "$(dirname "$0")/v3-kit.pin"' in setup_src, "")
+    os.makedirs(os.path.join(td, "pinprobe"))
+    open(os.path.join(td, "pinprobe", "v3-kit.pin"), "w").write("name v3-kit-test.tar.gz\ntag v3.0.0-beta.7\n")
+    p = subprocess.run(["/bin/bash", "-c", 'sed -n \'s/^tag //p\' "$(dirname "$0")/v3-kit.pin" 2>/dev/null | head -n 1 | tr -cd \'A-Za-z0-9._-\'',
+                        os.path.join(td, "pinprobe", "setup.sh")], capture_output=True, text=True, timeout=10)
+    arm("the kit tag read the way setup reads it is the pin's tag", p.stdout == "v3.0.0-beta.7", repr(p.stdout + p.stderr))
+    # The same block, run: stand-ins for the kit script and the Golden Gate script log what they were asked.
+    blk_end = setup_src.index("\nfi\n", v3end) + 4
+    block = setup_src[v3i:blk_end]
+    for name, status, mode, kit_there, want_rc, want_calls, want_text in (
+            ("no kit on this macOS, install", "absent", "apply", False, 0, ["get", "local --kit /Library/NullMoth/v3-kit --confirm"], ""),
+            ("no kit on this macOS, check", "absent", "dry", False, 0, [], "Install gets this build's kit first"),
+            ("another release's kit, install", "other", "apply", True, 0, ["get", "local --kit /Library/NullMoth/v3-kit --confirm"], ""),
+            ("this build's kit, install", "current", "apply", True, 0, ["local --kit KIT --confirm"], ""),
+            ("no pin in this build", "stop", "apply", False, 1, [], "not offered")):
+        d = os.path.join(td, "v3i-" + status + "-" + mode); os.makedirs(d)
+        kd = os.path.join(d, "kit"); os.makedirs(kd)
+        if kit_there:
+            open(os.path.join(kd, "v3-kit.json"), "w").close()
+        calls_log = os.path.join(d, "calls")
+        open(os.path.join(d, "nullmoth-v3-kit.sh"), "w").write(
+            f'case "$1" in status) echo "RESULT {status}";; get) echo get >> "{calls_log}";; esac\n')
+        open(os.path.join(d, "nullmoth-golden-gate.sh"), "w").write(
+            f'echo "$*" >> "{calls_log}"; exit 0\n')
+        open(os.path.join(d, "v3-kit.pin"), "w").write("name v3-kit-test.tar.gz\n")
+        open(os.path.join(d, "block.sh"), "w").write(f'V3I={mode}; GGKIT="{kd}"\n' + block + 'echo "REFRESH ${V3REFRESH:-0}"\n')
+        p = subprocess.run(["/bin/bash", os.path.join(d, "block.sh")], capture_output=True, text=True, timeout=30)
+        # the kit path is swapped for KIT here, not in the stand-in: a bash ${a//...} pattern breaks on the slashes
+        got = [ln.replace(kd, "KIT") for ln in open(calls_log).read().split("\n")[:-1]] if os.path.exists(calls_log) else []
+        arm(f"setup's macOS 27 install, {name}: the steps it runs",
+            p.returncode == want_rc and got == want_calls and want_text in p.stdout
+            and ("REFRESH 1" in p.stdout) == (want_rc == 0 and mode == "apply"), p.stdout + p.stderr + repr(got))
 
     # 7b. the kit is trusted by owner and place only, and what its manifest may change is a fixed list
     for name, loosen in (("the kit folder is writable by others", lambda k: os.chmod(k, 0o757)),

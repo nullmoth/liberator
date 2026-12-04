@@ -1,4 +1,4 @@
-"""Every download 1401 can make has a known licence, and the mirror hosts only what that licence allows (10-21)."""
+"""Every download 1401 can make has a known licence, and the mirror hosts only what that licence allows."""
 import json
 import os
 import unittest

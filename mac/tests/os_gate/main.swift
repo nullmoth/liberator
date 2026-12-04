@@ -42,6 +42,15 @@ check(OSGate.kitArguments(mode: "dry", kit: kitDir) == ["--v3-install", "dry", "
       && OSGate.kitArguments(mode: "install", kit: kitDir) == ["--v3-install", "apply", "--v3-kit", kitDir]
       && !OSGate.kitArguments(mode: "install", kit: kitDir).contains("--pkg"),
       "a kit install hands setup the kit and never a driver package")
+// An update on macOS 27 of a Mac that Golden Gate moved there: no kit on that macOS, but this build pins one.
+check(GoldenGate.installKit(major: 27, kit: "", kitState: "absent") == GoldenGate.kitPath
+      && OSGate.refusal(mode: "install", major: 27, kit: GoldenGate.installKit(major: 27, kit: "", kitState: "absent")) == nil,
+      "macOS 27 with no kit installed but a pinned one: the install runs and setup gets the kit")
+check(GoldenGate.installKit(major: 27, kit: "", kitState: "none") == ""
+      && OSGate.refusal(mode: "install", major: 27, kit: GoldenGate.installKit(major: 27, kit: "", kitState: "none")) != nil,
+      "control: a build with no pin names no kit on macOS 27, and the install is refused")
+check(GoldenGate.installKit(major: 26, kit: "", kitState: "absent") == "" && GoldenGate.installKit(major: 27, kit: kitDir, kitState: "other") == kitDir,
+      "control: on macOS 26 a missing kit names none; an installed kit is always the one named")
 // A long step: its time limit, and the line shown while it runs.
 check(GoldenGate.timeLimit(step: "installer") >= 6 * 3600 && GoldenGate.timeLimit(step: "finish") <= 3600 && GoldenGate.timeLimit(step: "finish") >= 30 * 60,
       "laying macOS 27 down may run for hours; every other step is bounded at an hour or less")

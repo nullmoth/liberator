@@ -25,7 +25,7 @@ class StaleNumber(unittest.TestCase):
 
 
 class EmptyList(unittest.TestCase):
-    """2.4.3 (10-19..21): 36 "DISK-RENUMBERED" stops came after "Windows lists 0 disk(s)" - PowerShell saw no disk at
+    """2.4.3: 36 "DISK-RENUMBERED" stops came after "Windows lists 0 disk(s)" - PowerShell saw no disk at
     all, not a stick that moved. That is its own stop, with the PowerShell's context in the log."""
 
     def test_no_disks_at_all_is_not_called_a_renumbered_stick(self):

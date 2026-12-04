@@ -1,5 +1,5 @@
 """The stick gets the driver package this build pins, not an older one left in the same folder, and a driver download
-cut short is fetched again instead of failing the write (10-10: a 1.8 app passed the 1.7 package, the stick went to the
+cut short is fetched again instead of failing the write (a 1.8 app passed the 1.7 package, the stick went to the
 network, and the download came back short)."""
 import io
 import os

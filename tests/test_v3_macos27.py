@@ -399,6 +399,21 @@ class ModelIdentity(unittest.TestCase):
         self.assertIn("nvfb=1", kept)            # the driver's own flag
         self.assertIn("-no_compat_check", kept)
 
+    def test_what_macos27_needs_is_added_when_the_26_config_lacks_it(self):
+        # A config without the AMFI arguments (a Mac set up by another tool) gets all three; one that gives a name
+        # keeps the user's value and gets the name once.
+        for given, want_amfi in (("keepsyms=1", "amfi=0x80"), ("keepsyms=1 amfi=0xff", "amfi=0xff")):
+            with tempfile.TemporaryDirectory() as td:
+                fx = Fixture(td)
+                cp = os.path.join(fx.efi, "EFI", "OC", "config.plist")
+                c = read(cp); c["NVRAM"]["Add"][NV]["boot-args"] = given; write(cp, c)
+                v3_macos27.apply(fx.efi, fx.kit, [], fx.report)
+                args = fx.built()["NVRAM"]["Add"][NV]["boot-args"].split()
+                self.assertIn(want_amfi, args, args)
+                self.assertEqual(sum(a.startswith("amfi=") for a in args), 1, args)
+                for a in v3_macos27.NEED27_ARGS[1:]:
+                    self.assertIn(a, args)
+
     def test_no_scan_adds_no_built_in_property(self):
         from p1401 import v3_macos27 as v
         cfg = {}

@@ -1,4 +1,4 @@
-"""A GPU Windows reports with neither a maker nor a PCI ID: its name names the maker (1.10 builds 10-10: 'NVIDIA GeForce
+"""A GPU Windows reports with neither a maker nor a PCI ID: its name names the maker (1.10 builds: 'NVIDIA GeForce
 GT 730' stopped the build five times). The build goes on with a placeholder ID that matches no supported card (basic
 display); a name that names no maker still stops with the old advice."""
 import unittest

@@ -1,5 +1,5 @@
 """ocvalidate opens its argument with the ANSI file API, so a config under a Windows account named outside the system
-code page could not be read (115 build logs, 10-24 to 10-26: "Failed to read %USERPROFILE%\\?M?N\\..."). It is run from
+code page could not be read (115 build logs: "Failed to read %USERPROFILE%\\?M?N\\..."). It is run from
 the config's folder with the bare, ASCII file name."""
 import os
 import subprocess

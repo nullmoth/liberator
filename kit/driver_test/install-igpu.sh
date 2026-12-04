@@ -119,9 +119,13 @@ COMMIT=$(sed -n 1p "$FWMAN" | grep -oE '[0-9a-f]{40}' | head -1)
 [ -n "$COMMIT" ] || die "the firmware list names no linux-firmware commit"
 say "firmware: $(printf '%s\n' "$FWLIST" | grep -c .) files from linux-firmware $COMMIT"
 
-KEXTS="$P/Library/Extensions/NMXGPU.kext"; IDS="com.nullmoth.NMXGPU"
-[ "$ACCEL" = 1 ] && { KEXTS="$KEXTS $P/Library/Extensions/NMXAccel.kext"; IDS="$IDS com.nullmoth.NMXAccel"; }
-[ -d "$AUDIO" ] && { KEXTS="$KEXTS $AUDIO"; IDS="$IDS com.nullmoth.NMXAudio"; }
+# KEXTS is one path per LINE: the kit may sit on a volume whose name has spaces ("macOS 27 - Data"), and a space-joined
+# list split the path ("could not copy ...", Beta 4/5).
+NL='
+'
+KEXTS="$P/Library/Extensions/NMXGPU.kext$NL"; IDS="com.nullmoth.NMXGPU"
+[ "$ACCEL" = 1 ] && { KEXTS="$KEXTS$P/Library/Extensions/NMXAccel.kext$NL"; IDS="$IDS com.nullmoth.NMXAccel"; }
+[ -d "$AUDIO" ] && { KEXTS="$KEXTS$AUDIO$NL"; IDS="$IDS com.nullmoth.NMXAudio"; }
 
 if [ "$MODE" != "--apply" ]; then
   say "dry run: would place the firmware, $(echo $IDS | wc -w | tr -d ' ') extensions ($IDS) linked into $AUX$([ "$ACCEL" = 1 ] && echo ", the Vulkan drivers"), and the graphics path (test)"
@@ -160,7 +164,7 @@ say "firmware checked: $(wc -l < "$WORK/fw.list" | tr -d ' ') files"
 
 echo "STEP linking the auxiliary kernel collection"
 mkdir "$WORK/repo"; args=""
-for k in $KEXTS; do cp -RX "$k" "$WORK/repo/" || die "could not copy ${k##*/}"; done
+while IFS= read -r k; do [ -n "$k" ] || continue; cp -RX "$k" "$WORK/repo/" || die "could not copy ${k##*/}"; done <<< "$KEXTS"
 chown -R root:wheel "$WORK/repo" 2>/dev/null; chmod -R go-w "$WORK/repo"
 for id in $IDS; do args="$args -b $id"; done
 # shellcheck disable=SC2086
@@ -195,7 +199,7 @@ put() {   # $1 = source (file or folder), $2 = destination, $3 = mode for a file
   rec "$2"
 }
 put "$WORK/fw" "$FW" 755
-for k in $KEXTS; do case "$k" in "$P"/*) put "$k" "$DATA/Library/Extensions/${k##*/}" 755;; esac; done
+while IFS= read -r k; do [ -n "$k" ] || continue; case "$k" in "$P"/*) put "$k" "$DATA/Library/Extensions/${k##*/}" 755;; esac; done <<< "$KEXTS"
 put "$WORK/aux.kc" "$AUX" 744
 put "$LOADER" "$SYS/usr/libexec/auxkcload" 755
 put "$LJOB" "$SYS/System/Library/LaunchDaemons/com.apple.kernelmanagement.auxkcload.plist" 644
@@ -207,5 +211,5 @@ fi
 SKIP="$DATA/Library/NullMoth/bringup/explicit-load.skip"
 [ -e "$SKIP" ] || { mkdir -p "${SKIP%/*}" && : > "$SKIP" && chmod 644 "$SKIP" && rec "$SKIP"; } || die "could not make the loader's skip list"
 printf 'test\n' > "$WORK/gp" && put "$WORK/gp" "$PATHFILE" 644
-say "placed: firmware, $(echo $KEXTS | wc -w | tr -d ' ') extensions, the collection, its loader and launch job$([ "$ACCEL" = 1 ] && echo ", the Vulkan drivers and the Metal plugin"), and the graphics path (test)"
+say "placed: firmware, $(printf '%s' "$KEXTS" | grep -c .) extensions, the collection, its loader and launch job$([ "$ACCEL" = 1 ] && echo ", the Vulkan drivers and the Metal plugin"), and the graphics path (test)"
 echo "RESULT ok"

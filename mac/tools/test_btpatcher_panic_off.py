@@ -1,6 +1,6 @@
 """Setup switches IntelBTPatcher.kext off only when this Mac's own saved panic shows it crashing bluetoothd.
 
-Uploads 10-22..10-28: 24 "IOGMD: not wired for the IODMACommand" panics from 7 Tahoe laptops, IntelBTPatcher in every
+Uploads: 24 "IOGMD: not wired for the IODMACommand" panics from 7 Tahoe laptops, IntelBTPatcher in every
 backtrace (upstream OpenIntelWireless/IntelBluetoothFirmware #486). A panic from another kext, or the kext only in the
 loaded-kext list, must leave the config alone.
 """

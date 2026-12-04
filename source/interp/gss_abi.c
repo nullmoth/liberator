@@ -1,7 +1,7 @@
 /* gss_abi.c — GSS-API across the arm64 / x86_64 boundary. The x86_64 GSS headers are #pragma pack(2); arm64's are not.
    reuses: host.c a2x_late_wrapper (the name -> host function table every bind consults first) — this file answers its
      misses; native GSS.framework does all the real work, this file only re-lays the structs that differ.
-   new-because: 11-01 offline ssh ruler (vm/stock27-1101/sshrun.sh), host 1101aa: the stock-27 sshd-auth SIGSEGVs in native
+   new-because: offline ssh ruler (vm/stock27-1101/sshrun.sh), host 1101aa: the stock-27 sshd-auth SIGSEGVs in native
      gss_test_oid_set_member with rdi = 0x0005e661_00000000 — the guest pointer 0x1_0005e661 read 4 bytes early. Apple's
      x86_64 gssapi.h wraps every type in #pragma pack(push,2) ("Compatibility with MIT Kerberos on the Mac"); the arm64
      build does not. So gss_OID_desc {u32 length; void *elements} is 12 bytes with elements at +4 on x86 and 16 bytes with
@@ -18,7 +18,7 @@
       by KerberosAuthentication / password-to-ticket), gss_duplicate_oid / gss_release_oid, and the Apple/Heimdal
       extensions that take OIDs (gss_inquire_attrs_for_mech, gss_aapl_*, ...). Every wrapped name is in g_fn below.
    ARM2X86_NO_GSSABI=1 turns the whole layer off (binds go native exactly as before); ARM2X86_TRACE_GSS=1 traces it.
-   Selftest (studio, real x86 GSS): clang -arch x86_64 -DGSS_ABI_SELFTEST gss_abi.c -framework GSS -o gsst && ./gsst
+   Selftest (an x86 Mac, real x86 GSS): clang -arch x86_64 -DGSS_ABI_SELFTEST gss_abi.c -framework GSS -o gsst && ./gsst
 */
 #include <dlfcn.h>
 #include <os/lock.h>

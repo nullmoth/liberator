@@ -55,7 +55,7 @@ def active_panel_notice(disabled, capture):
 
 def intel_panel_keys(disabled, capture):
     """Disabled-device keys of Intel iGPUs that drive the active built-in panel in the scan (QueryDisplayConfig routing).
-    10-10: 86 of 184 scans with an active built-in panel had it on the Intel GPU; every one of those builds marked that GPU
+    86 of 184 scans with an active built-in panel had it on the Intel GPU; every one of those builds marked that GPU
     disable-gpu, so the panel had nothing to show macOS on. Kept on, macOS shows the panel through the firmware
     framebuffer (no acceleration) until the Intel display driver takes it over. Windows may list one iGPU several times
     (identical adapters with the same IDs), which still identifies it."""

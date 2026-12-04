@@ -88,8 +88,9 @@ BOOT_ARGS_ALLOWED="-v -lilubetaall -vsmcbeta -no_compat_check a2x_conlive=1 pci_
 IDENTITY_TABLE="desktop:Mac15,14:J575dAP air:Mac17,3:J813AP pro:Mac17,9:J714sAP"
 
 STEP=${1:-}; [ $# -gt 0 ] && shift
-ROOT=""; KIT=""; CONFIRM=0; DRVOFF=""; DRVON=""; MAJOR=""; GPUS=""; GPUS_GIVEN=0; GPUS_ARG=0; DISK_GB=""; DEVIDS=""; DEVIDS_GIVEN=0; ESPFREE=""
+ROOT=""; KIT=""; CONFIRM=0; DRVOFF=""; DRVON=""; MAJOR=""; GPUS=""; GPUS_GIVEN=0; GPUS_ARG=0; DISK_GB=""; DEVIDS=""; DEVIDS_GIVEN=0; ESPFREE=""; ESPBACKUP_GIVEN=""
 PCITREE=""; DISPLAYS=""; DISPLAYS_GIVEN=0; APPLEIDS=""; APPLEIDS_GIVEN=0
+ACCELTREE=""                            # a saved device tree, in place of reading this machine's (tests)
 DISKUTIL=/usr/sbin/diskutil; TOOLS=""
 KITMODEL=0; CPUV=""; LAPTOP=""; ACCOUNT=""
 # --startlog yes: the startup log. The macOS 27 startup files get the boot arguments that make a failed start say why (the
@@ -107,8 +108,8 @@ while [ $# -gt 0 ]; do case "$1" in
   --report) REPORT=${2:-}; shift;; --startlog) STARTLOG=${2:-}; shift;; --kit-tag) KITTAG=${2:-}; shift;;
   --off) DRVOFF=${2:-}; shift;; --on) DRVON=${2:-}; shift;;
   # test-hook-begin
-  --macos-major) MAJOR=${2:-}; shift;; --gpu-id) GPUS="$GPUS ${2:-}"; GPUS_GIVEN=1; GPUS_ARG=1; shift;; --pci-tree) PCITREE=${2:-}; shift;;
-  --disk-free-gb) DISK_GB=${2:-}; shift;; --esp-free-kb) ESPFREE=${2:-}; shift;; --device-id) DEVIDS="$DEVIDS ${2:-}"; DEVIDS_GIVEN=1; shift;;
+  --macos-major) MAJOR=${2:-}; shift;; --gpu-id) GPUS="$GPUS ${2:-}"; GPUS_GIVEN=1; GPUS_ARG=1; shift;; --pci-tree) PCITREE=${2:-}; shift;; --accel-tree) ACCELTREE=${2:-}; shift;;
+  --disk-free-gb) DISK_GB=${2:-}; shift;; --esp-free-kb) ESPFREE=${2:-}; shift;; --esp-backup) ESPBACKUP_GIVEN=${2:-}; shift;; --device-id) DEVIDS="$DEVIDS ${2:-}"; DEVIDS_GIVEN=1; shift;;
   --diskutil) DISKUTIL=${2:-}; shift;; --tools) TOOLS=${2:-}; shift;; --kc-work) KCWORK=${2:-}; shift;; --lay-work) LAYWORK=${2:-}; shift;; --preboot) PREBOOT=${2:-}; shift;; --step-log) STEPLOG=${2:-}; shift;;
   --cpu-vendor) CPUV=${2:-}; shift;; --laptop) LAPTOP=${2:-}; shift;; --model) MODELGIVEN=${2:-}; shift;;
   --display) DISPLAYS="$DISPLAYS ${2:-}"; DISPLAYS_GIVEN=1; shift;; --apple-id) APPLEIDS="$APPLEIDS ${2:-}"; APPLEIDS_GIVEN=1; shift;;
@@ -195,11 +196,20 @@ links_inside() {
   done < <(find "$1" -type l -print 2>/dev/null)
   return 0
 }
+# ro_mount DIR: DIR is / and the system volume is mounted read-only. Nobody can change a folder there without root
+# remounting the volume, so the permission bits of / do not matter. A PC's macOS 27 system volume has / as 775
+# root:admin (read-only, like every macOS since 10.15), and the check below refused every kit on that PC for it.
+# Only / is excepted (only root mounts there), and the read-only flag comes from diskutil, not from mount's text,
+# which a volume mounted at a crafted path could imitate.
+ro_mount() {
+  [ "$1" = / ] || return 1
+  "${TOOLS:+$TOOLS}/usr/sbin/diskutil" info / 2>/dev/null | awk -F: '$1 ~ /^ *Volume Read-Only$/ { f = ($2 ~ /^ *Yes/) } END { exit !f }'
+}
 chain_trusted() {  # $1 and every folder above it, up to /
   local d; d=$(cd "$1" 2>/dev/null && pwd -P) || return 1
   while :; do
     owner_ok "$(stat -f %u "$d" 2>/dev/null)" || return 1
-    case "$(stat -f %Lp "$d" 2>/dev/null)" in ''|*[2367]|*[2367]?) return 1;; esac
+    case "$(stat -f %Lp "$d" 2>/dev/null)" in ''|*[2367]|*[2367]?) ro_mount "$d" || return 1;; esac
     [ "$d" = / ] && break; d=$(dirname "$d"); done
 }
 upper() { printf '%s' "$1" | tr '[:lower:]' '[:upper:]'; }
@@ -325,6 +335,16 @@ is_mac_efi() {
       /<key>BundlePath<\/key>/ { getline; b = $0 } /<key>Enabled<\/key>/ { getline; if ($0 ~ /<true\/>/ && b ~ /(VirtualSMC|FakeSMC)\.kext<\/string>/) f = 1 }
       /<\/dict>/ { b = "" } END { exit !f }'
 }
+# machine_kind: "mac" or "pc", for the driver installers. A Mac's own OpenCore files say "mac". On macOS 27 itself
+# (the local step) the startup partition is not opened, so the running system answers instead: a PC starts with an
+# SMC emulator (VirtualSMC or FakeSMC) loaded and a Mac with its own SMC. Asking the startup partition there always
+# said "pc", and a real Mac's update then carried graphics drivers only and stopped on "found no driver". When the
+# list of loaded drivers cannot be read the answer is "pc", the narrower carry.
+machine_kind() {
+  if [ -f "$C" ]; then is_mac_efi && echo mac || echo pc; return 0; fi
+  local loaded; loaded=$("${TOOLS:+$TOOLS}/usr/bin/kmutil" showloaded --list-only 2>/dev/null)
+  if [ -z "$loaded" ] || printf '%s\n' "$loaded" | grep -qE 'as\.vit9696\.VirtualSMC|FakeSMC'; then echo pc; else echo mac; fi
+}
 # startup_why: why the files at $EFI/OC are neither a 1401 build nor a Mac's own OpenCore files, in words the owner can
 # act on (an OpenCore Legacy Patcher config has the same place and shape as a Mac's own: this names what differs)
 startup_why() {
@@ -369,6 +389,24 @@ display_ids() {  # VVVV:DDDD of every display-class PCI device (class 03), upper
     /\+-o / { out(); c = ""; v = ""; d = "" }
     /"vendor-id" =/ { v = substr($2, 3, 2) substr($2, 1, 2) } /"device-id" =/ { d = substr($2, 3, 2) substr($2, 1, 2) }
     /"class-code" =/ { c = substr($2, 5, 2) }
+    END { out() }' | sort -u
+}
+# AMD and Intel chips that an accelerator is running on in this macOS right now, whatever made the driver take them.
+# Apple's driver lists do not name the chips a plug-in hands to Apple's drivers (NootedRed for Ryzen processor
+# graphics, WhateverXe for Intel Xe), so by the lists alone such a machine read as a test-driver machine although
+# its Tahoe is accelerated. A framebuffer alone does not count, and neither do NullMoth's own drivers.
+accelerated_ids() {  # VVVV:DDDD, upper-case
+  { if [ -n "$ACCELTREE" ]; then cat "$ACCELTREE"; else ioreg -r -c IOPCIDevice -l -w0 2>/dev/null; fi; } | LC_ALL=C awk '
+    function out() { if (acc && c == "03" && (v == "1002" || v == "8086") && d != "") print toupper(v ":" d) }
+    /\+-o / {
+      if ($0 ~ /<class IOPCIDevice[,>]/) { out(); c = ""; v = ""; d = ""; acc = 0; self = 1; next }
+      self = 0
+      if ($0 ~ /<class [A-Za-z0-9_]*Accelerator[A-Za-z0-9_]*[,>]/ && $0 !~ /<class (NMX|NVAccel|NVRM|nv)/ && $0 ~ /registered, matched, active/) acc = 1
+      next
+    }
+    self && /"vendor-id" = </ { s = $0; sub(/.*</, "", s); sub(/>.*/, "", s); v = substr(s, 3, 2) substr(s, 1, 2) }
+    self && /"device-id" = </ { s = $0; sub(/.*</, "", s); sub(/>.*/, "", s); d = substr(s, 3, 2) substr(s, 1, 2) }
+    self && /"class-code" = </ { s = $0; sub(/.*</, "", s); sub(/>.*/, "", s); c = substr(s, 5, 2) }
     END { out() }' | sort -u
 }
 apple_graphics_ids() {  # VVVV:DDDD of every AMD, Intel and older NVIDIA chip a graphics driver of this macOS matches
@@ -521,6 +559,36 @@ esp_remove_old_logs() { local f; while IFS= read -r f; do [ -n "$f" ] && [ -f "$
 $(esp_old_logs)
 EOT
 }
+# The other thing that fills it is our own: every refresh keeps the startup files it replaced as
+# EFI/NullMoth-backups/OC-<date> (the two newest, about 37 MB each). After two updates a 200 MB partition that also
+# holds EFI/OC and EFI/OC-26 is full, and the third update stopped for room (measured: 45 MB free, 63 MB needed).
+# They are not removed: oldest first, each is copied to this macOS's own disk (ESPBACKUP), the copy is compared file
+# by file (name and size; the "._" files FAT keeps for extended attributes are left out, the copy folds them in), and
+# only then is it taken off the partition. Stops at the first one that does not copy whole, which stays where it is.
+ESPBACKUP=${ESPBACKUP_GIVEN:-/Library/NullMoth/backups/esp}   # --esp-backup: a test's stand-in
+esp_listing() { ( cd "$1" 2>/dev/null && find . -type f ! -name '._*' -exec stat -f '%z %N' {} + | sort ); }
+esp_move_backups() {   # $1 = KB wanted free; prints the KB moved
+  local need=$1 moved=0 b n kb fr all=0
+  [ -n "$ESPBACKUP" ] && [ ! -L "$ESPBACKUP" ] || { echo 0; return 0; }
+  # when moving every one of them would still not make the room, none is moved: the step stops with nothing changed
+  for b in "$EFI"/NullMoth-backups/OC-*; do [ -d "$b" ] && [ ! -L "$b" ] && all=$((all + $(du -sk "$b" | awk '{print $1}'))); done
+  fr=$(esp_free_kb); [ $(( ${fr:-0} + all )) -ge "$need" ] || { echo 0; return 0; }
+  while IFS= read -r b; do
+    [ -n "$b" ] && [ -d "$b" ] && [ ! -L "$b" ] || continue
+    fr=$(esp_free_kb); case "$ESPFREE" in ''|*[!0-9]*) ;; *) fr=$((fr + moved));; esac
+    [ "${fr:-0}" -ge "$need" ] && break
+    n=${b##*/}; kb=$(du -sk "$b" | awk '{print $1}')
+    mkdir -p "$ESPBACKUP" && chmod 755 "$ESPBACKUP" || break
+    [ ! -e "$ESPBACKUP/$n" ] || break
+    cp -R "$b" "$ESPBACKUP/$n" 2>/dev/null || { rm -rf "$ESPBACKUP/$n"; break; }
+    [ "$(esp_listing "$b")" = "$(esp_listing "$ESPBACKUP/$n")" ] || { rm -rf "$ESPBACKUP/$n"; break; }
+    rm -rf "$b" || break
+    moved=$((moved + kb))
+  done <<EOT
+$(ls -1d "$EFI"/NullMoth-backups/OC-* 2>/dev/null | sort)
+EOT
+  echo "$moved"
+}
 laydown_or_stop() {    # the kit's lay-down script, in its private copy: LDIR/linst
   local d; d=$(kv laydown.dir); linst=$(kv laydown.installer)
   case "$d" in ''|*/*|.*) stop "the v3 kit carries no lay-down step. Nothing was changed";; esac
@@ -645,7 +713,7 @@ mac27_laid_down() {
 # kc_refresh: the Intel kernel collections on an already laid-down macOS 27 are the ones THIS kit's maker pins. The
 # lay-down places them only on a first install, so an update kept the old ones while the driver installer put on this
 # kit's auxiliary collection, which is linked against this kit's boot collection: macOS 27 then refused the driver
-# ("auxkcload: aux KC _BootKCID ... != booted KC", no NVIDIA display; a user's code report 11-19, Beta 3 -> 4). When
+# ("auxkcload: aux KC _BootKCID ... != booted KC", no NVIDIA display; a user's code report, Beta 3 -> 4). When
 # they differ the maker runs (dry run, then real) into the root-only work folder and both files are placed on the
 # system volume and in its Preboot group folder, where the lay-down puts them, each copy compared byte for byte.
 kc_pin() { local LDIR=$KC_LDIR; sed -n "s/^[a-z]* [0-9]* [0-9a-f]* [0-9]* \([0-9a-f]\{64\}\) $1\"\{0,1\}$/\1/p; s/^KINDS=\"[a-z]* [0-9]* [0-9a-f]* [0-9]* \([0-9a-f]\{64\}\) $1$/\1/p" "$LDIR/make-kernel-collections.sh" | head -n 1; }
@@ -756,7 +824,7 @@ cget() { pex "$1" "$AC"; }
 builtin_paths() {
   # Only GPU ids given on the command line (a test without this machine's registry) skip the registry. The check
   # stage sets GPUS_GIVEN itself once it has read the cards, and testing that here made every real PC skip this
-  # step: nothing was ever marked built-in (a user's code report, 11-19: no "built-in:" lines, empty DeviceProperties).
+  # step: nothing was ever marked built-in (a user's code report: no "built-in:" lines, empty DeviceProperties).
   if [ -n "$PCITREE" ]; then cat "$PCITREE"
   elif [ $GPUS_ARG = 1 ]; then return 0
   else ioreg -p IOService -l -w0 2>/dev/null; fi | awk '
@@ -849,12 +917,17 @@ stage_path() {
   [ $GPUS_GIVEN = 1 ] || GPUS=$(nvidia_ids)
   for g in $GPUS; do card_supported "$(upper "$g")" && { GFX=nvidia; return 0; }; done
   if [ $DISPLAYS_GIVEN = 0 ] && [ $GPUS_GIVEN = 0 ]; then DISPLAYS=$(display_ids); fi
-  if [ $APPLEIDS_GIVEN = 0 ] && [ $GPUS_GIVEN = 0 ]; then APPLEIDS=$(apple_graphics_ids); fi
+  if [ $APPLEIDS_GIVEN = 0 ] && [ $GPUS_GIVEN = 0 ]; then APPLEIDS="$(apple_graphics_ids) $(accelerated_ids)"; fi
   for d in $DISPLAYS; do d=$(upper "$d")
     case "$d" in 1002:*|8086:*) ;; 10DE:*) printf '%s\n' $APPLEIDS | grep -qx "$d" || continue;; *) continue;; esac   # NVIDIA only when a Tahoe driver here runs it
     if printf '%s\n' $APPLEIDS | tr '[:lower:]' '[:upper:]' | grep -qx "$d"; then GFX=apple; return 0; fi
     [ -n "$GFX" ] || GFX=test
   done
+  # On macOS 27 itself (the local step) the Tahoe drivers this Mac runs on were linked into its auxiliary collection,
+  # not copied to /System/Library/Extensions, so the list above finds none and the Mac read as a test-driver machine.
+  # The package for Apple's drivers keeps its record in this macOS 27's data volume: a Mac it set up stays on it.
+  if [ "$GFX" != apple ] && [ -s "${GG_APPLE_RECORD:-/Library/NullMoth/golden-gate/apple/added.list}" ]; then GFX=apple; fi
+  return 0
 }
 in_kit_list() {  # $1 = manifest key of a list of strings, $2 = the string
   local n i; n=$(kv "$1") || return 1
@@ -873,6 +946,29 @@ not_for_this() {
   # would renumber buses that are already right
   in_kit_list only.macpro6 "$1" && ! is_macpro6 && return 0
   return 1
+}
+# What macOS 27 itself needs in the boot arguments on every machine, whatever the macOS 26 config carried. 1401 writes
+# the first three into a PC's macOS 26 config with its driver, so a PC set up by 1401 already has them. A real Mac set up
+# by another tool (OpenCore Legacy Patcher) does not: on an iMac19,1 macOS 27 then stopped with AMFI killing the
+# interpreter's first process, and started once the user added them by hand. A name the config already gives is
+# left at the user's value. Prints the boot arguments with what was missing added.
+# a2xbootarm=1 arms the exec hook at start. Without it the first program macOS 27 runs is never handed to the
+# interpreter and the machine resets about 20 seconds in (a Mac Pro (Late 2013) whose config lacked it did exactly that).
+NEED27_ARGS="amfi=0x80 amfi_get_out_of_my_way=0x1 ipc_control_port_options=0 a2xbootarm=1"
+need27_args() {   # $1 = boot arguments
+  local out=$1 a t has
+  for a in $NEED27_ARGS; do
+    has=0; for t in $out; do case "$t" in "${a%%=*}="*) has=1;; esac; done
+    [ $has = 1 ] || out="$out $a"
+  done
+  # The VT-d mapper of the platform driver is proven on one real Mac, the Mac Pro (Late 2013). On an iMac19,1 no USB
+  # disk appeared while it was on (a2x_vtdusb=0 alone was not enough; a2x_vtdmap=0 was). On every other real Mac it
+  # is off unless the config already says otherwise. PCs keep the driver's own default.
+  if [ "${EFIKIND:-}" = mac ] && ! is_macpro6; then
+    has=0; for t in $out; do case "$t" in a2x_vtdmap=*) has=1;; esac; done
+    [ $has = 1 ] || out="$out a2x_vtdmap=0"
+  fi
+  printf '%s' "${out# }"
 }
 # is_macpro6: this Mac is a Mac Pro (Late 2013): its own board ID, else the model OpenCore Legacy Patcher recorded
 # for it, else the model macOS reports (OpenCore may report another model on a Mac it set up, so that comes last).
@@ -1105,9 +1201,26 @@ EOF
     done
     note "startup log: on (boot arguments: $STARTLOG_ARGS)"
   fi
-  args="$args$added"; args=${args# }
+  args="$args$added"; args=$(need27_args "${args# }")
   plutil -extract "NVRAM.Add.$NV" raw -o - "$AC" >/dev/null 2>&1 || plutil -insert "NVRAM.Add.$NV" -json '{}' "$AC" || { bad "the config has no NVRAM section to set boot-args in"; return 1; }
   sets "NVRAM.Add.$NV.boot-args" "$args" || { bad "could not set boot-args"; return 1; }
+  # OpenCore Legacy Patcher patches Apple's boot loader for macOS 26: one patch skips its board ID check and one its
+  # logo. macOS 27's boot loader has other bytes there and a list with no Mac board IDs at all, and on an iMac19,1 it
+  # hung with both on; with both off it showed the "not supported" sign and went on into the kernel. They stay on for
+  # macOS 26 (its own config is not touched) and are turned off in the macOS 27 copy only.
+  if [ "$EFIKIND" = mac ]; then
+    local bp=0 bc
+    while plutil -extract "Booter.Patch.$bp" xml1 -o - "$AC" >/dev/null 2>&1; do
+      bc=$(cget "Booter.Patch.$bp.Comment") || bc=""
+      case "$bc" in *"Skip Board ID"*|*SkipLogo*)
+        if [ "$(cget "Booter.Patch.$bp.Enabled")" = true ]; then
+          plutil -replace "Booter.Patch.$bp.Enabled" -bool false "$AC" || { bad "could not turn off the boot loader patch '$bc'"; return 1; }
+          note "the boot loader patch '$bc' is off for macOS 27 (macOS 27's boot loader hangs with it); macOS 26 keeps it"
+        fi;;
+      esac
+      bp=$((bp + 1))
+    done
+  fi
 
   if khas set; then
     while IFS= read -r key; do [ -n "$key" ] || continue
@@ -1299,7 +1412,7 @@ preflight)
     # Apple's own driver is preferred over one on a test driver (a Mac with both starts on Apple's).
     GFX=""; CHIP=""
     if [ $DISPLAYS_GIVEN = 0 ] && [ $GPUS_GIVEN = 0 ]; then DISPLAYS=$(display_ids); fi
-    if [ $APPLEIDS_GIVEN = 0 ] && [ $GPUS_GIVEN = 0 ]; then APPLEIDS=$(apple_graphics_ids); fi
+    if [ $APPLEIDS_GIVEN = 0 ] && [ $GPUS_GIVEN = 0 ]; then APPLEIDS="$(apple_graphics_ids) $(accelerated_ids)"; fi
     for d in $DISPLAYS; do d=$(upper "$d")
       case "$d" in 1002:*|8086:*) ;; 10DE:*) printf '%s\n' $APPLEIDS | grep -qx "$d" || continue;; *) continue;; esac   # NVIDIA only when a Tahoe driver here runs it
       if printf '%s\n' $APPLEIDS | tr '[:lower:]' '[:upper:]' | grep -qx "$d"; then GFX=apple; CHIP=$d; break; fi
@@ -1641,6 +1754,13 @@ refresh)
       case "$ESPFREE" in ''|*[!0-9]*) free=$(free_kb "$ROOT");; *) free=$((free + gain));; esac
     fi
   fi
+  if [ -n "$free" ] && [ "$free" -lt "$need" ]; then
+    gain=$(esp_move_backups "$need")
+    if [ "${gain:-0}" -gt 0 ]; then
+      note "moved earlier backups of the startup files off the startup partition to $ESPBACKUP on this Mac's disk ($((gain / 1024)) MB)"
+      case "$ESPFREE" in ''|*[!0-9]*) free=$(free_kb "$ROOT");; *) free=$((free + gain));; esac
+    fi
+  fi
   [ -n "$free" ] && [ "$free" -ge "$need" ] || stop "the startup partition (the small EFI partition OpenCore starts from, $ROOT - not the disk macOS is on) has $(( ${free:-0} / 1024 )) MB free and the new macOS 27 copy needs $((need / 1024)) MB. Nothing was changed"
   SCR="$EFI/.golden-gate-scratch"; rm -rf "$SCR" "$EFI/$RENEWED"
   mkdir "$SCR" && cp -R "$EFI/$KEPT" "$SCR/OC" || { rm -rf "$SCR"; stop "could not copy the startup files. EFI/OC is unchanged"; }
@@ -1651,14 +1771,18 @@ refresh)
   # Which graphics path a PC takes is read from the macOS that is running. For an NVIDIA card it is the card alone
   # that decides, so macOS 27 gives the answer macOS 26 gave. For the other paths it is not known to, so from
   # macOS 27 they are refused, never guessed.
-  [ "$GFX" = nvidia ] || from_ok || { rm -rf "$SCR"; stop "on this PC's graphics the startup files are renewed from macOS 26: start macOS 26 and update there. Nothing was changed"; }
+  # A real Mac on Apple's graphics drivers is known from its own record too (stage_path reads the Apple package's
+  # list on this macOS 27), and its kept files at EFI/OC-26 are the Mac's own OpenCore config, so it is renewed here.
+  [ "$GFX" = nvidia ] || { [ "$GFX" = apple ] && is_mac_efi; } || from_ok || { rm -rf "$SCR"; stop "on this PC's graphics the startup files are renewed from macOS 26: start macOS 26 and update there. Nothing was changed"; }
   apply_kit "$SCR/OC" || { rm -rf "$SCR"; stop "the macOS 27 startup files could not be made again ($WHY). EFI/OC is unchanged"; }
   carry_user_startup "$EFI/OC/config.plist" "$SCR/OC" || { rm -rf "$SCR"; stop "the user's own startup additions could not be carried over. EFI/OC is unchanged"; }
   # A real Mac keeps the platform driver, the exec hook and the boot arguments it already starts macOS 27 with. The
   # kit's builds of those two are made for PCs; on a Mac Pro 6,1 they stopped macOS 27 before its first log line,
   # while the Mac's own pair, with the kit's graphics and system files, started it with its desktop and network.
   if [ "${EFIKIND:-}" = mac ]; then
-    for k in A2XACPIPlatform.kext a2x_exec_hook.kext; do
+    # efiruntime too: the build that starts macOS 27 on a Mac's own firmware (an EFI 1.10 table on a Mac Pro 6,1) is
+    # the one the Mac already runs.
+    for k in A2XACPIPlatform.kext a2x_exec_hook.kext efiruntime.kext; do
       if [ -d "$EFI/OC/Kexts/$k" ] && [ -d "$SCR/OC/Kexts/$k" ]; then
         rm -rf "$SCR/OC/Kexts/$k" && cp -R "$EFI/OC/Kexts/$k" "$SCR/OC/Kexts/" || { rm -rf "$SCR"; stop "could not keep this Mac's own $k. EFI/OC is unchanged"; }
         note "kept this Mac's own $k"
@@ -1670,9 +1794,32 @@ refresh)
       if [ "$(sysctl -n hw.model 2>/dev/null)" != MacPro6,1 ]; then
         s=""; for t in $mba; do case "$t" in a2xbusydump*) ;; *) s="$s $t";; esac; done; mba=${s# }
       fi
+      # kept, with what macOS 27 needs added: a Mac set up before this was known lacks it in the files in use too
+      mba=$(need27_args "$mba")
       plutil -replace "NVRAM.Add.$NV.boot-args" -string "$mba" "$SCR/OC/config.plist" || { rm -rf "$SCR"; stop "could not keep this Mac's boot arguments. EFI/OC is unchanged"; }
       note "kept this Mac's own boot arguments"
     fi
+    # The boot loader patches (board ID, logo) are turned off for a first macOS 27 setup, since one iMac hung with
+    # them on. A Mac that already starts macOS 27 with its own setting keeps that setting: a Mac Pro 6,1 starts with
+    # the board ID patch on, and a renewal must not change how a working Mac starts.
+    bp=0
+    while plutil -extract "Booter.Patch.$bp" xml1 -o - "$SCR/OC/config.plist" >/dev/null 2>&1; do
+      bc=$(pex "Booter.Patch.$bp.Comment" "$SCR/OC/config.plist") || bc=""
+      case "$bc" in *"Skip Board ID"*|*SkipLogo*)
+        op=0; own=""
+        while plutil -extract "Booter.Patch.$op" xml1 -o - "$EFI/OC/config.plist" >/dev/null 2>&1; do
+          [ "$(pex "Booter.Patch.$op.Comment" "$EFI/OC/config.plist")" = "$bc" ] && { own=$(pex "Booter.Patch.$op.Enabled" "$EFI/OC/config.plist"); break; }
+          op=$((op + 1))
+        done
+        case "$own" in true|false)
+          if [ "$(pex "Booter.Patch.$bp.Enabled" "$SCR/OC/config.plist")" != "$own" ]; then
+            plutil -replace "Booter.Patch.$bp.Enabled" -bool "$own" "$SCR/OC/config.plist" || { rm -rf "$SCR"; stop "could not keep this Mac's boot loader patch '$bc'. EFI/OC is unchanged"; }
+            note "kept this Mac's own setting of the boot loader patch '$bc' ($own)"
+          fi;;
+        esac;;
+      esac
+      bp=$((bp + 1))
+    done
   fi
   mv "$EFI/OC" "$EFI/$RENEWED" || { rm -rf "$SCR"; stop "could not set the startup files in use aside. Nothing was changed"; }
   mv "$SCR/OC" "$EFI/OC" || { mv "$EFI/$RENEWED" "$EFI/OC"; rm -rf "$SCR"; stop "the new startup files could not be put in place; the ones in use are back"; }
@@ -1926,14 +2073,27 @@ local)
   /usr/bin/env ${A2XBOARD:+A2X_BOARD=$A2XBOARD} /bin/bash "$SPAY/$sinst" --payload "$SPAY" --dry-run || stop "the v3 system installer refused its dry run. Nothing was changed"
   step "Checking the macOS 27 driver install (dry run)"
   tree_trusted "$KIT" || stop "the private copy of the v3 kit changed. Nothing was changed"
-  /bin/bash "$PAY/$inst" --payload "$PAY" --dry-run || stop "the v3 driver installer refused its dry run. Nothing was changed"
+  # The package for Apple's own drivers names its volumes and the startup partition (it is written for the finish
+  # step, where macOS 27 is not the running system); on macOS 27 itself both volumes are the running system.
+  DARGS=(); [ "$dkey" = driver_apple ] && DARGS=(--system / --data / --esp "$ROOT")
+  GG_EFIKIND=$(machine_kind) /bin/bash "$PAY/$inst" --payload "$PAY" ${DARGS[@]+"${DARGS[@]}"} --dry-run || stop "the v3 driver installer refused its dry run. Nothing was changed"
   [ $CONFIRM = 1 ] || { ok "both installers passed their dry runs. Nothing was changed"; echo "RESULT ok"; exit 0; }
   step "Installing the macOS 27 system package"
   tree_trusted "$KIT" || stop "the private copy of the v3 kit changed. Nothing was changed"
   /usr/bin/env ${A2XBOARD:+A2X_BOARD=$A2XBOARD} /bin/bash "$SPAY/$sinst" --payload "$SPAY" --apply || stop "the v3 system installer stopped; see its lines above. The driver was not installed"
+  # Apple's drivers are linked against the kernel collections macOS 27 has. A Mac set up by an older kit can still have
+  # that kit's pair (the Mac Pro had Beta 3's, whose system collection does not match its boot collection: kmutil
+  # refused the link), and finish, which refreshes them, runs from Tahoe. So here too the pair is made this kit's
+  # first; it takes effect at the restart this step ends with. The PC package swaps its own pair.
+  if [ "$dkey" = driver_apple ]; then
+    SYS=/; SYSID=$(vfield "$("$DISKUTIL" info -plist / 2>/dev/null)" DeviceIdentifier)
+    mount | grep -q ' on / (.*read-only' && /sbin/mount -uw / 2>/dev/null
+    mount | grep -q ' on / (.*read-only' && stop "the system volume could not be made writable. The system package is installed; the driver is not"
+    kc_refresh || stop "$WHY. The system package is installed; the driver is not"
+  fi
   step "Installing the macOS 27 driver"
   tree_trusted "$KIT" || stop "the private copy of the v3 kit changed. The system package is installed; the driver is not"
-  /bin/bash "$PAY/$inst" --payload "$PAY" --apply || stop "the v3 driver installer stopped; see its lines above"
+  GG_EFIKIND=$(machine_kind) /bin/bash "$PAY/$inst" --payload "$PAY" ${DARGS[@]+"${DARGS[@]}"} --apply || stop "the v3 driver installer stopped; see its lines above"
   ok "the macOS 27 system package and driver are set up. Restart to finish"
   echo "RESULT ok"; exit 0;;
 esac

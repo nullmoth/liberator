@@ -1,5 +1,5 @@
 """Windows refusing to start PowerShell ("[WinError 5] Access is denied" in CreateProcess, security software) is retried
-once, and if it persists the STOP names the cause instead of a raw PermissionError (2.0.4 write logs, 10-16)."""
+once, and if it persists the STOP names the cause instead of a raw PermissionError (2.0.4 write logs)."""
 import subprocess
 import unittest
 from unittest.mock import patch

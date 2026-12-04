@@ -41,7 +41,7 @@ extern int a2x_fullguest_on(void);                 /* guest_sys.c */
 extern void a2x_guest_svc(a64 *s);
 extern __thread unsigned long a2x_guest_tsd;
 extern FILE *a2x_errf(void);
-/* 11-04 native C++ exceptions reach the guest's catch blocks (a64_eh.c, eh_guard.ll) */
+/* native C++ exceptions reach the guest's catch blocks (a64_eh.c, eh_guard.ll) */
 extern int __arm2x86_eh_guard(void *fn, unsigned long *out, unsigned long a, unsigned long b, unsigned long c,
                               unsigned long d, unsigned long e);
 extern void a2x_eh_push(const a64 *); extern void a2x_eh_pop(const a64 *);
@@ -84,7 +84,7 @@ __thread const a64 *a64_cur_state;      /* the registers a crash report needs to
    otherwise hang the app with no line in the log saying where. */
 #define A64_MAX_STEPS 400000000ULL
 
-/* 10-26 OVERRIDABLE ONLY SO THE REFUSAL CAN BE PROVEN IN THE NEGATIVE DIRECTION. A guard that no test
+/* OVERRIDABLE ONLY SO THE REFUSAL CAN BE PROVEN IN THE NEGATIVE DIRECTION. A guard that no test
    can make fire has not been measured, and 400,000,000 steps is not reachable in a certifier run — the old
    negative arm forced a function that calls native code and asserted RT_LEFT_IMAGE, which stopped firing the
    moment the interpreter could make native calls (interp/host_facts.c), i.e. it tested a missing capability
@@ -103,20 +103,20 @@ static unsigned long long a64_max_steps(void) {
     return v;
 }
 
-/* 10-27 x6/x7 ARGUMENT LIVENESS, BY SHADOW COMPARE. arm64 has eight integer argument registers and
+/* x6/x7 ARGUMENT LIVENESS, BY SHADOW COMPARE. arm64 has eight integer argument registers and
       x86-64 has six, so arm64's 7th and 8th register arguments belong in the first two stack slots of an
       x86 call — but only when they ARE arguments. A stack argument also appears when the FLOAT pool runs
-      out, and then inserting them shifts every stack argument by two slots. Measured 10-27, 3 runs per app
+      out, and then inserting them shifts every stack argument by two slots. Measured, 3 runs per app
       per host, deterministic both ways: always-insert gives Image Playground 3/3 and Automator 1/3; never-
       insert gives Automator 3/3 and Image Playground 0/3.
     x0-x7 are CALLER-SAVED on arm64, so a value in x6 the guest has not written since the last call
       boundary cannot be an argument to this call. That is the discriminator, and it needs no signature.
-    DO NOT IMPLEMENT THIS BY POISONING THE REGISTERS. Tried 10-27: Automator 3/3 -> 0/3, Console 2/3 ->
+    DO NOT IMPLEMENT THIS BY POISONING THE REGISTERS. Tried: Automator 3/3 -> 0/3, Console 2/3 ->
       0/3. A sentinel in a register the guest can still read is a change to the program, not a measurement
       of it. These shadows are invisible to the guest. */
 static inline void a64_mark_argregs(unsigned long *s6, unsigned long *s7, a64 *st) {
     *s6 = st->x[6]; *s7 = st->x[7];
-    /* THE VALUE SHADOW ABOVE MISREADS A REWRITE OF THE SAME VALUE AS "NEVER WRITTEN". MEASURED 10-27 on
+    /* THE VALUE SHADOW ABOVE MISREADS A REWRITE OF THE SAME VALUE AS "NEVER WRITTEN". MEASURED on
           Calculator: the guest keeps one witness table in x6 and re-copies it before every call, so at
           SwiftUI.PickerOption.init the shadow equalled x6, nint came out 6, the 7th argument was dropped and
           the callee compared a NULL witness table in swift::MetadataCacheKey::areWitnessTablesEqual.
@@ -232,7 +232,7 @@ static void a2x_slots_init(void) {
       const char *cm = getenv("ARM2X86_SLOTS_CHECK_MEM"); if (cm) slot_check_mem = strtoull(cm, 0, 16); }
     __atomic_store_n(&a2x_slots_on, on, __ATOMIC_RELEASE);
 }
-/* MEASURED 11-16 on 27: with every image refused, asking the slots on each interpreter step cost 25% (awk 7.7 s ->
+/* MEASURED on 27: with every image refused, asking the slots on each interpreter step cost 25% (awk 7.7 s ->
       9.9 s). The interpreter runs only what the slots hand back, and most of that is outside every converted image
       (import stubs, code nobody noted), so the common answer must cost one load and two compares: the span of every
       noted code section (nothing outside it can ever be converted), and the switch a refusal throws. A refusal means
@@ -351,7 +351,7 @@ static pthread_mutex_t g_doorm = PTHREAD_MUTEX_INITIALIZER;
    slot is put back as it came in"). A thrown error is a heap box, never an address on the native stack; that is
    what a callee which did not preserve r12 (an async suspend/resume point, a coroutine switch) leaves behind.
    ARM2X86_TRACE_X21=1 prints every call whose r12 came back different, with the verdict. */
-/* 11-05 r14k: the large stack a deep chain moves to; see __arm2x86_interp_run. Read by the swifterror test below. */
+/* r14k: the large stack a deep chain moves to; see __arm2x86_interp_run. Read by the swifterror test below. */
 static __thread unsigned long a2x_bs_lo, a2x_bs_hi, a2x_th_lo;
 static int a64_on_native_stack(unsigned long a) {
     if (a2x_bs_lo && a >= a2x_bs_lo && a < a2x_bs_hi) return 1;
@@ -423,7 +423,7 @@ static void door_get(unsigned long tgt, struct a64_door *out) {
 }
 
 /* xs: x0..x30 then sp (32 slots). vs: v0..v31 (32 x 16 bytes). Both are the IR entry's own allocas. */
-/* 11-05 r14k: A DEEP NATIVE-TO-GUEST CHAIN OVERFLOWED A WORKER STACK AND THE PROCESS VANISHED WITH NO REPORT.
+/* r14k: A DEEP NATIVE-TO-GUEST CHAIN OVERFLOWED A WORKER STACK AND THE PROCESS VANISHED WITH NO REPORT.
       A native call into a guest function nests a signal frame and an interpreter run on the caller's own stack, about 7 KB per
       level against what the same arm64 frames would cost. Worker threads have 512 KB. Measured: WallpaperAgent logged LOW-STACK
       91,784 bytes left at fault depth 60 and launchd restarted it at once with no fault block (no stack left to report on); the
@@ -452,13 +452,13 @@ static void a2x_bs_free(void *p) {
     munmap(p, A2X_BS_LEN);
 }
 static void a2x_bs_key_make(void) { (void)pthread_key_create(&a2x_bs_key, a2x_bs_free); }
-/* C6 11-06 A GUEST brk / udf IS THE PROGRAM'S OWN ASSERT, AND IT MUST DIE THE WAY IT DIES ON arm64.
+/* C6 A GUEST brk / udf IS THE PROGRAM'S OWN ASSERT, AND IT MUST DIE THE WAY IT DIES ON arm64.
       The interpreter returned RT_TRAP and every caller made up its own ending: the main entry exited 7 (watchdogd's
       os_crash, offline), the callback slot and the ObjC method door called abort() (134), and a native->guest call
       recovered in the fault handler fell back to reporting the ORIGINAL native fault — mds on the 27.2 box: "SIGBUS at
       guest pc 0x0, faulting address 0x100014ff8 ... A DIFFERENT THREAD", read as a missing libxpc trampoline, when the
       block had run 124 instructions and reached MDSAssert's brk #1 at 0x100015194 (listener got "Connection invalid").
-    arm64 truth, measured natively on the mini (c6/xl oracle): brk -> SIGTRAP (rc 133); udf is SIGILL (132). One
+    arm64 truth, measured natively on an M4 (c6/xl oracle): brk -> SIGTRAP (rc 133); udf is SIGILL (132). One
       line names the guest pc, insn and registers; then the signal goes to its default action, as on the real chip.
     HLT (also A64_BRK in the decoder) keeps the old RT_TRAP path. */
 #include <signal.h>
@@ -621,7 +621,7 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
                   fclose(sf); }
     }
     const long long tsteps_l = tsteps;
-    /* 10-31 THE DECODE CACHE (a64_cache.c). A hit skips the text-range check, the seal lookup, the fetch, the
+    /* THE DECODE CACHE (a64_cache.c). A hit skips the text-range check, the seal lookup, the fetch, the
           op0 table and the group's decode: one index, one compare, one call into the same exec a64_step would run.
  an entry exists only for a pc that passed the text check when it was filled, and the text only grows;
  a fault inside a cached instruction still names it exactly: s.pc is that instruction's address until its
@@ -630,7 +630,7 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
  after every return from native code (repub) the state is re-published and the epoch re-read, so a code
             change made while we were out (a late image load, a guest IC IVAU) orphans every older entry.
         ARM2X86_NO_ICACHE=1 runs the old path (the A/B switch and the kill switch), and so does the step trace. */
-    /* 11-01 ARM2X86_INTERP_WATCH="pc,pc,..." (or /usr/libexec/a2x/watch = "progname pc pc ...", for a
+    /* ARM2X86_INTERP_WATCH="pc,pc,..." (or /usr/libexec/a2x/watch = "progname pc pc ...", for a
           launchd child) prints x0/x1/errno each time one of those guest pcs is about to run — put the pc just
           after a `bl` to read what the call returned. Up to 16 pcs, 64 lines a process; off = one branch. */
     static int nwatch = -1;
@@ -699,7 +699,7 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
 #endif
         if (ct) {
             if (__builtin_expect(repub, 0)) {
-                /* MEASURED 10-31: re-reading the epoch through a64c_epoch() (a call and two TLS reads) after EVERY
+                /* MEASURED: re-reading the epoch through a64c_epoch() (a call and two TLS reads) after EVERY
                       native return cost msg +18%, strlen +13% under Rosetta. The generation is one global load; the
                       epoch only needs re-reading when it moved (a nested run moves this thread's epoch only then). */
                 a64_cur_state = &s;
@@ -794,7 +794,7 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
                 /* THE TARGET IS NATIVE. A `bl` into native code returns here and carries on; a `b` or
                       `br x16` is a TAIL call — an import stub is exactly that — so its result is this
                       frame's result and we return to whatever x30 held. */
-                /* C1 11-06 native target 0 through an import stub: x17 holds the slot (arm64e stub shape). host.c
+                /* C1 native target 0 through an import stub: x17 holds the slot (arm64e stub shape). host.c
                       names it and exits 69 if the binder left that slot empty; otherwise this returns and the call faults
                       as before. */
                 if (!s.pc) { extern void a2x_missing_import_called(unsigned long, unsigned long); a2x_missing_import_called(s.x[17], ipc); }
@@ -862,7 +862,7 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
                 if (imp_plan || dd.rf) {
                     unsigned long *rf = (unsigned long *)__arm2x86_rf;
                     for (int k = 0; k <= 8; k++) rf[k] = s.x[k];
-                    /* 10-27 THE SIDE CHANNEL: all 31 integer registers, not the 9 the 208-byte register
+                    /* THE SIDE CHANNEL: all 31 integer registers, not the 9 the 208-byte register
                           file can hold. The register-specialised retain/release helpers (_objc_retain_x19,
                           _swift_release_x28, ...) take their object in a CALLEE-SAVED register, which x0..x8
                           cannot express at all — the per-app lifter moves it for them and the interpreter
@@ -882,7 +882,7 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
                           either in the PAIR x0:x1 (up to 16 bytes) or as an HFA in v0-v3 — and this read
                           back only x0 and v0, so three quarters of every struct return was whatever the
                           caller's registers already held.
-                        MEASURED 10-26: NSInsetRect({11,22,33,44}, 1, 2) came back 12 22 33 44. The x WAS
+                        MEASURED: NSInsetRect({11,22,33,44}, 1, 2) came back 12 22 33 44. The x WAS
                           inset correctly, which is the tell — the handler ran and was right, and then y, w
                           and h arrived as the guest's own untouched input. Seen from the other end, every
                           objc_msgSend returning NSRect/CGRect/CGSize/NSRange loses its last three fields:
@@ -944,7 +944,7 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
                 /* A NATIVE SWIFT FUNCTION NEEDS THE OTHER DOOR. swiftcc keeps `self` in arm64 x20 but in
                       x86 r13, the error in x21 but r12, the async context in x22 but r14 — so the C door,
                       which carries only x0-x7/v0-v7, hands a Swift method garbage for `self`. Measured
-                      10-26: every remaining crash with a nameable callee was a $s-mangled symbol.
+                      every remaining crash with a nameable callee was a $s-mangled symbol.
                     The TEST IS THE MANGLING, which is exact rather than heuristic: Swift 5 mangles every
                       swiftcc symbol as `$s...` (`_$s...` in the symbol table), and nothing else does. A
                       C-convention helper that merely lives in a Swift library — __swift_memcpy40_8,
@@ -1005,7 +1005,7 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
                             call_sp = s.sp + (8 - nf) * sizeof(unsigned long);
                         }
                     }
-                    /* 11-01 x8 becomes rdi and every integer argument moves up one register */
+                    /* x8 becomes rdi and every integer argument moves up one register */
                     if (dd.sret) { for (int j = 7; j > 0; j--) xs2[j] = xs2[j - 1]; xs2[0] = s.x[8]; }
                     __arm_sp = call_sp;
                     unsigned long nceo = 0;

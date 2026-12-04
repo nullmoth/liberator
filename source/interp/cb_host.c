@@ -35,7 +35,7 @@ unsigned long __arm2x86_cb(unsigned long fn) {
     if (!fn || !__arm_text_base || fn < __arm_text_base || fn >= __arm_text_base + __arm_text_size) return fn;
     const unsigned long mask = 2UL * CB_SLOTS - 1;
     const unsigned long h0 = ((fn >> 2) * 0x9E3779B97F4A7C15UL) >> 20 & mask;
-    /* 10-31 THE HIT TAKES NO LOCK. Every block an ObjC send hands to native code comes through here, and it took
+    /* THE HIT TAKES NO LOCK. Every block an ObjC send hands to native code comes through here, and it took
           a process-wide mutex even when the slot already existed, serialising every thread that passes blocks.
           A slot is published in this order under the lock: cb_fn[i] first, then cb_tab[h] = i + 1 with RELEASE; a
           reader that sees cb_tab[h] with ACQUIRE therefore sees cb_fn[i]. Entries are never removed or moved, so a
@@ -136,7 +136,7 @@ struct cb_ret __arm2x86_cb_door(unsigned long a0, unsigned long a1, unsigned lon
     __arm2x86_ensure_stack();
     xs[31] = __arm_sp;
 
-    /* 11-01 RESTORE THE PUBLISHED SP. The guest's native calls leave __arm_sp at their call site, inside a frame
+    /* RESTORE THE PUBLISHED SP. The guest's native calls leave __arm_sp at their call site, inside a frame
           that is gone once the guest returns; without the restore every later entry on this thread starts lower,
           and stock 27 launchd walked off its 8 MB guest stack after ~4 min (SIGSEGV just below the stack, panic). */
     unsigned long a2x_sp0 = __arm_sp;

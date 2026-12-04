@@ -69,7 +69,7 @@ def download(url, digest, destination):
             with get(url) as response, open(partial, 'wb') as output:
                 shutil.copyfileobj(response, output)
         except (urllib.error.URLError, OSError) as failure:
-            # GitHub's download servers can fail while its API still answers (11-08: 503 for hours). A NullMoth
+            # GitHub's download servers can fail while its API still answers (503 for hours). A NullMoth
             # driver release file is then fetched from the site's copy; the digest above still decides.
             mirror = mirror_of(url)
             if not mirror or (isinstance(failure, urllib.error.HTTPError) and failure.code < 500 and failure.code != 429):

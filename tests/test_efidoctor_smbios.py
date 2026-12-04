@@ -1,5 +1,5 @@
 """The EFI checker names an SMBIOS model Apple's installer refuses ('This version of Mac OS X is not supported on this
-platform!', stick logs 10-10: Mac-F42386C8 on macOS 15, iMacPro1,1 on macOS 26) - as a note, since 1401 also plans
+platform!', stick logs: Mac-F42386C8 on macOS 15, iMacPro1,1 on macOS 26) - as a note, since 1401 also plans
 older macOS for older PCs."""
 import unittest
 

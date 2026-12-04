@@ -1,6 +1,6 @@
 """Community drivers (p1401/community.py): each is added only for hardware its Info.plist matches, only for a macOS its
 author built it for, and - when it can cost the network, power or boot - only when the user opted in. Every pinned file
-is licensed for 1401 and recorded in the mirror rules (10-22)."""
+is licensed for 1401 and recorded in the mirror rules."""
 import copy
 import hashlib
 import io
@@ -81,6 +81,22 @@ class Choice(unittest.TestCase):
         add, _ = community.chosen(machine(USB_Controllers=["1022-151E"]), TAHOE, experimental=True)
         self.assertEqual(names(add), ["XhciNudge"])
         self.assertEqual(community.chosen(machine(USB_Controllers=["1022-151E"]), TAHOE, False)[0], [])
+
+    def test_an_amd_processor_gets_intelmklfixup_only_with_the_opt_in(self):
+        report = machine()
+        report["CPU"]["Manufacturer"] = "AMD"
+        add, said = community.chosen(report, TAHOE, experimental=False)
+        self.assertEqual(add, [])
+        self.assertTrue(any("IntelMKLFixup" in s and "NOT in this build" in s for s in said), said)
+        for macos in (SEQUOIA, TAHOE):
+            add, _ = community.chosen(report, macos, experimental=True)
+            self.assertEqual(names(add), ["IntelMKLFixup"])
+
+    def test_an_intel_processor_never_gets_intelmklfixup(self):
+        report = machine()
+        report["CPU"]["Manufacturer"] = "Intel"
+        self.assertEqual(community.chosen(report, TAHOE, experimental=True)[0], [])
+        self.assertEqual(community.chosen(machine(), TAHOE, experimental=True)[0], [])    # no vendor in the scan: not added
 
 
 class Pins(unittest.TestCase):

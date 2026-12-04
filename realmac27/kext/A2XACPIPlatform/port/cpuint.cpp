@@ -309,7 +309,12 @@ static thread_call_t gA2XKickCall;
 static UInt32 gA2XKickVec[8], gA2XKickApic[8];
 static volatile UInt32 gA2XKickN;
 static volatile UInt64 gA2XKicks[8];
-static UInt32 gA2XKickUS = 1000;
+// Off unless a2x_gpukick=<microseconds> asks for it. The kick calls the display driver's interrupt handler without
+// a real event. After the driver re-enables a card's event ring, the card's memory copy of the write position still
+// holds the old value; a handler call at that moment consumes stale entries and leaves the read position ahead of
+// the card's write position, and the card then interrupts without end (about 70,000 a second on one processor).
+// Display interrupts are delivered normally, so the kick is only a diagnostic.
+static UInt32 gA2XKickUS = 0;
 #include <IOKit/pci/IOPCIDevice.h>
 static UInt32 gA2XKickTick;
 // Thread context (the kick's own thread call): every display function with MSI enabled, its vector and destination.

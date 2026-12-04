@@ -74,7 +74,8 @@ collection); `kmutil load` of a third-party kext is not available on 27 on this 
   AMDShared.bundle/Contents/PlugIns/libAMDIL902.dylib (addlc.py adds it; the binary is re-signed ad hoc; the original
   is kept). Offsets are for one exact libAMDIL902 build (18,187,216 bytes); the hook refuses to install if the
   prologue differs.
-- RenderBox runs on its CPU renderer: `launchctl setenv RB_DISABLE_GPU 1` from a LaunchDaemon and a LaunchAgent
+- (Superseded once amdil_rtfix is installed: the GPU path then draws icons, menu bar and Dock correctly, and the CPU
+  renderer below leaves the menu bar empty and widgets speckled. Kept for the record.) RenderBox ran on its CPU renderer: `launchctl setenv RB_DISABLE_GPU 1` from a LaunchDaemon and a LaunchAgent
   (config/). Reason: 27's RenderBox does its blending in the shader with framebuffer fetch (render targets read as
   fragment inputs), which this GPU does not have, so on the GPU path every icon composites to transparent and
   IconServices shows placeholders. Proven by measurement: pipelines build, command buffers complete, draws run,
@@ -95,7 +96,7 @@ collection); `kmutil load` of a third-party kext is not available on 27 on this 
    NMXAudio> -x -b <each bundle id> -A <out>` and place it as 27's /Library/KernelCollections/
    AuxiliaryKernelExtensions.kc (root:wheel 644). tools/link-aux-kc.sh is the working version. This step must run
    on Tahoe: 27's own kmutil refuses this boot/system collection pair, and kmutil skips kexts not owned by root.
-6. Install the two RB_DISABLE_GPU plists (config/).
+6. Do not install the RB_DISABLE_GPU plists (config/) once amdil_rtfix is in: the GPU path then draws correctly and the CPU renderer leaves the menu bar empty.
 7. Make the default audio output the internal one (tools/audsel.c sets it; macOS otherwise picks an HDMI output).
 8. Restart into 27 once (bless --nextonly from Tahoe); Tahoe stays the default.
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Two OpenCore partitions and no serial match: the one whose config sets exactly this boot's boot-args and model is the
-one that started the Mac (user reports 10-10: "startup partition could not be confirmed" with disk0s1 + disk2s1).
+one that started the Mac (user reports: "startup partition could not be confirmed" with disk0s1 + disk2s1).
 Runs the setup's real step against stub nvram/sysctl and two fake partitions, in both directions."""
 import os
 import pathlib
@@ -10,7 +10,7 @@ import tempfile
 import unittest
 
 SETUP = pathlib.Path(__file__).resolve().parents[1] / "Resources/nullmoth-setup.sh"
-START = "    # Still two or more (user reports 10-10"
+START = "    # Still two or more (user reports,"
 END = '    if [ "$BOOT_BOUND" != 1 ]; then\n      for d in $found; do echo "NOTE candidate $d"; done'
 LIVE = "-v keepsyms=1 nvfb=1 nvaccel=1"
 

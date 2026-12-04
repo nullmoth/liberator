@@ -1,4 +1,4 @@
-"""A stick that re-mounts under the open recovery image does not end the download (1.5.0 log 10-10: PermissionError
+"""A stick that re-mounts under the open recovery image does not end the download (1.5.0 log: PermissionError
 [Errno 13] on the image write right after Windows took the stick offline and back)."""
 import os
 import tempfile

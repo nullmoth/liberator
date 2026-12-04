@@ -293,7 +293,7 @@ enum EfiRules {
     }
 
     /// One plain line per failed expectation: where it is, what it is now, what it must be. A rule's steps say how in
-    /// general; this says which value on this Mac (10-26: "it doesn't tell you which boot-args need removed").
+    /// general; this says which value on this Mac ("it doesn't tell you which boot-args need removed").
     static func describe(_ cfg: NSDictionary, _ p: [String: Any]) -> String {
         let path = { (s: String) in s.replacingOccurrences(of: ".", with: " > ") }
         if let any = p["any"] as? [[String: Any]] { return any.map { describe(cfg, $0) }.joined(separator: " or ") }

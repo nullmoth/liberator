@@ -111,7 +111,7 @@ class Resume(unittest.TestCase):
         self.assertLessEqual(len(calls), apple.RESUMES_WINDOWED + 1)
 
     def test_a_stick_that_refuses_the_image_file_reports_that_not_an_unbound_handle(self):
-        # 1.9.0 (10-10): "UnboundLocalError: cannot access local variable 'fh'" hid why the file could not be created
+        # 1.9.0: "UnboundLocalError: cannot access local variable 'fh'" hid why the file could not be created
         with tempfile.TemporaryDirectory() as t, patch.object(apple, "fetch_chunklist", lambda i: b"cl"), \
                 patch.object(apple, "parse_chunklist", lambda d: LIST), \
                 patch.object(apple, "_asset", lambda *a, **k: Stream(IMAGE)):
@@ -124,7 +124,7 @@ class Resume(unittest.TestCase):
                 apple.download(INFO, t)
 
     def test_a_stalled_download_says_what_each_connection_did_and_what_to_do(self):
-        # 1.9.0 logs (15 writes, 10-10): the STOP line named only the first drop, so the resumes' behaviour was unknowable
+        # 1.9.0 logs (15 writes): the STOP line named only the first drop, so the resumes' behaviour was unknowable
         opens = [lambda e: Stream(IMAGE, drop_after=10)] + [lambda e: Stream(b"", status=206, content_range=f"bytes 10-{len(IMAGE)-1}/{len(IMAGE)}")] * 40
         with patch.object(apple, "_refresh", lambda info: None):
             got, calls, err = self.run_download(opens)
@@ -183,7 +183,7 @@ class Resume(unittest.TestCase):
 
 
 class ExpiredToken(unittest.TestCase):
-    """1.13 write log NM-QFQE7G16: oscdn answered 403 when the next window opened, because the image token ran out."""
+    """1.13 write log: oscdn answered 403 when the next window opened, because the image token ran out."""
     def forbidden(self, url):
         return apple.AppleError(f"{url}: HTTPError: HTTP Error 403: Forbidden")
 
@@ -210,7 +210,7 @@ class ExpiredToken(unittest.TestCase):
                 apple._resume(info, 100, 10, delay=0)
 
     def test_a_fresh_token_refused_again_stops_naming_the_network(self):
-        # 1.15 write log 10-14: the stop was the bare 403, with no word on the retry or what to change
+        # 1.15 write log: the stop was the bare 403, with no word on the retry or what to change
         info, seen = dict(INFO), []
         def asset(url, token, extra=None):
             seen.append(token)

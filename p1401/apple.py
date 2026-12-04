@@ -48,14 +48,24 @@ TARGETS = {
     19: ("macOS 10.15 Catalina", "Mac-00BE6ED71E35EB86"),
     18: ("macOS 10.14 Mojave", "Mac-7BA5B2D9E42DDD94"),
     17: ("macOS 10.13 High Sierra", "Mac-7BA5B2D9E42DDD94"),
+    # Older releases (experimental targets). Board-ids and board serials are the ones in OpenCore's own
+    # macrecovery list (Utilities/macrecovery/recovery_urls.txt). Mac OS X 10.6 has no recovery image at Apple.
+    16: ("macOS 10.12 Sierra", "Mac-77F17D7DA9285301"),
+    15: ("OS X 10.11 El Capitan", "Mac-FFE5EF870D7BA81A"),
+    14: ("OS X 10.10 Yosemite", "Mac-E43C1C25D4880AD6"),
+    13: ("OS X 10.9 Mavericks", "Mac-F60DEB81FF30ACF6"),
+    12: ("OS X 10.8 Mountain Lion", "Mac-7DF2A3B5E5D671ED"),
+    11: ("Mac OS X 10.7 Lion", "Mac-2E6FAB96566FE58C"),
 }
-MAJOR = {25: "26", 24: "15", 23: "14", 22: "13", 21: "12", 20: "11", 19: "10.15", 18: "10.14", 17: "10.13"}
+MAJOR = {25: "26", 24: "15", 23: "14", 22: "13", 21: "12", 20: "11", 19: "10.15", 18: "10.14", 17: "10.13",
+         16: "10.12", 15: "10.11", 14: "10.10", 13: "10.9", 12: "10.8", 11: "10.7"}
 # Before Catalina the generic MLB returns that board's newest OS, not the one asked for: Apple picks the image from a
 # real board serial with os=default (Dortania's macrecovery commands). WAS missing: 18 High Sierra builds in two days
 # (Maxwell/Pascal cards) stopped at "no recovery target for Darwin 17".
-OLD_MLB = {18: "00000000000KXPG00", 17: "00000000000J80300"}
+OLD_MLB = {18: "00000000000KXPG00", 17: "00000000000J80300", 16: "00000000000J0DX00", 15: "00000000000GQRX00",
+           14: "00000000000GDVW00", 13: "00000000000FNN100", 12: "00000000000F65100", 11: "00000000000F25Y00"}
 
-# From macrecovery.py (zhangyoufu, gist MCJack123/943eaca762730ca4b7ae460b731b68e7, 2021-10-08): Apple EFI ROM key 1.
+# From macrecovery.py (zhangyoufu, gist MCJack123/943eaca762730ca4b7ae460b731b68e7, 2021-): Apple EFI ROM key 1.
 APPLE_EFI_ROM_KEY_1 = int(
     "C3E748CAD9CD384329E10E25A91E43E1A762FF529ADE578C935BDDF9B13F2179D4855E6FC89E9E29CA12517D17DFA1EDCE0BEBF0EA7B461FFE"
     "61D94E2BDF72C196F89ACD3536B644064014DAE25A15DB6BB0852ECBD120916318D1CCDEA3C84C92ED743FC176D0BACA920D3FCF3158AFF731"
@@ -80,18 +90,18 @@ RECOVERY_NETWORK = (" - this network cuts the connection to Apple's recovery ser
 # stop showed only the bare 403 - not whether a fresh token had been tried, nor what to change.
 CDN_REFUSED = (" Apple's download server refused this network. Connect through a phone hotspot or a VPN, or turn off "
                "web/HTTPS scanning in your antivirus, and press Next")
-OPEN_TRIES = 6  # WAS 4: osrecovery answered 502 and timed out past 4 tries on 1.7 (10-10); 6 tries back off ~2 min in all
+OPEN_TRIES = 6  # WAS 4: osrecovery answered 502 and timed out past 4 tries on 1.7; 6 tries back off ~2 min in all
 FORBIDDEN_TRIES = 3
 # drops in a row with no new chunk verified. WAS 8 for the whole image: 78 writes in two days failed "after 8 resumed
 # connections" while every resume was still making progress, on networks that drop a long stream every few minutes.
 RESUMES = 8
 RESUMES_TOTAL = 400
-# After a network cuts the first stream, every later request asks for at most this many bytes. 1.3.0 logs (14 machines,
-# 10-09): the first connection delivered exactly 1 MiB, then every resumed "bytes=N-" request (the ~887 MB rest of the
+# After a network cuts the first stream, every later request asks for at most this many bytes. 1.3.0 logs (14 machines)
+# showed it: the first connection delivered exactly 1 MiB, then every resumed "bytes=N-" request (the ~887 MB rest of the
 # image) delivered 0 bytes - a middlebox resetting large HTTP responses. Apple's CDN serves small ranges fine (measured
-# 10-09: 206, byte-identical), so small windows get under the cap. Every chunk is still checked against the signed list.
+# 206, byte-identical), so small windows get under the cap. Every chunk is still checked against the signed list.
 WINDOW = 512 * 1024
-# Once windowed, a network may hand out nothing for minutes before letting windows through again (1.5.0 logs 10-10: one
+# Once windowed, a network may hand out nothing for minutes before letting windows through again (1.5.0 logs: one
 # write reached 8 MiB after 19 resumes, others gave up "after 9 resumed connections, 8 in a row with no progress" about
 # 2.5 minutes in). In windowed mode allow this many empty connections in a row, backing off up to WINDOW_MAX_DELAY s each
 # (about 15 minutes in all), and every REFRESH_EVERY empty connections ask osrecovery for a fresh image URL and token.
@@ -100,7 +110,7 @@ WINDOW_MAX_DELAY = 60
 REFRESH_EVERY = 4
 
 
-# 2.6.6 write logs, measured 11-02 over the raw uploads of 10-31..11-02 (780 write logs): 328 stops were
+# 2.6.6 write logs, measured over the raw uploads (780 write logs): 328 stops were
 # "HTTP Error 406: Not Acceptable" from oscdn and 11 were "HTTP Error 405: Method Not Allowed" from
 # osrecovery, and 333 of those 339 landed inside ONE UTC hour across six app
 # versions back to 1.10.0, with zero in the other 61 hours of the window. That is Apple's side failing for
@@ -152,7 +162,7 @@ def _dns_failure(e):
 
 
 def _open(url, headers, data=None, sleep=None, doh=None):
-    # Write logs 10-10 (1.6-1.9): osrecovery.apple.com failed with getaddrinfo 11001, WinError 10061 (refused) and 10054
+    # Write logs (1.6-1.9): osrecovery.apple.com failed with getaddrinfo 11001, WinError 10061 (refused) and 10054
     # (reset) on networks whose DNS is broken or poisoned. Apple's recovery service and its CDN speak plain HTTP, so the
     # same request goes to the address DNS-over-HTTPS gives, with the real Host header; the image is still Apple's and is
     # still checked chunk by chunk against Apple's signed chunklist.
@@ -161,14 +171,14 @@ def _open(url, headers, data=None, sleep=None, doh=None):
     by_name = req
     # +3: each reroute (HTTPS, DNS-over-HTTPS, back to the name) happens at most once and gets its own try. WAS
     # range(OPEN_TRIES): a reroute on the last try ended the loop and _open returned None ("'NoneType' object has no
-    # attribute 'headers'", NM-SMXYWG2M). Back-off retries are still limited by OPEN_TRIES below.
+    # attribute 'headers'"). Back-off retries are still limited by OPEN_TRIES below.
     for attempt in range(OPEN_TRIES + 3):
         try:
             return urllib.request.urlopen(req, timeout=TIMEOUT)
         except Exception as e:  # keep the URL so the UI can show what failed
             # Write logs from 1.13 (two) and 1.15: every oscdn request sent to the DNS-over-HTTPS address answered
             # "HTTP Error 400: Bad Request" on that network, while the same three edge addresses served the file with the
-            # same headers from elsewhere (measured 10-14, 200 OK each). Something on the network rejects a request
+            # same headers from elsewhere (measured, 200 OK each). Something on the network rejects a request
             # addressed by IP. In the 1.15 log DNS had worked for 99% of the image and failed once, so the name is asked
             # again before stopping.
             if (rerouted and not by_name_again and isinstance(e, urllib.error.HTTPError) and e.code == 400):
@@ -177,12 +187,12 @@ def _open(url, headers, data=None, sleep=None, doh=None):
                 req = by_name
                 (sleep or time.sleep)(2)
                 continue
-            # 1.13 write logs 10-11: one PC got "HTTP Error 502: Bad Gateway" from http://osrecovery.apple.com/ six times
+            # 1.13 write logs: one PC got "HTTP Error 502: Bad Gateway" from http://osrecovery.apple.com/ six times
             # in 17 minutes while Apple answered 200 everywhere else: a proxy on that network breaks plain HTTP. osrecovery
-            # also answers over HTTPS (measured 10-11: session, RecoveryImage and an HTTPS session cookie on HTTP all work),
+            # also answers over HTTPS (measured: session, RecoveryImage and an HTTPS session cookie on HTTP all work),
             # which such a proxy cannot touch. oscdn has no valid HTTPS certificate, so the image itself stays on HTTP and
             # is checked against Apple's signed chunklist as before. A DNS failure keeps the DNS-over-HTTPS route below.
-            # 2.6.3 write logs 10-28 (11 PCs): "HTTP Error 400: Bad Request" from osrecovery itself, the bare GET of
+            # 2.6.3 write logs (11 PCs): "HTTP Error 400: Bad Request" from osrecovery itself, the bare GET of
             # http://osrecovery.apple.com/ among them, which Apple answers 200 everywhere else. A 400 there comes from
             # something on the network rewriting plain HTTP, the same as its 403.
             # 405 and 406 join 400 and 403 here: osrecovery answered "Method Not Allowed" to the
@@ -199,7 +209,7 @@ def _open(url, headers, data=None, sleep=None, doh=None):
             # The image CDN has no HTTPS to fall back to. 1.14.2 write logs: oscdn answered "502 Bad Gateway" on every
             # try - the edge server (or a proxy in front of it) this network's DNS picked. After two 5xx in a row the
             # request goes to the address DNS-over-HTTPS gives, a different edge; Apple's signed chunklist still checks it.
-            # 406 is in this set for the 11-01 09:00 hour: oscdn answered "Not Acceptable" to 328 chunklist
+            # 406 is in this set for the hour: oscdn answered "Not Acceptable" to 328 chunklist
             # requests, which is an answer from one edge and not a broken connection, so another edge is
             # exactly what is worth trying. Apple's signed chunklist still checks whatever any edge serves.
             edge_5xx = (isinstance(e, urllib.error.HTTPError) and e.code in (406, 502, 503, 504) and attempt >= 1
@@ -224,10 +234,10 @@ def _open(url, headers, data=None, sleep=None, doh=None):
             # wording below: 9 of the 11 "HTTP Error 405" stops were in the same Apple-side hour as the 406s.
             answered_4xx = isinstance(e, urllib.error.HTTPError) and e.code in RETRY_STATUS and e.code < 500
             advice = RECOVERY_NETWORK if urlparse(url).hostname == "osrecovery.apple.com" and not answered_4xx and (_transient(e) or (isinstance(e, urllib.error.HTTPError) and e.code == 400)) else ""
-            # 2.0.2 write logs 10-15 (3 PCs): oscdn reset the chunklist request on every try, at the DNS-over-HTTPS edge
+            # 2.0.2 write logs (3 PCs): oscdn reset the chunklist request on every try, at the DNS-over-HTTPS edge
             # too (WinError 10054), and the stop said only "ConnectionResetError" with nothing to do about it.
             # An HTTP status is an ANSWER, not a cut connection, and must not be described as one. 328 stops
-            # in the 11-01 09:00 hour read "HTTP Error 406: Not Acceptable" and a bare URL: nothing told the
+            # in the hour read "HTTP Error 406: Not Acceptable" and a bare URL: nothing told the
             # user that 1401 had tried for two minutes, that their stick was untouched, or that waiting is
             # the thing to do. Apple's own servers answered this way to every version at once, so the advice
             # is to wait and try again - not to go hunting through an antivirus that was never the cause.
@@ -337,7 +347,7 @@ def unwrap_chunklist(data, limit=1 << 20):
 
 
 def fetch_chunklist(info):
-    # 2.6.5 write logs NM-M4GJC038, NM-P2K5TB61, NM-1W7TC6BA (one PC, 10-31): oscdn answered 403 to the chunklist and the
+    # 2.6.5 write logs (one PC): oscdn answered 403 to the chunklist and the
     # stop was the bare "HTTP Error 403: Forbidden" - the image request already gets one fresh token on a 403, the
     # chunklist did not, and the stop said nothing about what to change.
     fetch = lambda: _asset(info["chunklist_url"], info["chunklist_token"])  # noqa: E731
@@ -351,7 +361,7 @@ def fetch_chunklist(info):
 
 
 def _not_a_web_page(data):
-    """A chunklist that is an HTML page was not sent by Apple: 2.6.5 write log NM-M3T3QXFK stopped on "not an Apple
+    """A chunklist that is an HTML page was not sent by Apple: 2.6.5 write log stopped on "not an Apple
     chunklist (magic=b'<!DO' ...)", which named neither the page nor what to do. A network that answers plain HTTP with
     its own page (a hotel or school sign-in page, a web filter, a proxy login) does that. The page title is shown so the
     user and the report can tell which; parse_chunklist would refuse it anyway."""
@@ -374,7 +384,7 @@ def _gave_up(e, resumes, stalled, got, total, seconds, trail):
 
     WAS: "Something on this network cuts Apple's download: turn off web/HTTP scanning in your antivirus,
     or connect through a phone hotspot or a VPN, and press Next." That asserted the cause, and the
-    measurement of 11-02 (the 100 resume give-ups in the raw write logs of 10-31..11-02) says we do not
+    measurement (the 100 resume give-ups in the raw write logs) says we do not
     know it. In those logs the connections that delivered nothing were not cut at all: 343 of them
     answered a well-formed HTTP 206 with Content-Length exactly 524288 - the window 1401 asked for - and
     then sent no body. A scanner cutting a stream does not answer 206 and promise a length first. Server
@@ -395,7 +405,11 @@ def _gave_up(e, resumes, stalled, got, total, seconds, trail):
             f"and Apple, or Apple's own download server: 1401 cannot tell which from here, so try the "
             f"cheaper fix first. Turn off web/HTTP scanning in your antivirus and press Next again; if it "
             f"stops here again, try a phone hotspot or a VPN; if it still stops, Apple is likely busy - "
-            f"wait an hour and press Next again. The USB stick was erased and is not a working installer "
+            f"wait an hour and press Next again. If no network here gets through, download the recovery "
+            f"image on any other computer (macrecovery from OpenCorePkg makes BaseSystem.dmg and "
+            f"BaseSystem.chunklist), copy that folder to this PC and choose \"Use a macOS recovery image I "
+            f"downloaded\": 1401 checks every part of it against Apple's signed chunklist, so it needs no "
+            f"download here. The USB stick was erased and is not a working installer "
             f"yet, so leave it plugged in and press Next rather than reusing it elsewhere. Nothing else on "
             f"this PC was changed. Last connections: {'; '.join(trail)}")
 
@@ -421,7 +435,7 @@ def preflight(info):
     small range of the image itself. Returns the chunklist bytes, which download() then reuses rather than
     asking twice.
 
-    Why this exists, measured 11-02 over the raw write logs of 10-31..11-02: of 328 stops that read
+    Why this exists, measured over the raw write logs: of 328 stops that read
     "HTTP Error 406: Not Acceptable" from oscdn, 323 came AFTER "OK erased the stick and made one FAT32
     partition". The chunklist is about a megabyte and is the first thing the download asks for, so every one
     of those users lost whatever was on their stick to learn that Apple would not serve them. Asking first
@@ -458,7 +472,7 @@ def download(info, usb_root, progress=None):
     resumes = stalled = 0
     window = 0       # 0 = ask for the rest of the image; WINDOW once the network has cut a stream
     conn_start = 0   # image offset where the current connection started
-    # What each connection did, for the STOP line. 1.9.0 logs (10-10, 15 writes): "stream ended at 1048576 ... 20 in a row
+    # What each connection did, for the STOP line. 1.9.0 logs (15 writes): "stream ended at 1048576 ... 20 in a row
     # with no progress" reported only the first drop, so nobody could tell whether the resumes got empty 206s, resets
     # or refusals.
     trail, t0 = [], time.monotonic()
@@ -473,15 +487,15 @@ def download(info, usb_root, progress=None):
         if "HTTP Error 403" not in str(e):
             raise
         r = _after_403(info, e, lambda: _asset(info["image_url"], info["image_token"]))
-    # Who answered the connection that WORKED. Measured 11-02 over the 100 resume give-ups in the raw write
-    # logs of 10-31..11-02: 49 of them recorded the headers of an empty answer (Server nginx on 48 machines,
+    # Who answered the connection that WORKED. Measured over the 100 resume give-ups in the raw write
+    # logs: 49 of them recorded the headers of an empty answer (Server nginx on 48 machines,
     # dlb/1.0.2 on 1) and 51 recorded nothing - but NO log, failed or successful, has ever recorded who
     # answers a download that works. Without that baseline it cannot be said whether "nginx" is Apple's own
     # edge or something between the PC and Apple, so the stop below must not claim either. One line here
     # makes the next support cycle able to tell them apart.
     print("OK " + _answered_by(r), flush=True)
     # WAS: fh was first bound inside the with, so a stick that refused the file made the finally raise
-    # UnboundLocalError and hid the real error (1.9.0 write log, 10-10)
+    # UnboundLocalError and hid the real error (1.9.0 write log)
     fh = None
     try:
         with _open_part(img + ".part", dest) as fh:
@@ -493,7 +507,7 @@ def download(info, usb_root, progress=None):
                         _read_into(r, part, size)
                         break
                     except MemoryError:
-                        # 1.13 (10-11, NM-XPA7EXBN): a bare "MemoryError:" at 10 %, while one chunk (~10 MB) is held
+                        # 1.13: a bare "MemoryError:" at 10 %, while one chunk (~10 MB) is held
                         # at a time. The stop now says how much memory Windows had, which tells a full PC from a
                         # 32-bit process.
                         raise AppleError("Windows ran out of memory while downloading macOS recovery (" + _memory_note()
@@ -525,8 +539,8 @@ def download(info, usb_root, progress=None):
                                                           time.monotonic() - t0, trail)) from None
                             if window and stalled > 1 and (stalled - 1) % REFRESH_EVERY == 0:
                                 _refresh(info)
-                            # Say something while this is happening. Measured 11-02 over the 100 resume
-                            # give-ups in the raw write logs of 10-31..11-02: 83 of them never printed a
+                            # Say something while this is happening. Measured over the 100 resume
+                            # give-ups in the raw write logs: 83 of them never printed a
                             # single PROGRESS line, and the recorded connections spanned a median of 1084 s
                             # (min 968 s, max 3935 s) - so for 16 to 65 minutes the window showed a bar at
                             # zero and no text at all, and users had nothing to tell them whether to wait.
@@ -705,9 +719,23 @@ def local_image(folder):
     for cl in sorted(n for n in os.listdir(folder) if n.lower().endswith(".chunklist")):
         img = os.path.join(folder, os.path.splitext(cl)[0] + ".dmg")
         if os.path.isfile(img):
-            return {"local": True, "image_path": img, "chunklist_path": os.path.join(folder, cl),
+            info = {"local": True, "image_path": img, "chunklist_path": os.path.join(folder, cl),
                     "image_url": "file:///" + os.path.basename(img), "name": "recovery image from " + folder,
                     "product": os.path.basename(img)}
+            # Checked here, before anything is erased: 3.0 found a cut-short copy only while writing (ten PCs in two
+            # days had a BaseSystem.dmg of exactly 1,048,576 bytes against 884,317,790 in its chunklist - a copy or
+            # browser download that stopped after the first MiB).
+            try:
+                with open(info["chunklist_path"], "rb") as fh:
+                    total = sum(size for size, _ in parse_chunklist(fh.read()))
+                have = os.path.getsize(img)
+            except (OSError, AppleError) as error:
+                info["problem"] = f"{os.path.basename(cl)} in {folder} cannot be read as Apple's signed chunklist ({error})"
+                return info
+            if have != total:
+                info["problem"] = (f"{os.path.basename(img)} in {folder} is incomplete: {have / 1e6:.1f} MB of the "
+                                   f"{total / 1e6:.1f} MB its chunklist lists. Copy the whole file again to use it")
+            return info
     return None
 
 
@@ -766,7 +794,7 @@ def _open_part(path, dest, tries=6, sleep=None):
 
 
 def _write_settled(fh, path, offset, buf, tries=6, sleep=time.sleep):
-    """Writes buf at offset, surviving the stick's volume blinking out under the open file: 1.5.0 log 10-10, Windows
+    """Writes buf at offset, surviving the stick's volume blinking out under the open file: 1.5.0 log, Windows
     re-mounted a just-formatted stick mid-download and the next write failed "PermissionError: [Errno 13]". The partial
     image is reopened at the same offset and the write repeated; every chunk is still hash-checked before this."""
     for attempt in range(tries):
@@ -841,7 +869,7 @@ def _resume(info, offset, window=0, delay=2):
     try:
         r = _asset(info["image_url"], info["image_token"], {"Range": rng})
     except AppleError as e:
-        # 1.13 write log 10-11 (NM-QFQE7G16): a long windowed download got "HTTP Error 403: Forbidden" from oscdn when the
+        # 1.13 write log: a long windowed download got "HTTP Error 403: Forbidden" from oscdn when the
         # next window opened - the image token had run out - and the write stopped. Ask osrecovery for a fresh URL and
         # token once and try that window again; every byte is still checked against Apple's signed chunklist.
         if "HTTP Error 403" not in str(e):
@@ -855,9 +883,9 @@ def _resume(info, offset, window=0, delay=2):
 
 
 def _empty_answer(r):
-    """What a connection that delivered no byte answered, for the STOP line. 27 write logs on 2.6.5 (10-30..31) end with
+    """What a connection that delivered no byte answered, for the STOP line. 27 write logs on 2.6.5 end with
     every windowed request answered 206 with the right Content-Range and then no body, while the same request from
-    elsewhere returns all 524288 bytes from Apple's server (measured 10-31). The headers say who answered: Apple's
+    elsewhere returns all 524288 bytes from Apple's server (measured). The headers say who answered: Apple's
     edge names itself (Server, X-Responding-Server), a proxy or scanner usually adds Via or its own Server. Never raises."""
     try:
         h = getattr(r, "headers", None)
@@ -1056,7 +1084,7 @@ def selftest():
             rows.append(f"{MAJOR[d]}:FAILED {e}")
     arm("Apple serves a recovery image for every target (Catalina -> Tahoe)", all("FAILED" not in r for r in rows), " ".join(rows))
     print(f"\n{sum(res)}/{len(res)} passed")
-    # a MemoryError while reading a chunk stops with what Windows had left, not a bare "MemoryError:" (1.13, 10-11)
+    # a MemoryError while reading a chunk stops with what Windows had left, not a bare "MemoryError:" (1.13)
     class Oom:
         headers, status = {}, 206
 

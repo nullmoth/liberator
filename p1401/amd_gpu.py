@@ -11,7 +11,7 @@ The scan records each GPU as "Device ID": "VVVV-DDDD" (PCI vendor-device, upper 
 - Pre-Polaris GCN (Tahiti..Fiji) was dropped by modern macOS; those cards get an older macOS or basic display.
 
 Every device-id range here is from the Linux amdgpu pci id tables (drivers/gpu/drm/amd/amdgpu + include/drm/drm_pciids),
-cross-checked against the AMD device IDs seen in real field uploads (support-cycle, 2026-10-14): Polaris 67EF, Cape Verde
+cross-checked against the AMD device IDs seen in real field uploads (support-cycle): Polaris 67EF, Cape Verde
 683F, Mars 6660, Navi 10 731F, Navi 14 7340, Navi 21 73BF, Navi 22 73DF, Navi 23 73EF/73FF, Navi 32 747E, Navi 33 7480,
 Navi 48 7550, and APUs 15D8/1636/1638/164E/1681/15BF/150E/13C0. First matching range wins, so narrower ASIC ranges
 that sit inside a wider one are listed first.
@@ -84,7 +84,7 @@ _APUS = {
     0x15C8: ("Phoenix 2 (RDNA 3 iGPU)", APU_RDNA),
     0x150E: ("Strix Point (RDNA 3.5 iGPU)", APU_RDNA),
     0x1586: ("Strix Halo (RDNA 3.5 iGPU)", APU_RDNA),
-    0x1900: ("Strix Halo (RDNA 3.5 iGPU)", APU_RDNA),
+    0x1900: ("Phoenix / Hawk Point (RDNA 3 iGPU)", APU_RDNA),
 }
 
 # The community RDNA 4 projects, named so the notice can point users at them. Both are source-only (no release asset to

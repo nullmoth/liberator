@@ -60,7 +60,7 @@ arm("a consent file that is a link is refused; what it names is untouched", rc =
 rc, out, have = run("no", "v3.0.0-beta.3", link="file")
 arm("a no removes a linked consent file itself, never what it names", rc == 0 and have["away"] == UNTOUCHED and not have["linked"], str(have) + out)
 
-arm("the script takes --report and --kit-tag", "--report) REPORT=${2:-}; shift;; --kit-tag) KITTAG=${2:-}; shift;;" in gg)
+arm("the script takes --report and --kit-tag", "--report) REPORT=${2:-}; shift;;" in gg and "--kit-tag) KITTAG=${2:-}; shift;;" in gg)
 arm("the choice is written right after the system package is installed",
     re.search(r'\$sinst" --payload "\$SPAY" --system "\$SYS" --data "\$DATA" --esp "\$ROOT" --apply \|\| stop [^\n]*\n  report_choice "\$DATA"\n', gg) is not None)
 arm("setup passes the answer on the finish step only, with the tag from the kit pin",

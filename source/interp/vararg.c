@@ -51,7 +51,7 @@ static const struct { const char *name; int fmt_index; } VFMT[] = {
        ~11 s in NSAppendPrintF because its tail sits on the arm stack. Format positions read from each function's own x86
        prologue, which saves the registers after the fixed arguments. */
     {"IO8Log", 0}, {"IO8Log2", 1},
-    /* 11-05 r14k: CoreUtils' print family, private so the SDK scan never saw it. sharingd crash-looped every ~11 s in
+    /* r14k: CoreUtils' print family, private so the SDK scan never saw it. sharingd crash-looped every ~11 s in
        NSAppendPrintF because its tail sat on the arm stack. Format positions read from each function's own x86 prologue,
        which saves the registers after the fixed arguments. */
     {"NSAppendPrintF", 1}, {"NSAppendPrintF_safe", 1}, {"NSPrintF", 0}, {"NSPrintF_safe", 0}, {"CFAppendPrintF", 1},
@@ -152,7 +152,7 @@ static int cfstring_to_c(const void *obj, char *buf, unsigned long len) {
       offsets and the second as the overflow pointer — Music and TV died inside CFStringCreateWithFormatAndArguments.
    The fix is the one the per-app bind (arm2x86.py va_conv) and objc_bridge.c arm_va2 already use: gp_offset 48 and
       fp_offset 176 say "no register arguments left", so every va_arg reads the overflow area, which is the arm64 slot
-      area (8 bytes per argument on both sides). Table: the 53 VALIST rows of the 10-27 coverage sweep; in every one the
+      area (8 bytes per argument on both sides). Table: the 53 VALIST rows of the coverage sweep; in every one the
       va_list is the last fixed argument. Returns 1 when it swapped a register. */
 extern FILE *a2x_errf(void);
 struct a64_x86va { unsigned gp_offset, fp_offset; void *overflow_arg_area, *reg_save_area; };

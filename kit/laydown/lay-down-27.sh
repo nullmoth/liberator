@@ -118,7 +118,7 @@ pg_watch() {  # <phase> <total bytes> <kind> <what> [<bytes to take off> [<perce
 # the wait below would then wait for ever.
 pg_stop() { [ -z "$PG_WATCH" ] || { kill -KILL "$PG_WATCH" 2>/dev/null; wait "$PG_WATCH" 2>/dev/null; PG_WATCH=""; }; }
 pg_end() { pg_stop; pg "$1" 100 "$2" "$2"; }
-plan() {  # <phase>:<seconds> ...: the PLAN line; each phase's share of the time, at least 1, summing to 100
+plan() {  # <phase>:<seconds> ... The PLAN line; each phase's share of the time, at least 1, summing to 100
   printf '%s\n' "$@" | awk -F: '{n[NR] = $1; s[NR] = $2; t += $2; if (!big || $2 > s[big]) big = NR}
     END { for (i = 1; i <= NR; i++) { w[i] = int(s[i] * 100 / t); if (w[i] < 1) w[i] = 1; sum += w[i] }
           w[big] += 100 - sum; printf "PLAN"; for (i = 1; i <= NR; i++) printf " %s:%d", n[i], w[i]; printf "\n" }'
@@ -313,13 +313,20 @@ CFREE=$((CFREE + LEFT_USED_GB))      # what the unfinished volumes hold comes ba
 ok "$CONT, $CFREE GB free, no volume named '$NAME', Preboot is $PREV"
 
 # ---------------------------------------------------------------------------------------------------------------
+# ipsz_cut <file>: cut a file to the restore image's size (dd with no input truncates its output at the seek offset)
+ipsz_cut() { dd if=/dev/null of="$1" bs=1 seek="$IPSW_SIZE" 2>/dev/null && [ "$(stat -f %z "$1")" = "$IPSW_SIZE" ]; }
 step "the restore image from Apple"
 HAVE_IPSW=0; GIVEN=0
 if [ -n "$IPSW" ]; then GIVEN=1; [ -f "$IPSW" ] || stop "--ipsw: $IPSW is not a file"
 else IPSW=$WORK/UniversalMac_${VERSION}_${BUILD}_Restore.ipsw; fi
 if [ -f "$IPSW" ] && [ "$(stat -f %z "$IPSW")" = "$IPSW_SIZE" ]; then HAVE_IPSW=1; ok "found $IPSW (size matches; its checksum is verified before use)"
 elif [ "$GIVEN" = 1 ]; then stop "$IPSW is $(stat -f %z "$IPSW") bytes; the macOS $VERSION ($BUILD) restore image is $IPSW_SIZE bytes. It is not that image, or it is incomplete"
-elif [ -f "$IPSW" ] && [ "$(stat -f %z "$IPSW")" -gt "$IPSW_SIZE" ]; then stop "$IPSW is larger than the restore image: remove it and run again"
+elif [ -f "$IPSW" ] && [ "$(stat -f %z "$IPSW")" -gt "$IPSW_SIZE" ]; then
+  # A resumed download that ran past the end (Beta 6 reports: a finished download a few hundred MB too large, and
+  # every later run stopped here, in a folder the user cannot open). The file is cut to the image's size and the
+  # checksum below decides; a file that still does not match is removed there and downloaded again.
+  ipsz_cut "$IPSW" || stop "$IPSW is larger than the restore image and could not be cut to its size"
+  HAVE_IPSW=1; note "$IPSW was larger than the restore image (a resumed download ran past its end): cut to $IPSW_SIZE bytes; its checksum decides"
 elif [ -f "$IPSW" ]; then note "$IPSW is $(stat -f %z "$IPSW") of $IPSW_SIZE bytes: the download will be continued"
 else
   # Only this build fits the kit. When Apple stops serving it at the known address, say so instead of taking another.
@@ -379,7 +386,11 @@ if [ "$HAVE_IPSW" != 1 ]; then
   pg_stop
   [ "$rc" != 22 ] || stop "Apple's server refused the macOS $VERSION ($BUILD) restore image at the known address. A later build does not fit this kit; pass the file with --ipsw if you have it"
   [ "$rc" = 0 ] || stop "the download did not finish (curl $rc); run again to continue it"
-  [ "$(stat -f %z "$IPSW")" = "$IPSW_SIZE" ] || stop "the downloaded file has the wrong size"
+  if [ "$(stat -f %z "$IPSW")" -gt "$IPSW_SIZE" ]; then
+    ipsz_cut "$IPSW" || stop "the downloaded file is larger than the restore image and could not be cut to its size"
+    note "the download ran past the end of the restore image: cut to $IPSW_SIZE bytes; its checksum decides"
+  fi
+  [ "$(stat -f %z "$IPSW")" = "$IPSW_SIZE" ] || stop "the downloaded file is $(stat -f %z "$IPSW") of $IPSW_SIZE bytes; run again to continue it"
   pg image-download 100 "$IPSW_SIZE" "$IPSW_SIZE"
 fi
 STAMP="$IPSW_SHA256 $(stat -f '%z %m' "$IPSW")"
@@ -389,7 +400,11 @@ else
   pg_watch image-verify "$IPSW_SIZE" dd "$WORK/verify.dd"
   got=$( { dd if="$IPSW" bs=1048576 2>"$WORK/verify.dd" & echo $! > "$WORK/verify.dd.pid"; wait $!; } | shasum -a 256 | awk '{print $1}')
   pg_stop; rm -f "$WORK/verify.dd" "$WORK/verify.dd.pid"
-  [ "$got" = "$IPSW_SHA256" ] || stop "the restore image's checksum is $got, not Apple's $IPSW_SHA256: delete it and run again"
+  if [ "$got" != "$IPSW_SHA256" ]; then
+    # a file this script downloaded is removed, so the next run downloads it again; a file the user gave is theirs
+    [ "$GIVEN" = 1 ] || { rm -f "$IPSW"; stop "the downloaded restore image's checksum is $got, not Apple's $IPSW_SHA256: it was removed; run again to download it again"; }
+    stop "the restore image's checksum is $got, not Apple's $IPSW_SHA256: delete it and run again"
+  fi
   echo "$STAMP" > "$WORK/ipsw.verified"; pg image-verify 100 "$IPSW_SIZE" "$IPSW_SIZE"; ok "sha256 matches"
 fi
 
@@ -545,7 +560,7 @@ step "copy the OS onto $SYSV"
 # /Library, /Users and the rest of /usr/share/firmlinks) carry an attribute, com.apple.fs.firmlink, that the file
 # system lets nothing but itself write: a file copy is refused it and leaves plain empty folders, and macOS does not
 # add it at the first start. A system laid down that way starts its kernel and then stops without writing one file,
-# because /private (and with it /etc, /var and /tmp) is an empty read-only folder. Measured 11-10 on a real upgrade.
+# because /private (and with it /etc, /var and /tmp) is an empty read-only folder. Measured on a real upgrade.
 # A block restore carries the attribute. It also replaces the volume it restores to, so the volume is grouped with
 # the data volume afterwards, with the call Apple's restore tool uses (apfsgroup, next to this script).
 case " $CREATED " in *" $SYSV "*) :;; *) stop "internal: $SYSV was not created by this run";; esac
@@ -762,7 +777,7 @@ for f in "$G/Library/Preferences/SystemConfiguration/com.apple.Boot.plist" "$CS/
 done
 if [ -f "$SYSMP/System/Library/KernelCollections/BootKernelExtensions.kc" ]; then
   cp -p "$SYSMP/System/Library/KernelCollections/BootKernelExtensions.kc" "$G/boot/System/Library/KernelCollections/" || stop "could not copy the boot kernel collection to Preboot"
-  # As on the install this was measured against (11-10): the system collection beside the boot one, and the
+  # As on the install this was measured against: the system collection beside the boot one, and the
   # loader with its two property lists under boot/ as well as in the group's own CoreServices.
   if [ -f "$SYSMP/System/Library/KernelCollections/SystemKernelExtensions.kc" ]; then
     cp -p "$SYSMP/System/Library/KernelCollections/SystemKernelExtensions.kc" "$G/boot/System/Library/KernelCollections/" || stop "could not copy the system kernel collection to Preboot"

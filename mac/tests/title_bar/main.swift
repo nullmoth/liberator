@@ -1,5 +1,5 @@
 import AppKit
-// The window is dragged by its title bar only if a click there lands on the drag strip. 10-26: the strip was sized from a
+// The window is dragged by its title bar only if a click there lands on the drag strip. The strip was sized from a
 // zero frame and no click ever reached it. Checked at the opening size and after the window grows.
 var failed = 0
 func check(_ ok: Bool, _ what: String) { if ok { print("ok   " + what) } else { failed += 1; print("FAIL " + what) } }

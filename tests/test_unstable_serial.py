@@ -1,5 +1,5 @@
 """A stick whose controller reports a new serial on every read is still accepted, and only when it cannot be confused
-with another disk (10-10: one SMI stick, 7 writes, 7 serials, each refused "disk 1 is not the USB stick you picked").
+with another disk (one SMI stick, 7 writes, 7 serials, each refused "disk 1 is not the USB stick you picked").
 
 Where PowerShell exists (the Windows CI runner) the real check script runs against a mocked Get-Disk; elsewhere the
 script's structure is checked."""

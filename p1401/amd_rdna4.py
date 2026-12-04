@@ -29,20 +29,24 @@ KEXT = "AMDRadeonRDNA4"
 # release hosts them; mirror.json records the same url -> {sha256,size} so a GitHub-blocked network gets them from the
 # nullmothsystems.com mirror, byte-verified. If the host is unreachable and the bytes are not in the mirror manifest,
 # the kext is simply not added (apply_kexts is fail-safe) - the RX 9070 still installs on the firmware framebuffer.
-COMMIT = "49f7f20c00dd154384418078f8a09e79c400a06a"
+# 0.4.0 is the author's own release (tag commit below): the kext now carries its own Metal accelerator, and
+# its user-space driver (Metal, OpenGL, Vulkan) is a package the 1401 Mac app installs after the first start
+# (setup --rdna4 on), because it goes into /Library/GPUBundles of the installed system, not onto the EFI.
+COMMIT = "9d9eecb19320577fa9760351f7a7ce900597492d"
 PACKAGE = {
-    "version": "0.1.0",
-    "url": "https://github.com/nullmoth/amd-rdna4-macos/releases/download/v0.1.0-49f7f20c/AMDRadeonRDNA4-0.1.0-49f7f20c.zip",
-    "sha256": "ac147a6ae7dc0e7768b48d122978d8debff4862b408fdb485339ce9757763e34",
-    "size": 320980,
+    "version": "0.4.0",
+    "url": "https://github.com/RX4Darwin/AMDRadeonRDNA4.kext/releases/download/v0.4.0/AMDRadeonRDNA4-0.4.0-RELEASE.zip",
+    "sha256": "a63d8b4123408f5148c1d9504632865a0a69bc7bdb8fc29e191d6fe09fa0e246",
+    "size": 56907926,
 }
 
 NOTICE = (
     "Graphics: AMD Radeon RX 9070 (RDNA 4 / Navi 48) - macOS has no built-in driver, so this build adds the community "
-    "AMDRadeonRDNA4 display driver (RX4Darwin, BSD-3, built from a pinned source commit). It is a display driver only: "
-    "it gives the monitor its real resolutions over EDID, mode switching and a second display, but there is no graphics "
-    "acceleration (rendering is in software, roughly 1080p-class). It is experimental. To install macOS on the plain "
-    "firmware framebuffer without it, remove AMDRadeonRDNA4.kext from the EFI."
+    "AMDRadeonRDNA4 driver (RX4Darwin, BSD-3, release 0.4.0): real resolutions over EDID, up to four displays, and its "
+    "own Metal accelerator. After the first start, open the 1401 app and turn on \"AMD Radeon RX 9070\" to install its "
+    "Metal, OpenGL and Vulkan driver (until then the desktop is not accelerated). It is experimental. If the screen "
+    "stays dark, add rdna4-off=1 to the boot arguments in the OpenCore picker; to install on the plain firmware "
+    "framebuffer instead, remove AMDRadeonRDNA4.kext from the EFI."
 )
 
 
@@ -55,15 +59,15 @@ def applies(hardware_report):
 
 
 def register():
-    """Add the AMDRadeonRDNA4 kext to the loaded engine's dataset, fetched by direct URL + SHA-256 (no GitHub release
-    exists). Idempotent. Importable only after the engine is on sys.path."""
+    """Add the AMDRadeonRDNA4 kext to the loaded engine's dataset, fetched from the author's release by direct URL +
+    SHA-256. Idempotent. Importable only after the engine is on sys.path."""
     from Scripts.datasets import kext_data  # noqa: PLC0415
 
     if KEXT in kext_data.kext_index_by_name:
         return
     k = kext_data.KextInfo(
         name=KEXT,
-        description="AMD RDNA 4 (RX 9070 / Navi 48) display driver - community, experimental, no acceleration",
+        description="AMD RDNA 4 (RX 9070 / Navi 48) driver with its own Metal accelerator - community, experimental",
         category="Graphics",
         requires_kexts=["Lilu"],   # a Lilu plugin: loads after Lilu.kext
         min_darwin_version=(20, 0, 0),  # built against the macOS 11 (Big Sur) KPI

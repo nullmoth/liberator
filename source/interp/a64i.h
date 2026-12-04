@@ -1,10 +1,10 @@
 // a64i.h — the arm64 interpreter core: one instruction at a time against an explicit register file.
-// // 10-25 RUNG 1 OF UNIVERSAL-27-PLAN.md. Translation stays the fast path; this runs code the translator never
+// // RUNG 1 OF UNIVERSAL-27-PLAN.md. Translation stays the fast path; this runs code the translator never
 // saw (a target outside every lifted function, a first launch before the background translation exists), so a
 // miss in __arm2x86_lookup becomes execution instead of `no entry for <addr>` + abort.
 // The core is host-independent C: memory is the process's own (arm64 images are mapped at their addresses),
 // so a load is a load. It is certified by the same 2,224-form, 16-state M4 truth the lifter is (ops/risu,
-// interp/idriver), on the mini (arm64 host) and on studio (x86 host).
+// interp/idriver), on an arm64 Mac and on an x86 PC.
 // It never guesses. An encoding it does not implement returns A64_UNDEF with the pc unchanged, and the caller
 // reports the word and the address; nothing is approximated.
 #pragma once
@@ -30,7 +30,7 @@ typedef struct a64 {
     uint8_t argw;
     // the slot engine's x6/x7 write marks as two plain bytes (no read-modify-write); the runtime ORs them into argw
     uint8_t argwx[2];
-    // 10-31 the a64_code_gen this run's decode-cache epoch was taken against (a64_cache.c). A generic entry that
+    // the a64_code_gen this run's decode-cache epoch was taken against (a64_cache.c). A generic entry that
     // finds the generation moved (a guest IC IVAU, or another thread's code change followed by this thread's ISB or
     // any other generic instruction) hands control back so the run takes a new epoch before the next fetch.
     unsigned cgen;

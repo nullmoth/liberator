@@ -1,4 +1,5 @@
-/* * a2x_hook_tramp.s - the branch target of the patched grade gate.
+/*
+ * a2x_hook_tramp.s - the branch target of the patched grade gate.
  *
  *  UNTESTED. Never assembled, never executed.
  *
@@ -44,7 +45,7 @@ _a2x_tramp:
 	pushq	%rcx
 	pushq	%rax			/* 9 pushes, 72 bytes */
 
-	/* The incoming alignment is whatever the compiler left; the C ABI
+	/*  The incoming alignment is whatever the compiler left; the C ABI
 	 * wants %rsp 16-byte aligned at the call. Force it, keeping the old
 	 * %rsp in a stack slot because no register is free to hold it. */
 	movq	%rsp, %rax
@@ -52,11 +53,11 @@ _a2x_tramp:
 	pushq	%rax			/* slot 0: old %rsp */
 	pushq	%rax			/* slot 1: pad, keeps %rsp 16-aligned */
 
-	movq	%rbx, %rdi		/* imgp */
+	movq	%rbx, %rdi		/*  imgp */
 	callq	_a2x_exec_decide	/* 1 = claimed, 0 = not ours */
 
 	testl	%eax, %eax
-	/* Everything from here to the jz must leave the flags alone.
+	/*  Everything from here to the jz must leave the flags alone.
 	 * `movq mem,%rsp` and `popq` do not write flags; that is the only
 	 * reason the test can be done before the restores. */
 	movq	8(%rsp), %rsp		/* back to the unaligned %rsp */
@@ -72,7 +73,7 @@ _a2x_tramp:
 
 	jz	La2x_not_ours
 
-	/* Claimed: imgp now describes an interpreter exec. Return -3, the
+	/*  Claimed: imgp now describes an interpreter exec. Return -3, the
 	 * value exec_activate_image reads as "interpreter: relookup"
 	 * (kern_exec.c:2468), through the same variable the original
 	 * `movl $0x56, %r12d` used. */
@@ -80,12 +81,13 @@ _a2x_tramp:
 	jmpq	*_a2x_resume_ok(%rip)
 
 La2x_not_ours:
-	/* Not ours: jump to the instruction the original `jne` targeted, so
+	/*  Not ours: jump to the instruction the original `jne` targeted, so
 	 * the kernel's own EBADARCH store runs and the behaviour is bit-for-bit
 	 * what it was before the patch. */
 	jmpq	*_a2x_resume_bad(%rip)
 
-/* *  11-03: the fat-path trampoline. Reached from the 11-byte site in _fatfile_getbestarch's loop by way of the
+/*
+ *  the fat-path trampoline. Reached from the 11-byte site in _fatfile_getbestarch's loop by way of the
  * second slab (pushq %rax; movabs; jmp *%rax). Live registers there: %r13d = this slice's cputype (host order),
  * %r10d = the wanted cputype, %ecx = the family mask, %rdi = this fat_arch (big-endian), %edx = best grade so far.
  * %r12d is scratch (the original sequence writes it too). Exits only by the three indirect jumps.
@@ -114,7 +116,8 @@ _a2x_fattramp:
 	jmpq	*_a2x_fat_resume_graded(%rip)
 2:	jmpq	*_a2x_fat_resume_skip(%rip)
 
-/* * Filled in by the kext when it arms, from the site table plus the measured
+/*
+ * Filled in by the kext when it arms, from the site table plus the measured
  * slide.  Both are zero until then; the kext never retargets the branch
  * before it has written these, because a jump through a NULL slot panics.
  */
@@ -136,7 +139,8 @@ _a2x_fat_resume_graded:
 _a2x_fat_resume_skip:
 	.quad	0
 
-/* * 11-05 27.2: THE CODE-DIRECTORY PAGE SIZE (a2x_split.c). cs_validate_codedirectory accepts pageSize 12 only;
+/*
+ * 27.2: THE CODE-DIRECTORY PAGE SIZE (a2x_split.c). cs_validate_codedirectory accepts pageSize 12 only;
  * its 5 bytes (cmpl $0xc,%eax; jne bad) are replaced by a jmp to the slab, which jumps here. Shift 14 passes
  * only while the a2x-split policy is live - that policy refuses any 16K blob it cannot verify and re-derive.
  */

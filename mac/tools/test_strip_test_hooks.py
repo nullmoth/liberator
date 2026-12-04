@@ -104,10 +104,10 @@ with tempfile.TemporaryDirectory() as td:
         r is not None and r.returncode == 0 and r0.returncode == 0 and r.stdout == r0.stdout, (r.stdout[-300:] if r else c.stderr[-300:]))
 build = (ROOT / "build.sh").read_text()
 arm("the build removes the notes from both rule files after copying them and before the hashes are taken",
-    build.index('cp ../p1401/efi_rules.json') < build.index("tools/strip_rule_notes.py") < build.index("BundleHashes.swift")
+    build.index('cp ../p1401/efi_rules.json') < build.index("tools/strip_rule_notes.py") < build.index("HASHES=$(mktemp -d)/BundleHashes.swift")
     and '"$APP/Contents/Resources/efi_rules.json:source" "$APP/Contents/Resources/nullmoth-rules.json:evidence"' in build)
 arm("the build removes the test regions from the copies in the app before their hashes are taken, and stops if a marker is left",
-    0 < build.index('cp Resources/* "$APP/Contents/Resources/"') < build.index("tools/strip_test_hooks.py") < build.index("BundleHashes.swift")
+    0 < build.index('cp Resources/* "$APP/Contents/Resources/"') < build.index("tools/strip_test_hooks.py") < build.index("HASHES=$(mktemp -d)/BundleHashes.swift")
     and "a test region marker is left in a script the app carries" in build)
 print("FAILED" if fails else "all passed")
 sys.exit(1 if fails else 0)

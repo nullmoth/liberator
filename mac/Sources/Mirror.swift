@@ -1,6 +1,6 @@
 import Foundation
 
-// When GitHub's download servers fail (11-08: every github.com release download answered 504 for hours while its API
+// When GitHub's download servers fail (every github.com release download answered 504 for hours while its API
 // still answered), the same release file comes from the site's static copy. Trust does not change: a file from the
 // mirror passes the same SHA-256 and Ed25519 release-signature checks as one from GitHub, or it is refused.
 let mirrorBase = "https://nullmothsystems.com/download/nvidia/"

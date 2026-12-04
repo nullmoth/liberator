@@ -60,7 +60,7 @@ TAHOE_MAX = "26.99.99"
 # Ethernet drivers after it did not, and stay open because a 27 without a network cannot send its logs. Every other
 # kext with code in it that the kit does not bring stops at macOS 26: an unknown kext on a new kernel is the likeliest
 # reason for a start that hangs, and it then hangs with no log.
-# Drivers that link against the macOS 27 kernel (checked with the import check, 2026-11-12) but that nobody has run
+# Drivers that link against the macOS 27 kernel (checked with the import check) but that nobody has run
 # there yet. They are kept ON: a laptop without its keyboard, trackpad and battery drivers cannot be used on macOS 27
 # at all. The user can turn any of them off from macOS 26 (the drivers step), which is the way back into macOS 27
 # when one of them stops it from starting.
@@ -90,7 +90,7 @@ BLOCK_CAPS = ["com.apple.iokit.IOSkywalkFamily"]
 PERSONALITY = [{"name": "VirtualSMC.kext", "from": "AppleACPIPlatformExpert", "to": "IOACPIPlatformExpert"}]
 # Copied only when the reference has them; -v is required. Lilu and VirtualSMC refuse an unknown kernel without
 # their beta switches.
-# The second line was found missing on the first real upgrade (11-10): the reference starts macOS 27.2 with all of
+# The second line was found missing on the first real upgrade: the reference starts macOS 27.2 with all of
 # them, and every 27.2 start that reached the network had the live console (a2x_conlive=1) beside -v. The first four
 # are read by the platform kexts the kit brings, the last two by the NVIDIA kernel driver.
 BOOT_ARGS = ["-v", "-lilubetaall", "-vsmcbeta", "-no_compat_check",

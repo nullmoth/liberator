@@ -3,7 +3,7 @@
 #    Mach-O as an argument. It is the thing the OS would install.
 #  -no_pie + image_base 0x400000000: a macOS executable defaults to 0x100000000, which is exactly where the
 #    GUEST wants its __TEXT — the host must live out of the guest's way or every mapping fails on the first
-#    segment. The per-app host has carried this flag since 10-10; the generic one needs it for the same reason.
+#    segment. The per-app host has carried this flag; the generic one needs it for the same reason.
 #  -stack_size 60 MB: the interpreter's frames are far wider than the arm64 frames they stand in for.
 set -u
 D=$(cd "$(dirname "$0")" && pwd)

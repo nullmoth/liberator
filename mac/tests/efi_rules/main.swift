@@ -34,7 +34,7 @@ let dmarOn = "OCA: Found 42 ACPI tables\nOCA: Detected table DMAR (52414D44)", d
 if EfiRules.logFacts(dmarOn) != [] || EfiRules.logFacts(dmarOff) != ["firmware_no_dmar"] || EfiRules.logFacts(nil) != [] || EfiRules.logFacts("no tables line") != [] {
     failed += 1; print("DIFFERS: reading VT-d from the OpenCore log")
 } else { passed += 1 }
-// each issue names this config's own values (10-26: "it doesn't tell you which boot-args")
+// each issue names this config's own values ("it doesn't tell you which boot-args")
 let sample: [String: Any] = ["Misc": ["Debug": ["Target": 3, "AppleDebug": false, "ApplePanic": false], "Security": ["ExposeSensitiveData": 6]],
                              "NVRAM": ["Add": [EfiRules.boot: ["boot-args": "-v ctrsmt=full keepsyms=1"]]],
                              "Kernel": ["Add": [["BundlePath": "CpuTopologyRebuild.kext", "Enabled": true]]]]

@@ -3,7 +3,7 @@
  *  WHY THIS EXISTS AT ALL. The kernel redirect can name exactly ONE interpreter path, and the
  *    arm64 host's platform is a LINK-TIME property it cannot change at runtime: dyld refuses
  *    /System/iOSSupport frameworks to a process whose own LC_BUILD_VERSION platform is MACOS, so a
- *    Mac Catalyst guest needs a macabi-platform host. MEASURED 2026-10-27, and the reverse is NOT
+ *    Mac Catalyst guest needs a macabi-platform host. MEASURED, and the reverse is NOT
  *    symmetric — the Catalyst host is not a superset:
  *
  *      app      macOS host   Catalyst host
@@ -13,7 +13,7 @@
  *    So "just always use the Catalyst host" costs working apps. This picks per guest instead.
  *
  *  THE DISCRIMINATOR IS THE GUEST'S OWN BYTES, NEVER A LIST. A hard-coded list of "the Catalyst
- *    apps" poisoned two whole sweeps on 2026-10-27: it ran four plain-macOS apps on the Catalyst
+ *    apps" poisoned two whole sweeps: it ran four plain-macOS apps on the Catalyst
  *    host and missed nine real Catalyst apps. The test is the presence of the literal
  *    "/System/iOSSupport" in the Mach-O, which was validated in both directions across 11 apps.
  *
@@ -103,7 +103,7 @@ int main(int argc, char **argv) {
     /* The app's OWN argv goes to the host: [guest, original args...]. The guest path rides in A2X_GUEST.
      *  WAS execv(host, [host, guest, args...]): Foundation snapshots argv before the host's main runs, so
      *    the app saw [app, app] and AppKit opened its own executable as a document at finishLaunching —
-     *    a SIGSEGV in LSCopyKindStringForTypeInfo for Stickies and System Information (10-28, 2/2 each). */
+     *    a SIGSEGV in LSCopyKindStringForTypeInfo for Stickies and System Information (2/2 each). */
     if (setenv("A2X_GUEST", guest, 1) != 0) {
         fprintf(stderr, "a2xdispatch: setenv A2X_GUEST failed: %s\n", strerror(errno));
         stop_line("FATAL: the environment could not be set up\n");

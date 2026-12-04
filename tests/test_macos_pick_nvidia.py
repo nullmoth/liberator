@@ -64,7 +64,7 @@ class MacosPick(unittest.TestCase):
         self.assertEqual(h.policy.prefer.get("macOS"), "24")
 
     def test_a_marked_card_keeps_tahoe_on_the_menu(self):
-        # NM-RRSB2644: an RTX 4060 PC that picked macOS 26 got a menu of "24. macOS Sequoia 15" only and failed
+        #: an RTX 4060 PC that picked macOS 26 got a menu of "24. macOS Sequoia 15" only and failed
         lo, hi = (int(x.split(".")[0]) for x in (nullmoth.SEQUOIA[1], nullmoth.SEQUOIA[0]))
         self.assertEqual((lo, hi), (24, 25))
 

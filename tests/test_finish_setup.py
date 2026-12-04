@@ -2,13 +2,14 @@
 
 macOS 26 cannot draw its first setup screens without a graphics driver: black screen, cursor only, and the NVIDIA
 driver can only be installed once macOS is running. p1401/finish-setup.sh makes the first account from Recovery
-(the same dscl steps support walked users through by hand on 11-03, which worked), marks setup done and logs in by
+(the same dscl steps support walked users through by hand, which worked), marks setup done and logs in by
 itself. It runs here against a fake Data volume with dscl, diskutil, chown, defaults and stty replaced. The writer
 puts it on the stick."""
 import os
 import stat
 import subprocess
 import tempfile
+import sys
 import unittest
 from pathlib import Path
 
@@ -21,7 +22,7 @@ ACCT = "/Local/Default/Users/" + USER
 KEY = [125, 137, 82, 35, 210, 188, 221, 234, 163, 185, 31]
 
 FAKES = {
-    # dscl -f <node> localhost <verb> ...: logged; -read UniqueID answers from users/<name>.uid; FAIL_VERB fails a verb
+    # dscl -f <node> localhost <verb> ... Logged; -read UniqueID answers from users/<name>.uid; FAIL_VERB fails a verb
     "dscl": r'''#!/bin/bash
 echo "dscl $*" >> "$T/calls"
 shift 3
@@ -90,12 +91,20 @@ class FinishSetup(unittest.TestCase):
         self.assertTrue((data / "private/var/db/.AppleSetupDone").exists())
         self.assertTrue((data / "Users" / USER).is_dir())
 
-    def test_logs_in_by_itself(self):
+    def test_default_has_no_automatic_login(self):
+        t, data, node = self.make()
+        p, calls = self.run_script(t, data, node, ["--data", str(data), "--user", USER, "--name", "A"])
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.assertFalse((data / "private/etc/kcpassword").exists())
+        self.assertFalse((data / "private/var/db/.nullmoth-autologin").exists())
+        self.assertNotIn("autoLoginUser", calls)
+
+    def test_logs_in_by_itself_only_when_asked(self):
         t, data, node = self.make()
         for pw in ("secret", "twelve-chars", "a"):
             with self.subTest(pw=pw):
                 (data / "private/var/db/.AppleSetupDone").unlink(missing_ok=True)
-                p, calls = self.run_script(t, data, node, ["--data", str(data), "--user", USER], stdin=f"\n{pw}\n{pw}\n")
+                p, calls = self.run_script(t, data, node, ["--data", str(data), "--user", USER, "--autologin"], stdin=f"\n{pw}\n{pw}\n")
                 self.assertEqual(p.returncode, 0, p.stdout)
                 kc = (data / "private/etc/kcpassword").read_bytes()
                 self.assertEqual(len(kc) % 12, 0, kc)
@@ -138,6 +147,18 @@ class FinishSetup(unittest.TestCase):
                 self.assertNotIn("-create", calls)
                 self.assertFalse((data / "private/var/db/.AppleSetupDone").exists())
 
+    def test_a_name_with_a_newline_is_refused_and_autologin_leaves_a_marker_and_a_warning(self):
+        t, data, node = self.make()
+        p, calls = self.run_script(t, data, node, ["--data", str(data), "--name", "A", "--user", "alex\nBad Name"], stdin="x\nx\n")
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("one line", p.stdout)
+        self.assertNotIn("-create", calls)
+        t, data, node = self.make()
+        p, calls = self.run_script(t, data, node, ["--data", str(data), "--user", USER, "--autologin"], stdin="\nsecret\nsecret\n")
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.assertEqual((data / "private/var/db/.nullmoth-autologin").read_text(), USER + "\n")
+        self.assertIn("anyone who can read this disk", p.stdout)
+
     def test_a_failed_write_removes_the_partial_account(self):
         t, data, node = self.make()
         p, calls = self.run_script(t, data, node, ["--data", str(data), "--user", USER, "--name", "A"],
@@ -167,6 +188,11 @@ class FinishSetup(unittest.TestCase):
         self.assertNotIn("finish-setup", old.stdout)
         gone = subprocess.run(["git", "-C", str(ROOT), "cat-file", "-e", "003c087:p1401/finish-setup.sh"], capture_output=True)
         self.assertNotEqual(gone.returncode, 0)
+
+def load_tests(loader, tests, pattern):
+    """These tests run the Mac side (bash and macOS tools), so they are collected on a Mac only: the Windows package
+    check counts a skipped test as a failure, and the Mac release step runs them."""
+    return tests if sys.platform == "darwin" else unittest.TestSuite()
 
 
 if __name__ == "__main__":

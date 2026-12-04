@@ -1,6 +1,7 @@
-/* * a2x_split.c - an arm64e guest keeps APPLE'S OWN code signature on the x86_64 kernel.
+/*
+ * a2x_split.c - an arm64e guest keeps APPLE'S OWN code signature on the x86_64 kernel.
  *
- *  THE RULER (11-05, M6 mini, real 27.2 26B123): a running app's kernel cdhash IS its file's cdhash
+ *  THE RULER (a real Apple silicon Mac, 27.2 26B123): a running app's kernel cdhash IS its file's cdhash
  *    (WallpaperAgent 077f4990.. both; MenuBarAgent a3918aa9.. both). secinitd, securityd and every
  *    SecCode check rely on that: in the VM a mismatch made secinitd refuse ("cdhash mismatch", -67034,
  *    "registration request failed: (0x10, 0x3)") and libsecinit trapped.
@@ -191,7 +192,7 @@ a2x_split_derive(vnode_t vp, uint8_t *b)
 	    *(const uint64_t *)(ht + A2X_CSH_DIGEST) > sizeof(dig) || hsz == 0) {
 		return 11;
 	}
-	/* the derived directory sits right after Apple's superblob, outside its index: anything that reads
+	/*  the derived directory sits right after Apple's superblob, outside its index: anything that reads
 	 * the signature by slot (codesign, csops CS_OPS_BLOB) still finds Apple's directories only */
 	uint64_t doff = ((uint64_t)sblen + 7u) & ~(uint64_t)7u;   /* split8: next 8-byte boundary, the gap is zeros */
 	if (doff + 44 > msize) {

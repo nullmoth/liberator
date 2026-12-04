@@ -1,5 +1,29 @@
 # Changelog
 
+## Liberator Beta 7
+- Version 0.7.0, built for its own kit (release tag v3.0.0-beta.7).
+- Setup from Recovery no longer turns on automatic login: the login window appears as on any Mac. `--autologin` turns it on for those who want it.
+- Find My's daemon no longer stops every few seconds on systems that began as an early build: a framework file stock macOS does not have is moved away.
+- The login window comes up a few seconds sooner after the startup text on a PC.
+- Bluetooth keyboards and mice pair on PCs with a USB Bluetooth adapter: the link stays on the 1M radio mode those adapters finish.
+- Drivers that link against the macOS 27 kernel but are not proven there (PS/2 and I2C keyboards and trackpads, Intel Wi-Fi and Bluetooth, Broadcom Bluetooth firmware, NVMeFix, AppleALC, Ryzen power management) can be turned on from the Drivers list. They stay off until you do.
+- The Mac app carries the 1401 3.1 Mac app's fixes and cards for macOS 15 and 26: hybrid laptops, Intel VMD, experimental features, GPU boost, Ryzen power, Game Mode, the EFI picker, and automatic login after setup.
+- Translated Apple silicon apps (macOS 15 and 26) have their own card in the Mac app. It is hidden on macOS 27, which runs those apps itself.
+- macOS 27: a driver that is loaded but shows no NVIDIA Metal device is no longer reported as "not running". Liberator says it is loaded and, for a laptop without a MUX switch, to connect a display to the NVIDIA card's own outputs.
+- NVIDIA driver 3.1 for macOS 15 and 26 (was 2.8.1), in the Mac app and on the stick, with NVIDIA's GPU firmware package copied onto the stick so an install with no internet works. Two more cards: RTX PRO 5500 Blackwell and RTX Spark N1X (251 in all).
+- AMD Radeon RX 9070 XT, 9070, 9070 GRE and Radeon AI PRO R9700 on macOS 15 and 26: the Mac app can turn on AMDRadeonRDNA4 0.4.0 (thanks RX4Darwin), its kext plus its Metal, OpenGL and Vulkan driver, downloaded from the author and checked. Experimental; one button turns it off again. The EFI builder adds the same release when experimental drivers are on.
+- Intel Xe graphics (Tiger, Alder and Raptor Lake): the Mac app now has its card, and moves to WhateverXe 0.8.6 and WhateverXe Graphics v0.4.5 (thanks b00t0x), with 19 more GPU ids and fixes for internal screens that stayed black or lost Metal at startup.
+- The EFI builder names the community graphics projects for the GPU it finds (Meteor Lake and Arrow Lake through XeGfx, Radeon 780M through nullarc, and others), with each author's pinned download, and offers IntelMKLFixup on AMD processors as an experimental driver.
+- Real Macs on macOS 27: updating from macOS 27 itself no longer stops with "no Intel shared cache" or "found no driver to carry over", and the startup files are renewed on a real Mac as they are on a PC.
+- Drivers and folders whose names hold a space (such as a volume named "Mac OS") are carried over whole instead of being split at the space.
+- macOS 27 on a read-only system volume: the kit is no longer refused as "not trusted".
+- macOS 27 updates over an early beta or hand-built install: system programs that an earlier install had changed are made Apple's own again (each checked against Apple's signature) instead of the old copies being put back, which left Wi-Fi, sharing and Spotlight services crashing.
+- macOS 27 on a PC: Wi-Fi joins saved networks again. The automatic join no longer waits for ever on the 802.1X service, which has nobody to answer it there (802.1X networks are not served on a PC).
+- macOS 27 on a PC: the display bring-up no longer reports "software compositor" when it runs before the window server has started.
+- The kit build refuses a kit whose checksums no longer match its files, or whose signed bundles no longer verify.
+- macOS 27 on a PC set up by an earlier beta: the update now brings its kernel collections up to this kit's, so the newer NVIDIA and Wi-Fi drivers actually load. Before, the older collections were kept and the old drivers kept loading.
+- macOS 27: kernel collections that differ between the Preboot volume and the system volume are made equal. With a mixed pair the Mac started with no display driver and no Wi-Fi.
+
 ## Liberator Beta 6
 - Version 0.6.0, built for its own kit (release tag v3.0.0-beta.6).
 - Wi-Fi on macOS 27 for Realtek RTL8922AE (Wi-Fi 7) cards, in the normal Wi-Fi menu. Downloads measured 22 to 25 MB/s on 5 GHz and about 5 MB/s on 2.4 GHz. Frames from other devices that pretend to be part of an aggregate, and block-ack requests that do not come from your own access point, are now refused. The driver's test switches moved out of a folder every user could write to.

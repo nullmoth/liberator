@@ -78,4 +78,21 @@ ln -s "$T/a" "$T/lib6"; o=$(run get --dest "$T/lib6/v3-kit" --file "$AR")
 arm "a destination whose folder is a link is refused" "$(last "$o") $(ls "$T/a" | grep -c v3-kit$)" "RESULT stop 0"
 o=$(bash "$S" get --pin "$PIN" --file "$AR" 2>&1); arm "without the test options and without root: refused" "$(last "$o")" "RESULT stop"
 o=$(run remove --dest "$D"); arm "remove takes the kit and its record away" "$(last "$o") $(ls -A "$T/lib" | wc -l | tr -d ' ')" "RESULT ok 0"
+# a kit whose MD5SUMS was not remade after an edit is refused by the pack, and so is a file the list leaves out
+F="$T/fake"; mkdir -p "$F/system"; echo '{}' > "$F/v3-kit.json"; echo one > "$F/system/a.sh"
+(cd "$F/system" && md5 -r ./a.sh | awk '{print $1"  "$2}' > MD5SUMS)
+o=$(bash "$HERE/pack_v3_kit.sh" "$F" v3.0.0-test.2 "$T/f1" 2>&1); arm "a kit whose MD5SUMS matches its folder packs" "$(has "$o" '^sha256 ')" "yes"
+echo two > "$F/system/a.sh"
+o=$(bash "$HERE/pack_v3_kit.sh" "$F" v3.0.0-test.2 "$T/f2" 2>&1); arm "a file changed after its MD5SUMS stops the pack" "$(has "$o" 'changed system/a.sh') $(ls "$T/f2" 2>/dev/null | wc -l | tr -d ' ')" "yes 0"
+(cd "$F/system" && md5 -r ./a.sh | awk '{print $1"  "$2}' > MD5SUMS); echo new > "$F/system/b.sh"
+o=$(bash "$HERE/pack_v3_kit.sh" "$F" v3.0.0-test.2 "$T/f3" 2>&1); arm "a file the MD5SUMS leaves out stops the pack" "$(has "$o" 'unlisted system/b.sh')" "yes"
+# a signed bundle whose seal no longer matches its files is refused by the pack (the 27 plugin shipped that way)
+(cd "$F/system" && rm -f b.sh && md5 -r ./a.sh | awk '{print $1"  "$2}' > MD5SUMS)
+mkdir -p "$F/plug/P.bundle/Contents/MacOS" "$F/plug/P.bundle/Contents/Resources"
+printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>test.p</string><key>CFBundleExecutable</key><string>P</string></dict></plist>\n' > "$F/plug/P.bundle/Contents/Info.plist"
+printf 'int p(void) { return 1; }\n' > "$T/p.c"; clang -bundle -o "$F/plug/P.bundle/Contents/MacOS/P" "$T/p.c" 2>/dev/null
+echo res > "$F/plug/P.bundle/Contents/Resources/r.txt"; codesign -s - "$F/plug/P.bundle" 2>/dev/null
+o=$(bash "$HERE/pack_v3_kit.sh" "$F" v3.0.0-test.2 "$T/f4" 2>&1); arm "a kit whose signed bundle verifies packs" "$(has "$o" '^sha256 ')" "yes"
+echo changed > "$F/plug/P.bundle/Contents/Resources/r.txt"
+o=$(bash "$HERE/pack_v3_kit.sh" "$F" v3.0.0-test.2 "$T/f5" 2>&1); arm "a signed bundle changed after signing stops the pack" "$(has "$o" 'plug/P.bundle') $(ls "$T/f5" 2>/dev/null | wc -l | tr -d ' ')" "yes 0"
 echo "$pass passed, $fail failed"; [ "$fail" = 0 ]

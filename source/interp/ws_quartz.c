@@ -1,14 +1,14 @@
 /* ws_quartz.c — the host's WindowServer fix for QuartzCore's prepare_one_filter call through a short table.
  *
  * reuses: mini wsfilter-1028/a2xwsfix.c (same 14-byte site, same 6-byte replacement, same exactly-one-hit refusal).
- * new-because: 11-01 the stock-27 bench may not carry a2xwsfix (it was a DYLD_INSERT in Apple's WindowServer plist,
+ * new-because: the stock-27 bench may not carry a2xwsfix (it was a DYLD_INSERT in Apple's WindowServer plist,
  *   which stock forbids); the host is ours, so the fix lives here and every Apple file stays stock.
  *
- *  THE BUG (measured 10-28, 9 WindowServer crashes, one frame; 11-01 bench: exit 139 x9, the same no-.ips shape):
+ *  THE BUG (measured, 9 WindowServer crashes, one frame; bench: exit 139 x9, the same no-.ips shape):
  *    QuartzCore CA::OGL::prepare_one_filter +0x7cd: rax = obj->vfn(+0x10)(); call *0x3e0(*rax). The object is
  *    SkyLight's quartzcore_vtable, a 14-entry dlsym table (0x70 bytes); +0x3e0 lies 0x370 past its end, on a SkyLight
  *    debug flag that is 0 → call 0. A WindowServer crash takes the whole GUI session with it.
- *  11-01 offline: 27's own x86_64 QuartzCore (Rosetta cryptex dyld_shared_cache_x86_64) holds the site exactly
+ *  offline: 27's own x86_64 QuartzCore (Rosetta cryptex dyld_shared_cache_x86_64) holds the site exactly
  *    once, QuartzCore __TEXT +0x1c9e72 — the library the host binds natively in the guest.
  *  THE FIX: the call returns a bool, and FALSE is the branch QuartzCore takes when there is no delegate at all.
  *    The 6-byte call becomes `xor eax,eax; nopl 0(%rax)`. Nothing else is touched; refuses unless exactly one hit.
@@ -27,7 +27,7 @@
 #include <unistd.h>
 
 static const unsigned char WSQ_SITE[] = {0x48,0x8b,0x08, 0x48,0x89,0xc7, 0xff,0x91,0xe0,0x03,0x00,0x00, 0x84,0xc0};
-/* 11-03 27.2 (26B123) QuartzCore grew its render structures by 0x10 (dsc272x86/qc272.py, 27.2 Rosetta x86 cache):
+/* 27.2 (26B123) QuartzCore grew its render structures by 0x10 (dsc272x86/qc272.py, 27.2 Rosetta x86 cache):
  *    delegate slot 0x3e0 -> 0x3f0; Update flag qword 0x540 -> 0x550, so backdrop-finalized 0x543&4 -> 0x553&4 and the
  *    added-all bit 38 (0x544&0x40) -> bit 39 (0x554&0x80). Every other byte of the three sites is identical. The layout
  *    is decided by whichever site matches first; every later site must agree or it is refused. */
@@ -42,14 +42,14 @@ static int wsq_layout_agree(int l, const char *what) {
 static const unsigned char WSQ_FIX[]  = {0x31,0xc0, 0x0f,0x1f,0x40,0x00};   /* replaces WSQ_SITE[6..11] */
 static volatile int wsq_done;
 
-/* 11-02 THE SECOND SITE: CARenderUpdateAddedAllContexts is DEAD CODE in 27's QuartzCore (1223.2.2, both arches):
+/* THE SECOND SITE: CARenderUpdateAddedAllContexts is DEAD CODE in 27's QuartzCore (1223.2.2, both arches):
  *    `cmpl $0, 0x21c(%rdi); je ret` tests an Update field nothing in the image ever writes (arm64e twin: 0x22c), so the
  *    call never reaches Update::added_all_contexts(false) -> add_backdrop_invalidations -> finalize_backdrop_invalidations,
  *    the ONLY writer of the flag prepare_layers_roi asserts on (ogl-layer.cpp:7179, bit 2 of byte 0x543).
  *    Real Macs never notice: SkyLight's Metal path (MetalCompositeLayer) has CARenderUpdateAddContext2 reach
  *    added_all_contexts on its own. The bench has no accelerator, so SkyLight composites in software
  *    (CompositorSW::CompositeLayersToDestination -> layer_tile_traverse), which calls ONLY CARenderUpdateAddedAllContexts
- *    before rendering -> unfinalized Update -> abort(), 20 runs on 11-02 (serial-1101au.log 11249, 13039).
+ *    before rendering -> unfinalized Update -> abort(), 20 runs (serial-1101au.log 11249, 13039).
  *  THE FIX: test the Update's real "added all contexts" bit instead — bit 38 of the flag word (0x544 & 0x40), the
  *    bit added_all_contexts sets and CARenderUpdateFinish already tests before calling it. An Update that was never
  *    finalized now is; one that was stays untouched. 9 bytes change at +4; the tail `jmp added_all_contexts` keeps its
@@ -71,7 +71,7 @@ static const unsigned char WSQ_AAC_FIX_272[9] = {
 enum { WSQ_AAC_AT = 4, WSQ_AAC_REL = 17 };
 static volatile int wsq_aac_done;
 
-/* 11-02 the REAL WindowServer render-path fix: NOP the prepare_layers_roi backdrop-finalized assertion.
+/* the REAL WindowServer render-path fix: NOP the prepare_layers_roi backdrop-finalized assertion.
  *    bytes = testb $0x4,0x543(%rcx) ; je <__assert_rtn ogl-layer.cpp:7179>. If the Update's finalized bit is clear the
  *    software compositor path asserts and WindowServer abort()s (48x on the VGA bench). NOP the 6-byte je so it always
  *    falls through (= treat as finalized, the only path a GPU Mac takes). rel32 pins the anchor to this exact 27 build. */
@@ -172,7 +172,7 @@ static int wsq_try(const struct mach_header *mh0, const char *name) {
     if (nhit != 1) {
         fprintf(stderr, "[wsquartz] REFUSED: the call site matched %d times in %s (expected 1) — nothing changed\n",
                 nhit, name);
-        wsq_bd_patch(mh, name, tsize);   /* 11-03: an independent site — on 27.2 this refusal kept the real fix from running */
+        wsq_bd_patch(mh, name, tsize);   /* an independent site — on 27.2 this refusal kept the real fix from running */
         return -1;
     }
     if (!wsq_layout_agree(lay, "delegate call site")) { wsq_bd_patch(mh, name, tsize); return -1; }
@@ -191,7 +191,7 @@ static int wsq_try(const struct mach_header *mh0, const char *name) {
     fprintf(stderr, "[wsquartz] patched QuartzCore prepare_one_filter delegate call at %p (+0x%lx) pid %d%s%s\n",
             (void *)at, (unsigned long)(at - text), getpid(), kr ? " — restoring r-x FAILED: " : "",
             kr ? mach_error_string(kr) : "");
-    wsq_bd_patch(mh, name, tsize);   /* 11-02 the render-path backdrop assertion, same QuartzCore image */
+    wsq_bd_patch(mh, name, tsize);   /* the render-path backdrop assertion, same QuartzCore image */
     return 0;
 }
 
@@ -273,7 +273,7 @@ int main(void) {
         f += r != -1;
         unsetenv("A2X_WSQUARTZ_AAC");
     }
-    /* 11-03 27.2: the 0x3f0 delegate site is recognised (layout 1); AddedAllContexts then gets the 0x554&0x80 test;
+    /* 27.2: the 0x3f0 delegate site is recognised (layout 1); AddedAllContexts then gets the 0x554&0x80 test;
      *  with the layout unknown AddedAllContexts is refused and untouched. */
     {
         size_t sz = 3 * 16384;

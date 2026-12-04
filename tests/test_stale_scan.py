@@ -1,6 +1,6 @@
 """A hardware report written before this Windows session is not built from; the PC is checked again.
 
-NM-Q7Q8YRXT: the user turned Intel VMD off in the firmware and the next Build still stopped on "the reported Intel VMD
+A user report: the user turned Intel VMD off in the firmware and the next Build still stopped on "the reported Intel VMD
 controller" - the report it read was the one from before the restart. A firmware change needs a restart, so a report
 older than the boot is the signal: the engine refuses it with the two times, and the app re-runs Check this PC."""
 import os

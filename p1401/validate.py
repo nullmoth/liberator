@@ -44,7 +44,7 @@ DORTANIA_BUILDS = "https://raw.githubusercontent.com/dortania/build-repo/builds/
 
 def _opencore_from_builds(fetch=None):
     """(url, sha256) of an OpenCore zip already in the cache whose SHA-256 Dortania's build list publishes - the list the
-    engine itself downloads OpenCore from. 1.9 build 10-10: the engine reused a cached OpenCorePkg ("already
+    engine itself downloads OpenCore from. 1.9 build: the engine reused a cached OpenCorePkg ("already
     downloaded") whose download was never written to its history, and the build stopped with "engine download history
     names no OpenCorePkg" though the zip was right there."""
     if fetch is None:
@@ -86,7 +86,7 @@ def ocvalidate_path():
     if not os.path.exists(zpath) or _sha256(zpath) != sha:
         tmp = zpath + ".tmp"
         req = urllib.request.Request(url, headers={"User-Agent": "1401"})
-        # 10-07: IncompleteRead mid-file failed the build. Normally the engine's own checked copy is
+        # IncompleteRead mid-file failed the build. Normally the engine's own checked copy is
         # already here (engine.download_and_save_file keeps it); this is the fallback, retried like the engine's.
         for attempt in range(4):
             try:
@@ -163,7 +163,7 @@ def run_ocvalidate(config_path):
     exe = ocvalidate_path()
     # ocvalidate is a plain C program that opens the path it is given through the ANSI file API, so a config under a
     # Windows account whose name is outside the system code page ("Failed to read %USERPROFILE%\\?M?N\\...") could not
-    # be read, and the build stopped with "ocvalidate issues=0" (115 build logs on 10-24 to 10-26). It runs from the
+    # be read, and the build stopped with "ocvalidate issues=0" (115 build logs). It runs from the
     # config's own folder and is given the bare file name, which is ASCII; Windows resolves the folder for it.
     folder, name = os.path.split(os.path.abspath(config_path))
     try:
@@ -186,7 +186,7 @@ def run_ocvalidate(config_path):
 
 
 def _listing(folder, limit=24):
-    """The file names in a folder, for a stop line. 2.6.5 build logs (6 builds, 3 PCs, 10-31) stopped on "UEFI driver
+    """The file names in a folder, for a stop line. 2.6.5 build logs (6 builds, 3 PCs) stopped on "UEFI driver
     missing on disk: HfsPlus.efi" (and apfs_aligned.efi), files OpenCore's binary-data download puts there, with nothing
     saying whether the folder held none of those files (that download never reached the build) or only lost this one (a
     security program removed it). The listing tells the two apart."""
@@ -334,7 +334,7 @@ def describe_file(path):
 def restore_release_components(efi_dir):
     """Puts the verified release's own bytes back under every boot file that is missing or differs (BOOTx64.efi,
     OpenCore.efi, its drivers). Returns one record per file replaced, with what was there. A fresh build produced
-    "EFI/OC/OpenCore.efi differs from the verified OpenCore release" (NM-YZZJY5WJ): whatever wrote that file - the
+    "EFI/OC/OpenCore.efi differs from the verified OpenCore release": whatever wrote that file - the
     engine's own download cache or security software - the EFI must leave here with the release's bytes or not at all,
     so the file is replaced from the verified zip before the check, and the check still runs after."""
     data, relative_paths, url = _release_files(efi_dir)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Shaneee's Fix PAT is swapped for Algrey's on a user's own AMD config (user report 10-10: RmInitAdapter failed
+"""Shaneee's Fix PAT is swapped for Algrey's on a user's own AMD config (user report: RmInitAdapter failed
 (0x25:0x40:1310) with Shaneee's on; Algrey's reached the desktop). Runs the setup's real step on stub configs, both ways."""
 import os
 import pathlib

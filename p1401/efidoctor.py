@@ -20,7 +20,7 @@ import sys
 import time
 from types import SimpleNamespace
 
-from . import bootfix, nullmoth, validate
+from . import bootfix, identity_ready, nullmoth, validate
 
 SMC_PLUGINS = {"SMCProcessor.kext", "SMCSuperIO.kext", "SMCBatteryManager.kext", "SMCLightSensor.kext", "SMCDellSensors.kext",
                "SMCRadeonGPU.kext", "SMCAMDProcessor.kext"}
@@ -57,7 +57,7 @@ def reorder(cfg):
 
 
 # Intel models Apple's macOS 15 / macOS 26 installers accept (boot.efi refuses any other with "This version of Mac OS X
-# is not supported on this platform!" - stick logs 10-10: Mac-7BA5B2D9E42DDD94 = iMacPro1,1 on 26, Mac-F42386C8 on 15).
+# is not supported on this platform!" - stick logs: Mac-7BA5B2D9E42DDD94 = iMacPro1,1 on 26, Mac-F42386C8 on 15).
 SEQUOIA_MODELS = {"iMac19,1", "iMac19,2", "iMac20,1", "iMac20,2", "iMacPro1,1", "MacPro7,1", "Macmini8,1", "MacBookAir9,1",
                   "MacBookPro15,1", "MacBookPro15,2", "MacBookPro15,3", "MacBookPro15,4", "MacBookPro16,1", "MacBookPro16,2",
                   "MacBookPro16,3", "MacBookPro16,4"}
@@ -92,6 +92,7 @@ def check(root, report=None, boot_logs=(), fix=False, stopped_at=""):
         problems.append(f"file check could not run: {type(error).__name__}: {error}")
     # notes, not problems: 1401 also plans older macOS for older PCs (macOS 12 on a MacBookPro13,1), where they do not apply
     notes = smbios_problems(cfg)
+    notes += ["Apple ID: " + t for t in identity_ready.format_findings(identity_ready.check(cfg))]
     order = order_problems(cfg)
     if order:   # the order is a fix, not a problem: drop validate's own wording of it
         problems = [x for x in problems if "before Lilu" not in x]
@@ -106,6 +107,12 @@ def check(root, report=None, boot_logs=(), fix=False, stopped_at=""):
 
     target = cfg if fix else _plist_copy(cfg)
     result = SimpleNamespace(hardware=hw, disabled_devices={})
+    generic = (target.get("PlatformInfo") or {}).get("Generic") or {}
+    rom = identity_ready.rom_bytes(generic.get("ROM"))
+    if rom is not None and len(rom) == 6 and not identity_ready.is_unicast(rom):
+        change("rom-unicast", rom.hex().upper(), identity_ready.unicast_rom(rom).hex().upper(),
+               "a multicast value is not a valid network address; this changes the Mac Apple's services see")
+        generic["ROM"] = identity_ready.unicast_rom(rom)
     nv_args = ((target.get("NVRAM", {}).get("Add", {}).get("7C436110-AB2A-4BBB-A880-FE41995C9F82", {}) or {}).get("boot-args") or "")
     if hw and nullmoth.cards(hw):
         target.setdefault("NVRAM", {}).setdefault("Add", {})

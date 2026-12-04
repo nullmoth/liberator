@@ -23,9 +23,9 @@ ABI_RET = '{ i64, <2 x i64> }'
 BIND_TY = {'i': 'i64', 'd': 'double', 'f': 'float'}
 
 
-#  10-05 A NATIVE RETURN NARROWER THAN 32 BITS. Apple arm64 callees extend bool/char/short results to 32 bits and
+#  A NATIVE RETURN NARROWER THAN 32 BITS. Apple arm64 callees extend bool/char/short results to 32 bits and
 #    arm64 callers rely on it (`cbz w0` after os_unfair_lock_trylock). x86-64 only defines the low 8/16 bits: measured on
-#    studio, os_unfair_lock_trylock on a BUSY lock returns rax=0x100 — `cbz w0` read "acquired" and Red's resource cache
+#    an x86 PC, os_unfair_lock_trylock on a BUSY lock returns rax=0x100 — `cbz w0` read "acquired" and Red's resource cache
 #    (0x103fe5a1c) entered a critical section another thread held. Every such bind is narrowed to its C width, then
 #    extended exactly as the arm64 callee would have (zero for bool/unsigned, sign for signed).
 NARROW_RET = {'bool': (8, 0), '_Bool': (8, 0), 'Boolean': (8, 0), 'BOOL': (8, 0), 'unsigned char': (8, 0), 'uint8_t': (8, 0),
@@ -66,7 +66,7 @@ def bind_thunk(sym, ret, kinds):
     pre, call, ni, nf, nstk, sp = [], [], 0, 0, 0, False
     for c in kinds:
         if c == 'i':
-            #  10-23 THE NINTH INTEGER ARGUMENT IS ON THE STACK, NOT IN A REGISTER. This thunk has the
+            #  THE NINTH INTEGER ARGUMENT IS ON THE STACK, NOT IN A REGISTER. This thunk has the
             #    LIFTED signature, which declares %a0..%a7 only, so `%a{ni}` past 7 named a value that does
             #    not exist and the whole module died in the verifier: macOS 27's diskimages-helper calls
             #    CFUserNotificationDisplayAlert (double + TEN pointers) and the build stopped with
@@ -207,7 +207,7 @@ AMX_LDST = {0: ('x', 8, True),  2: ('x', 8, False),
 #    stronger. The original probe could not have found the difference: macOS arm64 user
 #    space begins at 0x100000000, so every real pointer already has bit 32 set and OR-ing
 #    it in is a no-op that reads exactly like "ignored". Measured in BOTH directions on
-#    2026-09-22: a buffer at 0x7543004000 loads correctly as given, and the SAME address
+#    a buffer at 0x7543004000 loads correctly as given, and the SAME address
 #    with bit 32 cleared takes a Bus error. Masking it off corrupts every AMX transfer
 #    whose buffer sits above 4 GB, which on this OS is every buffer.
 AMX_ADDR_MASK = 0x00FFFFFFFFFFFFFF
@@ -232,7 +232,7 @@ CONDS = {'eq', 'ne', 'cs', 'hs', 'cc', 'lo', 'mi', 'pl', 'vs', 'vc',
 
 #  THE ARRANGEMENT IS NOT ALWAYS ON THE MNEMONIC. Apple writes `movi.2d v0, #0` but also
 #    `movi d0, #0x000000ffffffff` and `shl d6, d5, #0x20` — same instruction class, shape
-#    carried by the REGISTER instead. Measured 2026-09-22: 3 of libz's last 5 blocked
+#    carried by the REGISTER instead. Measured: 3 of libz's last 5 blocked
 #    functions were this one parsing gap, not a missing operation.
 VEC_BARE = {'movi', 'mvni', 'mov', 'shl', 'ushr', 'sshr', 'add', 'sub', 'mul',
             'and', 'orr', 'eor', 'not', 'mvn', 'neg', 'abs', 'dup', 'ext',
@@ -256,7 +256,7 @@ VREG = re.compile(r'^[qdshb]\d+$')
 GPRT = re.compile(r'^([wx]\d+|wzr|xzr)$')
 #  THE LSE ATOMIC FAMILY IS A GRAMMAR, NOT A LIST. `ld<op>{a}{l}{b|h}` — ordering
 #    suffix BEFORE size suffix — so one regex covers 80 mnemonics. Measured in the
-#    2026-09-22 cache sweep: the acquire/release + atomic families were 76.5% of all
+#    cache sweep: the acquire/release + atomic families were 76.5% of all
 #    whole-function translation failures, `stlr` alone 69.5%.
 LSE = re.compile(r'^(ld|st)(add|clr|set|eor|smax|smin|umax|umin)(a?l?)(b|h)?$')
 SWP = re.compile(r'^swp(a?l?)(b|h)?$')
@@ -376,12 +376,12 @@ CMPBR_PRED = {'eq': 'eq', 'ne': 'ne', 'gt': 'sgt', 'ge': 'sge', 'lt': 'slt',
 
 CAS = re.compile(r'^cas(a?l?)(b|h)?$')
 AORD = {'': 'monotonic', 'a': 'acquire', 'l': 'release', 'al': 'acq_rel'}
-#  10-05 THE GUEST MEMORY MODEL. An arm64 plain ldr/str is single-copy atomic and coherent per address — defined under
+#  THE GUEST MEMORY MODEL. An arm64 plain ldr/str is single-copy atomic and coherent per address — defined under
 #    races, and every lock-free structure in a program relies on that (Red's job queue, its allocator's cross-thread
 #    free queue, refcounts). A plain LLVM load/store is NOT: per llvm.org/docs/Atomics.html a racing NotAtomic load is
 #    `undef`, and the optimizer may re-read a load, split or narrow a store, or store a value that would not be stored.
 #    Lifting guest plain accesses as NotAtomic made Cyberpunk's lock-free code undefined: -O2 broke it only under
-#    multithreaded timing (blocks reissued from a live cross-thread free queue, measured 10-05) while every
+#    multithreaded timing (blocks reissued from a live cross-thread free queue, measured) while every
 #    single-threaded certifier stayed green. `monotonic` is exactly ARM's plain-access guarantee and lowers to the same
 #    x86 mov. ARM2X86_PLAIN_ORDER=notatomic restores the old lifting for an A/B only.
 import os as _os
@@ -425,7 +425,7 @@ FCVTRND = {'a': 'round', 'm': 'floor', 'n': 'roundeven', 'p': 'ceil', 'z': 'trun
 #  R8 — THE TWO-ARRANGEMENT FORMS. llvm-objdump CANNOT use Apple's `mn.arr` shorthand
 #    when destination and source have DIFFERENT shapes, so these arrive as a bare mnemonic
 #    with the arrangement written on each register: `fcvtl v0.2d, v0.2s`.
-#  MEASURED 2026-09-22: 40 of the 170 functions R7 still failed were exactly this, and
+#  MEASURED: 40 of the 170 functions R7 still failed were exactly this, and
 #    they are a ROUTING gap, not a semantics one — the dispatch never saw them, because it
 #    keys on a dot in the MNEMONIC. An arm that is never reached looks identical to an arm
 #    that does not exist.
@@ -438,7 +438,7 @@ HALF = {'16b': '8b', '8h': '4h', '4s': '2s', '2d': '1d'}
 #    these abort — but they must abort as NotImplementedError (an architectural limit)
 #    and NOT as a ValueError out of imm() (which reads as translator breakage).
 #  `pn8` IS AN SME2 PREDICATE-AS-COUNTER and `\bp\d+\b` does not match it. Measured
-#    2026-09-22 on the instance ruler: ptrue/whilelt with a pn operand were reported as
+#    on the instance ruler: ptrue/whilelt with a pn operand were reported as
 #    translator gaps. A limit misfiled as a gap is the same lie as a gap misfiled as a
 #    limit — both make the remaining work the wrong size.
 SVEREG = re.compile(r'\b[zp]n?\d+\b|\bza\d*\b', re.I)
@@ -635,7 +635,7 @@ class Lifter:
         self.jt_data = jump_table_data(insns)
         if self.jt_data and len(self.jt_data) < len(insns):
             insns = [t for t in insns if t[0] not in self.jt_data]
-        #  rung 6 (10-03): WAS set(known) — a COPY of the whole program's function set per function. On Cyberpunk that is a
+        #  rung 6: WAS set(known) — a COPY of the whole program's function set per function. On Cyberpunk that is a
         #    450,000-entry set copied 447,510 times (~75 CPU-minutes); the lift itself is ~6. Membership only is ever asked.
         self.insns, self.name = insns, name
         self.known = known if isinstance(known, (set, frozenset)) else set(known)
@@ -645,14 +645,14 @@ class Lifter:
         self.lo = insns[0][0]
         self.hi = insns[-1][0]
         self.labels = {self.lo}
-        #  10-21 SWIFT ASYNC: every swifttailcc function (and every resume point) of arm64 Swift code opens with
+        #  SWIFT ASYNC: every swifttailcc function (and every resume point) of arm64 Swift code opens with
         #    `orr x29, x29, #0x1000000000000000` — the extended-frame marker, bit 60 of the frame pointer — and clears it
         #    again (`and x29, x29, #0xefff...`) just before its final tail transfer. Nothing else emits it, so it says exactly
         #    "x22 is an async context here and the last transfer is an async tail call" (see native_hint).
         #     ...but a FRAMELESS async function (`leaf`: str x0,[x22,#0x10] / b swift_task_switch) or resume point has no frame, so
         #    no marker: ASYNC_FNS (xlat2) names those from the register they read.
         self.async_fn = self.lo in ASYNC_FNS or any(mn_ == 'orr' and list(ops_) == ['x29', 'x29', '#0x1000000000000000'] for _, mn_, ops_ in insns[:3])
-        #  10-03 C++ exceptions: one landing-pad block per (arm64 pad, clause list), shared by every call that uses it
+        #  C++ exceptions: one landing-pad block per (arm64 pad, clause list), shared by every call that uses it
         self.eh = EH.get(self.lo)
         self.eh_sites, self.eh_pads, self.eh_n, self.eh_decls = [], {}, 0, set()
         if self.eh:
@@ -681,7 +681,7 @@ class Lifter:
                  or mn in ('cbz', 'cbnz', 'tbz', 'tbnz'))
                     and i + 1 < len(insns)):
                 self.labels.add(insns[i + 1][0])
-        #  R11 A COMPUTED JUMP TABLE LANDS WHERE NOTHING BRANCHES. Measured 2026-09-22 on
+        #  R11 A COMPUTED JUMP TABLE LANDS WHERE NOTHING BRANCHES. Measured on
         #    a real Xeon: `_zlibDecodeBuffer` does
         #        ldrsw x16, [x17, x16, lsl #2] ; adr x17, 0x1916e4154 ; add x16, x17, x16 ; br x16
         #    and `_lzvn_decode_buffer` does the same with a 16-bit table. The targets are
@@ -733,7 +733,7 @@ class Lifter:
         #    An accessor that cannot recognise its own operand BLOCKS (engineering.md §3).
         if VREG.match(r):
             raise NotImplementedError(f'{who}: {r!r} is a VECTOR register, not a GPR')
-        #  10-03 (rung 6): an operand that is NOT a register name at all — `0x10c010bc8 <dyld_stub_binder+…>`, an
+        #  (rung 6): an operand that is NOT a register name at all — `0x10c010bc8 <dyld_stub_binder+…>`, an
         #    unstripped disassembler annotation — became `ptr %0x10c010bc8`. Anything outside the GPR grammar BLOCKS by name.
         if not GPR.match(r):
             raise NotImplementedError(f'{who}: {r!r} is not a general-purpose register')
@@ -755,7 +755,7 @@ class Lifter:
         #    An accessor that cannot recognise its own operand BLOCKS (engineering.md §3).
         if VREG.match(r):
             raise NotImplementedError(f'{who}: {r!r} is a VECTOR register, not a GPR')
-        #  10-03 (rung 6): an operand that is NOT a register name at all — `0x10c010bc8 <dyld_stub_binder+…>`, an
+        #  (rung 6): an operand that is NOT a register name at all — `0x10c010bc8 <dyld_stub_binder+…>`, an
         #    unstripped disassembler annotation — became `ptr %0x10c010bc8`. Anything outside the GPR grammar BLOCKS by name.
         if not GPR.match(r):
             raise NotImplementedError(f'{who}: {r!r} is not a general-purpose register')
@@ -768,7 +768,7 @@ class Lifter:
     def vslot(self, tok):
         """v3 / q3 / d3 / s3 / b3 all name the SAME 128-bit register — slot %v3."""
         r = tok.strip().lstrip('%').split('.')[0]
-        #  MEASURED 2026-09-22, AND IT WAS SILENT: `mov.s w0, v5[0]` reached here with
+        #  MEASURED, AND IT WAS SILENT: `mov.s w0, v5[0]` reached here with
         #    a GPR token. 'w' is not in the strip class, so this returned 'vw0' and the
         #    lifter emitted `load ptr %vw0` — a register that no alloca ever defined.
         #    coverage.py counted that function as TRANSLATED WHOLE because nothing raised.
@@ -801,7 +801,7 @@ class Lifter:
         return v
 
     def carry_at(self, i):
-        """ 10-21 MAY THE ASYNC TAIL TRANSFER AT INSTRUCTION i CARRY THE 7th/8th INTEGER ARGUMENT (arm64 x6/x7; x86-64 has six
+        """ MAY THE ASYNC TAIL TRANSFER AT INSTRUCTION i CARRY THE 7th/8th INTEGER ARGUMENT (arm64 x6/x7; x86-64 has six
            integer argument registers, so those two travel on the stack)? A deferred tail call (indirect_tail / NATIVE_ADAPTER_IR)
            has no room for stack words, a nested one does. The arguments of THIS call were set up after the previous call, so
            x6/x7 count if they are mentioned between the previous call (or the function entry) and here.  Not "anywhere in
@@ -814,11 +814,11 @@ class Lifter:
         return False
 
     def native_hint(self, i=0):
-        """ 10-20 tell the native adapter which convention an indirect tail transfer's NATIVE target has. An import stub
-           names its callee's by symbol (STUB_CC).  10-21 An async guest function's `br` is an ASYNC tail call whatever it
+        """ tell the native adapter which convention an indirect tail transfer's NATIVE target has. An import stub
+           names its callee's by symbol (STUB_CC).  An async guest function's `br` is an ASYNC tail call whatever it
            reaches (a witness-table or closure entry, a native ResumeParent): hint 3 = swifttailcc with the context in r14.
             Stored only on the dispatch path: __arm2x86_lookup clears it when the target is translated code."""
-        #  10-22 AN ASYNC IMPORT STUB STORES 5, NOT 3. Its callee is KNOWN swifttailcc (callee-pop), but its x22 need not be a
+        #  AN ASYNC IMPORT STUB STORES 5, NOT 3. Its callee is KNOWN swifttailcc (callee-pop), but its x22 need not be a
         #    context: swift_continuation_await takes the continuation context as an ordinary FIRST argument, and WallpaperAgent
         #    reached it with x22 = a Swift object (isa 0x100218218, refcount 3). The adapter rejected that as a context (right) and
         #    took the plain swiftcc path (wrong): the callee's `retq $8` left the adapter 8 bytes off and it returned into the
@@ -828,8 +828,8 @@ class Lifter:
         elif self.async_fn: self.e(f'store i8 {4 if self.carry_at(i) else 3}, ptr @__arm2x86_native_hint')   # 4: may carry stack words
 
     def indirect_tail(self, a0, args):
-        """ 10-21 THE INDIRECT TAIL TRANSFER (`br xN`). An ordinary function calls the target and returns its result,
-           handing its own register file back afterwards (the 10-03 XR_TAIL_KEEP rule: its CALLER reads x19-x28 once it
+        """ THE INDIRECT TAIL TRANSFER (`br xN`). An ordinary function calls the target and returns its result,
+           handing its own register file back afterwards (the XR_TAIL_KEEP rule: its CALLER reads x19-x28 once it
            returns). An ASYNC function has no such caller — control never comes back to it, a swift async function ends by
            transferring to its ResumeParent — so its transfer is a true `musttail`: a `for await` over elements that are
            already buffered resumes the guest from the native runtime from inside the guest, and with a nested call every
@@ -842,7 +842,7 @@ class Lifter:
             return
         r = self.t()
         self.e(f'{r} = call {ABI_RET} @__arm2x86_dispatch(i64 {a0}, {args})')
-        if self.lo in NONABI: self.xr_xfer(XR_TAIL_KEEP, True)   #  10-03: hand our file back after the tail call
+        if self.lo in NONABI: self.xr_xfer(XR_TAIL_KEEP, True)   #  hand our file back after the tail call
         self.e(f'ret {ABI_RET} {self.this_ret(r)}')
 
     def xr_xfer(self, regs, put):
@@ -851,24 +851,24 @@ class Lifter:
         for ln in xr_lines(regs, put, f's{self.xr_n}'): self.e(ln.strip())
 
     def xr_tail_pub(self, full_if_nonabi=False):
-        """ 10-21 A TAIL TRANSFER PUBLISHES WHAT THIS FUNCTION DEFINES. The 10-20 rule (an on-contract caller
+        """ A TAIL TRANSFER PUBLISHES WHAT THIS FUNCTION DEFINES. The rule (an on-contract caller
            publishes only XR_ABI_IN, because it never received a file) is right about what it must NOT write and
            wrong about what it must: measured on callmx -Oz, all 75 failing sites are on-contract callers that
            DEFINE x9 and tail-call an off-contract callee which loads x9 from @__arm_xr+72 — so the callee read the
            grandparent's x9 and the caller's own value was dropped (300 differing lines at -Oz, 0 at -O1/-O2).
-           Publishing the full file brings the 10-20 erasure straight back (the registers a function never wrote
+           Publishing the full file brings the erasure straight back (the registers a function never wrote
            hold the entry ZERO, not the caller's value), so the set is the MIDDLE one: XR_ABI_IN + every XR_FULL_IN
            register this function actually stores to. Resolved after lifting — the defines are only all known then —
            see xr_tail_resolve.  The matching entry load is what makes a NOT-taken path right too: a function that
            defines x9 on one path and tail-calls on another publishes the value it loaded at entry, i.e. its
            caller's, unchanged. Loading at ENTRY and not at the site is deliberate: nothing has run yet that could
-           have overwritten @__arm_xr.  The 10-20 negative control still passes by construction — the Dock thunk
+           have overwritten @__arm_xr.  The negative control still passes by construction — the Dock thunk
            at 0x100153cb0 writes x4/x5 only, neither is in XR_FULL_IN, so its set stays exactly XR_ABI_IN."""
         self.xr_tail_n = getattr(self, 'xr_tail_n', 0) + 1
         self.e(f';;XRTAIL{self.xr_tail_n}' + ('F' if full_if_nonabi else ''))
 
     def xr_tail_resolve(self, head, body):
-        """ 10-21 fill in the XRTAIL/XRIN markers now that every store in the function is known."""
+        """ fill in the XRTAIL/XRIN markers now that every store in the function is known."""
         import re as _re
         pub = list(XR_ABI_IN)
         if self.lo not in NONABI and any(ln.strip().startswith(';;XRTAIL') for ln in body):
@@ -895,7 +895,7 @@ class Lifter:
         #    instruction's, and four arms that count register reads must not see it.
         self.e('; --- R12 epilogue: return x0 and v0 ---')
         self.xr_xfer(XR_FULL_OUT if self.lo in NONABI else XR_ABI_OUT, True)   #  rung 6 the rest of the return
-        #  10-21 sp IS AN OUT VALUE OF OFF-CONTRACT CODE. clang outlines a big prologue into a
+        #  sp IS AN OUT VALUE OF OFF-CONTRACT CODE. clang outlines a big prologue into a
         #    shared helper that allocates the caller's frame and RETURNS WITH sp STILL LOWERED
         #    (`sub sp, sp, #0xc0` / saves x19-x28 / `ret`, with a matching `add sp, sp, #0xc0` epilogue
         #    helper). XR_FULL_OUT moves x1-x28 + v1-v31 + nzcv and did NOT include sp, so the caller
@@ -905,7 +905,7 @@ class Lifter:
         #    libobjc reported "Weak reference at 0x1038bfda0 contains 0x100400ae0, should contain
         #    0x600002268510" and objc_retain faulted. sp rides @__arm_sp, which already means "the real
         #    ARM sp" -- publish it here and reload it after the call.
-        #  10-22 AND EVERY FUNCTION, NOT ONLY OFF-CONTRACT ONES. An off-contract helper that tail-calls an ON-contract
+        #  AND EVERY FUNCTION, NOT ONLY OFF-CONTRACT ONES. An off-contract helper that tail-calls an ON-contract
         #    function returns through that function's `ret`; its internal calls had published their LOWERED sp and it never
         #    republished, so the helper's caller reloaded a too-low sp and its [sp, #N] slots moved under live data.
         #    MenuBarAgent (dtrace on swift_cvw_initWithCopy): a MenuBarAgentSettings value at 0x104cb9500 had a second
@@ -1064,7 +1064,7 @@ class Lifter:
 
     # flags -------------------------------------------------------------------
     def setflags(self, w32, A, B, sub_op, pred=None, nzcv=0):
-        """ N, Z, C AND V. The flag model held only Z and C until 2026-09-22, which made
+        """ N, Z, C AND V. The flag model held only Z and C, which made
            every signed condition (lt/le/gt/ge/mi/vs) unimplementable — measured: 4 libz
            functions failed on `condition le`/`lt` alone.
             V IS NOT 'CARRY FOR SIGNED'. It is the sign overflow of the operation; treating
@@ -1099,7 +1099,7 @@ class Lifter:
 
     def setflags_add(self, w32, A, B):
         """ THE CARRY OUT OF AN ADD IS NOT ALWAYS FALSE. This stored `i1 false` into %C
-           unconditionally until 2026-09-22. inflateStateCheck ends `cmn w8,#0x20 ; cset w0,lo`,
+           unconditionally. inflateStateCheck ends `cmn w8,#0x20; cset w0,lo`,
            which READS that carry — with a constant false the state check INVERTS and every
            call returns a plausible wrong answer. Carry = the sum wrapped, at the op width."""
         self.setflags(w32, A, B, False)
@@ -1219,12 +1219,12 @@ class Lifter:
             tl = f'OUT{taken:x}'
         if nxt in self.labels:
             nl = f'L{nxt:x}'
-        else:   #  10-03 the NOT-taken path runs off this function's end (37 in Cyberpunk): continue into the next one
+        else:   #  the NOT-taken path runs off this function's end (37 in Cyberpunk): continue into the next one
             nl = f'FT{nxt:x}'; self.ft_targets.add(nxt)
         self.e(f'br i1 {c}, label %{tl}, label %{nl}')
 
     def setflags_logic(self, o, w32):
-        """ 10-03 (instruction certifier vs the M4: 17 forms of ands/bics/tst differed): a LOGICAL flag-setting op sets ALL
+        """ (instruction certifier vs the M4: 17 forms of ands/bics/tst differed): a LOGICAL flag-setting op sets ALL
            FOUR flags — N = the result's top bit AT ITS WIDTH (31 for w, 63 for x), Z = result == 0 at that width, C = 0,
            V = 0. It WAS Z only (+ C for two of the three): N and V kept stale values, so b.mi / b.lt / b.ge after a tst
            went the wrong way."""
@@ -1257,7 +1257,7 @@ class Lifter:
         r = self.t()
         self.e(f'{r} = call {ABI_RET} @fn_{tgt:x}({self.abi_args()})')
         self.xr_xfer(XR_FULL_OUT if full else XR_ABI_OUT, False)   #  rung 6 x1 + v1-v3 back (pairs, HFA)
-        if full:   #  10-21 and sp, which an outlined prologue leaves lowered for us (see abi_ret)
+        if full:   #  and sp, which an outlined prologue leaves lowered for us (see abi_ret)
             sp_ = self.t(); self.e(f'{sp_} = load i64, ptr @__arm_sp'); self.wr('sp', sp_)
         return self.abi_split(r)
 
@@ -1274,7 +1274,7 @@ class Lifter:
               says the same about rax/eax. `call i32` + zext is the faithful model —
               `call i64` would hand the lifted code 32 bits of garbage that happens to
               read correct on this machine today.
-            10-21 PUBLISH @__arm_sp ON EVERY NATIVE CALL. This used to publish only for
+            PUBLISH @__arm_sp ON EVERY NATIVE CALL. This used to publish only for
               an `rf` or `va` bind, reasoning that "a native callee builds its frame on the
               REAL x86 stack, so publishing would be a lie that only matters the day
               something reads it". That day came. A native callee that calls BACK into guest
@@ -1311,7 +1311,7 @@ class Lifter:
                 g = self.t(); self.e(f'{g} = getelementptr inbounds i8, ptr @__arm2x86_rf, i64 {8 * i}')
                 self.e(f'store i64 {self.rd(f"x{i}")}, ptr {g}')
             if b.get('xin') is not None:
-                #  10-25 THE ARGUMENT IS IN xN, NOT x0 (libobjc's arm64-only objc_retain_xN / objc_release_xN).
+                #  THE ARGUMENT IS IN xN, NOT x0 (libobjc's arm64-only objc_retain_xN / objc_release_xN).
                 #    The register file holds x0..x8 only, so a handler reading x19 read the v-register area: the
                 #    rrx2 oracle printed x0 != object and a release that never happened for x19/x23/x28.
                 xr = b['xin']; self.e(f'store i64 {self.rd(f"x{xr}")}, ptr @__arm2x86_rf')
@@ -1342,7 +1342,7 @@ class Lifter:
         #    register, a floating-point one the next v register — they do not share a
         #    counter on either ABI. Reading x0 for a `double` argument was the bug.
         _a, ni, nf = [], 0, 0
-        #  rung 6 (10-03 review): an integer argument past x7 (or a float past v7) WAS read from x8, x9 ... — whatever those
+        #  rung 6 (review): an integer argument past x7 (or a float past v7) WAS read from x8, x9 ... — whatever those
         #    registers held. AAPCS64-Darwin passes it on the STACK, packed at its natural alignment; the bind reads it there
         #    with the size sigdb took from clang's own type. A stack argument of unknown size BLOCKS by name.
         sizes, so = b.get('sizes') or [], [0]
@@ -1410,18 +1410,18 @@ class Lifter:
     # ── the instruction set ──────────────────────────────────────────────────
     def lift(self):
         out_targets = set()
-        self.ft_targets = set()   #  10-03 fall-through past this function's end (see br() and the end of lift())
+        self.ft_targets = set()   #  fall-through past this function's end (see br() and the end of lift())
         if self.insns and self.insns[0][1] == 'udf':
-            #  10-03 A 'FUNCTION' THAT STARTS WITH udf IS DATA. Executing udf traps on the real machine, so no code
+            #  A 'FUNCTION' THAT STARTS WITH udf IS DATA. Executing udf traps on the real machine, so no code
             #    enters here; Galaxy's 0x10ea11140 (udf #0x1, udf #0x0, ...) is a table whose later words decode as SME
             #    smop4a and stopped the build. It lifts as the trap the hardware would raise, by name.
             self.body.append(f'L{self.lo:x}:')
             self.e(f'call void @__arm2x86_unimplemented(i64 {self.lo})'); self.e('unreachable')
             return out_targets
         term = True
-        eh_pend = None   #  10-03 (body index, pad) of a call inside an exception range, converted to `invoke` below
+        eh_pend = None   #  (body index, pad) of a call inside an exception range, converted to `invoke` below
         for i, (a, mn, ops) in enumerate(self.insns):
-            nxt = self.insns[i+1][0] if i+1 < len(self.insns) else a + 4   #  10-03: past the end = the next address
+            nxt = self.insns[i+1][0] if i+1 < len(self.insns) else a + 4   #  past the end = the next address
             if eh_pend: self.eh_invoke(*eh_pend); eh_pend = None
             if a in self.labels:
                 if not term: self.e(f'br label %L{a:x}')
@@ -1562,7 +1562,7 @@ class Lifter:
                     s = self.t(); self.e(f'{s} = lshr i64 {v}, {lsb}')
                     o = self.t(); self.e(f'{o} = and i64 {s}, {mask}')
                 elif mn == 'sbfiz' and w < 64:
-                    #  10-03 (certifier vs M4): SBFIZ sign-extends the FIELD (bit w-1), THEN shifts. It shifted first and
+                    #  (certifier vs M4): SBFIZ sign-extends the FIELD (bit w-1), THEN shifts. It shifted first and
                     #    sign-extended at width w, taking the sign from the wrong bit whenever lsb > 0.
                     tr = self.t(); self.e(f'{tr} = trunc i64 {v} to i{w}')
                     ex = self.t(); self.e(f'{ex} = sext i{w} {tr} to i64')
@@ -1781,7 +1781,7 @@ class Lifter:
                 #    The ldrs* forms SIGN-extend;  zero-extending them silently turns a
                 #    negative index into a 4-billion-entry offset.
                 signed = mn in ('ldrsw', 'ldrsb', 'ldrsh', 'ldursw', 'ldursb', 'ldursh')
-                #  MEASURED 2026-09-22, AND IT WAS COMPLETELY SILENT. `ldr d0, [x1]`
+                #  MEASURED, AND IT WAS COMPLETELY SILENT. `ldr d0, [x1]`
                 #    took this GPR path: the width rule is `64 if ops[0][0] == 'x' else 32`,
                 #    so it loaded THIRTY-TWO bits, then stored them to `%d0` — a register no
                 #    alloca ever defined. `str d0` was the same bug in reverse, writing 32
@@ -1802,7 +1802,7 @@ class Lifter:
                 #    the ldr handler never did. Four libz functions died on it.
                 pre = ops[1].endswith('!')
                 if re.fullmatch(r'0x[0-9a-f]+', ops[1].strip()):
-                    #  10-03 LDR (LITERAL): a PC-relative constant in the code pages, already resolved to its ADDRESS by
+                    #  LDR (LITERAL): a PC-relative constant in the code pages, already resolved to its ADDRESS by
                     #    the disassembler. The image is mapped at its own addresses, so this is a plain load.
                     #  WAS read as a register name and refused — libsteam_api, Bink and Galaxy, 4 shards.
                     ea = str(int(ops[1].strip(), 16)); pre = False
@@ -1840,7 +1840,7 @@ class Lifter:
                 #    wrote the second register over the first half of the first one's slot
                 #    and lost 16 bytes per pair. The stride is the REGISTER WIDTH.
                 vecp = bool(VREG.match(ops[0].strip()))
-                #  AND A `w` PAIR STRIDES BY 4 AND TOUCHES 4 BYTES. Measured 2026-09-22:
+                #  AND A `w` PAIR STRIDES BY 4 AND TOUCHES 4 BYTES. Measured:
                 #    `ldp w8, w2, [x21, #0x40]` in _inflateGetDictionary strode by 8, so w2
                 #    got the low half of state->window instead of state->wnext and the
                 #    second memmove ran off a garbage pointer — a SEGFAULT, which is the
@@ -1853,7 +1853,7 @@ class Lifter:
                 #    the stride and access width follow the MNEMONIC, not the register
                 #    letter. Treating it as a plain ldp strides by 8 and reads 16 bytes
                 #    where ARM reads 8: the identical 32-bit-pair bug that sat under
-                #    3,051 green arms on 2026-09-22, wearing a different name.
+                #    3,051 green arms, wearing a different name.
                 sw = mn == 'ldpsw'
                 w32 = sw or (not vecp and ops[0].strip()[0] in 'wW')
                 stride = ({'q': 16, 'd': 8, 's': 4, 'h': 2, 'b': 1}[ops[0].strip()[0]]
@@ -1954,7 +1954,7 @@ class Lifter:
                     out_targets.add(tgt); self.e(f'br label %OUT{tgt:x}')
                 term = True
             elif mn == 'bl' and self.target(mn, ops) in NOOP_CALLS:
-                pass   #  10-03 ___chkstk_darwin: see NOOP_CALLS — registers, flags and memory untouched, as on the hardware
+                pass   #  ___chkstk_darwin: see NOOP_CALLS — registers, flags and memory untouched, as on the hardware
             elif mn == 'bl':
                 tgt = self.target(mn, ops)
                 if tgt in self.known:
@@ -1996,7 +1996,7 @@ class Lifter:
                     self.native_hint(i)
                     self.indirect_tail(a0, args); term = True
             elif (mn == 'blr' and ops == ['x16'] or mn in ('blraa', 'blrab') and ops == ['x16', 'x17']) and self.got_call_slot(i) in NOOP_CALLS:
-                pass   #  10-03 `blr x16` through the ___chkstk_darwin GOT slot: see NOOP_CALLS
+                pass   #  `blr x16` through the ___chkstk_darwin GOT slot: see NOOP_CALLS
             elif mn in ('blr', 'blraa', 'blrab', 'blraaz', 'blrabz'):
                 #  THE INDIRECT CALL — this is how objc_msgSend dispatches, and it is the
                 #    mechanism R5 turns on. The PAC variants authenticate the target first;
@@ -2009,7 +2009,7 @@ class Lifter:
                 self.xr_xfer(XR_ABI_IN, True)   #  rung 6 x8 (sret) to the callee
                 r = self.t()
                 self.e(f'{r} = call {ABI_RET} @__arm2x86_dispatch(i64 {a0}, {args})')
-                self.xr_xfer(XR_ABI_OUT, False)   #  rung 6 x1 + v1-v3 back.  10-20: a NATIVE target through the
+                self.xr_xfer(XR_ABI_OUT, False)   #  rung 6 x1 + v1-v3 back. A NATIVE target through the
                 #    adapter now writes them too (C: rdx/xmm1; Swift: rdx/rcx/r8/xmm1-3 + the swifterror r12 -> x21). A native
                 #    C function returning a struct through a hidden pointer is still not carried (cxx_bridge handles the known ones)
                 self.wr('x0', self.abi_split(r))
@@ -2125,7 +2125,7 @@ class Lifter:
                 #  A trap is NOT a nop. Reaching one means the original code decided the
                 #    state was impossible; continuing past it invents an answer.
                 #  AND A TRAP IS NOT A TRANSLATION GAP — it gets its OWN symbol.
-                #    Measured 2026-09-22: `__arm2x86_unimplemented` was emitted for BOTH,
+                #    Measured: `__arm2x86_unimplemented` was emitted for BOTH,
                 #    so the coverage number counted 5 correctly-translated functions as
                 #    untranslated. Four of them carry Apple's standard PAC epilogue
                 #    (`autibsp; eor x16,x30,x30,lsl#1; tbz x16,#62,ok; brk #0xc471`) where
@@ -2137,7 +2137,7 @@ class Lifter:
             elif mn == 'svc':
                 #  R39 A SUPERVISOR CALL IS A REAL x86 SYSCALL, NOT A GAP (715 sites in the
                 #    macOS 27 cache, nearly all libsystem_kernel stubs). READ OFF SILICON
-                #    2026-09-23, libsystem_kernel's own stubs on both machines (r39/*_stubs.txt):
+                #    libsystem_kernel's own stubs on both machines (r39/*_stubs.txt):
                 #      arm64 `mov x16,#4; svc #0x80; b.lo ok`   x86 `mov $0x2000004,%eax; syscall; jae ok`
                 #      arm64 `mov x16,#-28; svc #0x80`          x86 `mov $0x100001c,%eax; syscall`
                 #    so x16>0 is BSD (class 2), x16<0 is a Mach trap (class 1, number negated),
@@ -2202,7 +2202,7 @@ class Lifter:
                 if dv and sv:
                     self.vwr(d, d[0], self.vrd(sb, sb[0], False), False)
                 elif dv and GPRT.match(sb):
-                    #  10-25 THE WIDTH IS THE V REGISTER'S, AND `h` IS 16. Chess's `fmov w0, h0` (after
+                    #  THE WIDTH IS THE V REGISTER'S, AND `h` IS 16. Chess's `fmov w0, h0` (after
                     #    `fcvt h0, s0`) was lowered as a 32-bit lane of an <8 x i16> view, and the module
                     #    verifier refused it ('<1 x i16>' but expected '<1 x i32>'). fmov Hd, Wn takes the
                     #    low 16 bits; fmov Wn, Hd zero-extends them.
@@ -2722,7 +2722,7 @@ class Lifter:
                 #  THE FAILURE ORDERING MAY NOT BE STRONGER THAN THE SUCCESS ORDERING and
                 #    may never be release/acq_rel — LLVM rejects the module outright.
                 pr = self.t()
-                #  10-05 a FAILED casa/casal is still an acquire on arm64; monotonic let the optimizer hoist later loads.
+                #  a FAILED casa/casal is still an acquire on arm64; monotonic let the optimizer hoist later loads.
                 self.e(f'{pr} = cmpxchg ptr {pt}, i{width} {cv}, i{width} {nv} '
                        f'{AORD[ordr or ""]} {"acquire" if (ordr or "").startswith("a") else "monotonic"}')
                 od = self.t(); self.e(f'{od} = extractvalue {{ i{width}, i1 }} {pr}, 0')
@@ -2796,7 +2796,7 @@ class Lifter:
                 #    convert.  Dropping the #fbits operand scales the result by 256.
                 if len(ops) > 2 and ops[2].strip().startswith('#'):
                     sc = self.t()
-                    #  10-23 AN LLVM FLOAT CONSTANT MUST BE EXACT, so %.8e is wrong: 9 significant digits
+                    #  AN LLVM FLOAT CONSTANT MUST BE EXACT, so %.8e is wrong: 9 significant digits
                     #    turned 2**64 into 1.84467441e+19 and the whole module died in the verifier with
                     #    "floating point constant invalid for type" (macOS 27's parsec-fbf, preflight.ll:1021144).
                     #    A power of two prints exactly with .1f — the same form the sibling fixed-point site uses.
@@ -2872,13 +2872,13 @@ class Lifter:
                     g = self.t(); self.e(f'{g} = fneg {ft} {n_}'); n_ = g
                 if mn in ('fnmadd', 'fnmsub'):
                     g = self.t(); self.e(f'{g} = fneg {ft} {acc}'); acc = g
-                #  10-03 ARM NaN rules: addend first, operands as ARM negates them (arm_nan)
+                #  ARM NaN rules: addend first, operands as ARM negates them (arm_nan)
                 rr = self.arm_nan(self.fcall('fma', ft, n_, m_, acc), [acc, n_, m_], ft, ft, None, (acc, n_, m_))
                 self.fswr(ops[0], rr, ft)
             elif mn == 'fnmul':
                 a_, ft = self.fsrd(ops[1]); b_, _ = self.fsrd(ops[2])
                 p = self.t(); self.e(f'{p} = fmul {ft} {a_}, {b_}')
-                p = self.arm_nan(p, [a_, b_], ft, ft, None)   #  10-03 ARM: FPNeg(FPMul) — the chosen NaN is negated too
+                p = self.arm_nan(p, [a_, b_], ft, ft, None)   #  ARM: FPNeg(FPMul) — the chosen NaN is negated too
                 g = self.t(); self.e(f'{g} = fneg {ft} {p}')
                 self.fswr(ops[0], g, ft)
             elif mn in FMINMAX and VREG.match(ops[0].strip()):
@@ -2920,7 +2920,7 @@ class Lifter:
                        f'i{sw} {se} to {dt}')
                 if len(ops) > 2 and ops[2].strip().startswith('#'):
                     sc = self.t()
-                    #  10-23 AN LLVM FLOAT CONSTANT MUST BE EXACT, so %.8e is wrong: 9 significant digits
+                    #  AN LLVM FLOAT CONSTANT MUST BE EXACT, so %.8e is wrong: 9 significant digits
                     #    turned 2**64 into 1.84467441e+19 and the whole module died in the verifier with
                     #    "floating point constant invalid for type" (macOS 27's parsec-fbf, preflight.ll:1021144).
                     #    A power of two prints exactly with .1f — the same form the sibling fixed-point site uses.
@@ -2946,7 +2946,7 @@ class Lifter:
                     sh = self.t(); self.e(f'{sh} = lshr i64 {res}, {bw - 1}')
                     n_ = self.t(); self.e(f'{n_} = trunc i64 {sh} to i1')
                     z_ = self.t(); self.e(f'{z_} = icmp eq i64 {res}, 0')
-                    #  10-03 (certifier vs M4): `sm > mask` can never hold in i64 at bw = 64. The carry out of NOT(Rm)+C
+                    #  (certifier vs M4): `sm > mask` can never hold in i64 at bw = 64. The carry out of NOT(Rm)+C
                     #    is exactly C && NOT(Rm) == all ones at the width — true for both widths.
                     nbm = self.t(); self.e(f'{nbm} = and i64 {nb}, {mask}')
                     allo = self.t(); self.e(f'{allo} = icmp eq i64 {nbm}, {mask}')
@@ -2979,7 +2979,7 @@ class Lifter:
                     v = self.t(); self.e(f'{v} = load i64, ptr @__arm_tpidr2')
                     self.wr(ops[0], v)
                 elif sr in ('tpidrro_el0', 'tpidr_el0'):
-                    #  10-20 %gs:0 is pthread_self, the START of struct _pthread; the arm register is the
+                    #  %gs:0 is pthread_self, the START of struct _pthread; the arm register is the
                     #    address of the TSD array INSIDE it. Without @__arm_tsd_off (measured at start-up in
                     #    sysreg_rt.c) every inline TSD slot read was early — logd's unfair lock named a dead
                     #    owner and aborted the boot (ulockprobe: port 0x565918a0 vs 0x103).
@@ -3015,11 +3015,11 @@ class Lifter:
                     v = self.t(); self.e(f'{v} = load i64, ptr @__arm_sprr')
                     self.wr(ops[0], v)
                 elif sr == 'fpcr':
-                    #  10-03 the per-thread shadow the write below keeps (the game's 4 reads + 4 writes)
+                    #  the per-thread shadow the write below keeps (the game's 4 reads + 4 writes)
                     v = self.t(); self.e(f'{v} = load i64, ptr @__arm_fpcr')
                     self.wr(ops[0], v)
                 elif sr in ('cntpct_el0', 'cntvct_el0'):
-                    #  10-03 the generic timer as the M4 runs it: 1 GHz (cntfrq_el0 = 1000000000, measured on the mini).
+                    #  the generic timer as the M4 runs it: 1 GHz (cntfrq_el0 = 1000000000, measured).
                     #    Galaxy's clock function is exactly `mrs x0, CNTPCT_EL0; ret`.
                     v = self.t(); self.e(f'{v} = call i64 @__arm2x86_cntpct()')
                     self.wr(ops[0], v)
@@ -3068,7 +3068,7 @@ class Lifter:
                     v = self.rd(ops[1])
                     self.e(f'store i64 {v}, ptr @__arm_sprr')
                 elif sr == 'fpcr':
-                    #  10-03 kept for the read AND applied: FZ -> MXCSR FTZ+DAZ, RMode -> MXCSR RC (M1: 1e-40f*1 = 0 under FZ).
+                    #  kept for the read AND applied: FZ -> MXCSR FTZ+DAZ, RMode -> MXCSR RC (M1: 1e-40f*1 = 0 under FZ).
                     #  DN (default NaN) has no x86 mode: only a NaN's payload bits can differ — the same legal difference
                     #    the shader rulers already accept.
                     v = self.rd(ops[1])
@@ -3209,7 +3209,7 @@ class Lifter:
         if not term:
             la, lmn, _ = self.insns[-1]
             if lmn != 'bl' and la + 4 in self.known:
-                #  10-03 RUNNING OFF THE END INTO THE NEXT FUNCTION (81 in Cyberpunk): the function-starts table split one
+                #  RUNNING OFF THE END INTO THE NEXT FUNCTION (81 in Cyberpunk): the function-starts table split one
                 #    real function in two. It continues there — abi_scan marks the successor full-file, so every register
                 #    goes with it.  WAS a return: the caller got control back halfway through a function.
                 self.ft_targets.add(la + 4); self.e(f'br label %FT{la + 4:x}')
@@ -3227,7 +3227,7 @@ class Lifter:
         for t in sorted(out_targets):
             self.body.append(f'OUT{t:x}:')
             if t in self.known:
-                #  10-03 A CONDITIONAL TAIL BRANCH into another function (`b.ls 0x1000b62f0`, Cyberpunk build27: hand-written
+                #  A CONDITIONAL TAIL BRANCH into another function (`b.ls 0x1000b62f0`, Cyberpunk build27: hand-written
                 #    decoder code the function-starts table split into fragments; 46 in the program). Taken, it is a tail call —
                 #    the same lowering as running off the end (FT).  WAS: the abort below, on an engine job thread.
                 self.tail_call(t)
@@ -3237,13 +3237,13 @@ class Lifter:
         return out_targets
 
     def tail_call(self, t, carry=False):
-        """ 10-03 A TAIL TRANSFER REUSES THE FRAME, AS THE HARDWARE'S BRANCH DOES. It WAS call-then-ret: a loop that crosses
+        """ A TAIL TRANSFER REUSES THE FRAME, AS THE HARDWARE'S BRANCH DOES. It WAS call-then-ret: a loop that crosses
            a fragment boundary (Cyberpunk's decoder, 1000b62f0 <-> 1000b6324 via fall-through + `b.ls`) grew one x86 frame per
            iteration and six engine threads overflowed their stacks at once (build30, fault address == rsp). Now `musttail`:
            every fn_ has the same prototype, and the callee's outputs in @__arm_xr ARE ours.  The one exception: an
            OFF-contract caller tail-calling an ON-contract callee must hand its own file back after the call (XR_TAIL_KEEP
            logic) — that keeps the call-then-ret form (it cannot loop: the callee keeps the contract)."""
-        #  10-21 DO NOT WIDEN THIS TO `self.lo in NONABI and STUB_CC[t] == 3`. It was tried and it
+        #  DO NOT WIDEN THIS TO `self.lo in NONABI and STUB_CC[t] == 3`. It was tried and it
         #    REGRESSED EVERY OPTIMIZATION LEVEL. The bug it aimed at is real and still open: -Osize hoists
         #    "clear the frame marker + pop the frame + `b` the async stub" into a shared three-instruction
         #    helper (_OUTLINED_FUNCTION_51: `and x29, x29, #0xefff…` / `add sp, sp, #0x20` /
@@ -3267,12 +3267,12 @@ class Lifter:
         #    argument — not the caller. withTaskGroup(of:returning:isolation:body:) has eight; the stream's
         #    next(isolation:) does not. Until that is available, bug 2 stays OPEN rather than half-fixed.
         if self.async_fn and carry and t in STUB_CC:
-            #  10-21 a direct `b stub` into a native async function: the stub names the callee, this names the stack words
+            #  a direct `b stub` into a native async function: the stub names the callee, this names the stack words
             self.e('store i8 1, ptr @__arm2x86_async_carry')
         if self.lo in NONABI and t not in NONABI:
             r = self.emit_call(t); self.abi_ret(r); return
         self.e(f'store i64 {self.rd("sp")}, ptr @__arm_sp')
-        #  10-20 AN ON-CONTRACT CALLER MUST NOT PUBLISH THE FULL FILE: it never received one. WAS
+        #  AN ON-CONTRACT CALLER MUST NOT PUBLISH THE FULL FILE: it never received one. WAS
         #    `XR_FULL_IN if t in NONABI`, i.e. the callee's status alone decided. A thunk that only takes
         #    x8/x20/x21 (XR_ABI_IN, what an on-contract entry reads) then wrote its OWN x9-x28 and v8-v31
         #    allocas — never initialised, so undef — into @__arm_xr, ERASING the values the real caller left
@@ -3284,12 +3284,12 @@ class Lifter:
         #    field killed the Dock. An on-contract function that really did clobber a callee-saved register
         #    would have been classified off-contract by abi_scan, so passing the caller's values through is
         #    the correct answer in every case that reaches here.
-        self.xr_tail_pub(full_if_nonabi=True)   #  10-21 + every XR_FULL_IN register this function defines
+        self.xr_tail_pub(full_if_nonabi=True)   #  + every XR_FULL_IN register this function defines
         r = self.t(); self.e(f'{r} = musttail call {ABI_RET} @fn_{t:x}({self.abi_args()})')
         self.e(f'ret {ABI_RET} {r}')
 
     def va_conv(self, arg):
-        """ 10-03 A va_list CROSSING INTO NATIVE CODE (Cyberpunk build22: native vsnprintf segfaulted in its first log
+        """ A va_list CROSSING INTO NATIVE CODE (Cyberpunk build22: native vsnprintf segfaulted in its first log
            line). arm64's va_list is a pointer to the variadic arguments in 8-byte stack slots; x86-64's is a 24-byte
            {gp_offset, fp_offset, overflow_arg_area, reg_save_area}. Marking every register consumed (gp 48, fp 304)
            makes x86 read every argument from overflow_arg_area in 8-byte slots — which IS the arm64 layout. One slot per
@@ -3304,11 +3304,11 @@ class Lifter:
         return f'i64 {p}'
 
     def got_call_slot(self, i):
-        """ 10-03 the GOT slot a `blr x16` at insns[i] called through, when the two instructions before it load it:
+        """ the GOT slot a `blr x16` at insns[i] called through, when the two instructions before it load it:
            `adrp x16, PAGE; ldr x16, [x16, #off]` or the linker-relaxed `ldr x16, <slot>` (literal). Else None."""
         if i < 1: return None
         a1, m1, o1 = self.insns[i - 1]
-        #  10-20 THE ARM64e FORM: `adrp x17, PAGE; add x17, x17, #off; ldr x16, [x17]; blraa x16, x17` (the slot address
+        #  THE ARM64e FORM: `adrp x17, PAGE; add x17, x17, #off; ldr x16, [x17]; blraa x16, x17` (the slot address
         #    stays in x17 as the PAC discriminator). macOS 27's mds calls ___chkstk_darwin exactly this way; unmatched, it
         #    went through the native adapter, which hands rdx back in x1, and the path argument in x1 came back as 0 —
         #    strlcpy(NULL) at start-up, so loginwindow sat blocked on mds.legacy.
@@ -3328,13 +3328,13 @@ class Lifter:
         return int(o2[1], 16) + int(mm.group(1), 0)
 
     def this_ret(self, r):
-        """ 10-03 see THISRET: a stub for a native ctor/dtor returns the `this` it was given (x0 is untouched by the
+        """ see THISRET: a stub for a native ctor/dtor returns the `this` it was given (x0 is untouched by the
            tail dispatch itself, so reading it here reads the caller's x0)."""
         if self.lo not in THISRET: return r
         q = self.t(); self.e(f'{q} = insertvalue {ABI_RET} {r}, i64 {self.rd("x0")}, 0'); return q
 
     def eh_invoke(self, b0, pad):
-        """ 10-03 every call this ONE arm64 call instruction emitted (the callee, the dispatcher, a bind) becomes an
+        """ every call this ONE arm64 call instruction emitted (the callee, the dispatcher, a bind) becomes an
            `invoke` unwinding to `pad`; the code after it continues in a fresh block. @llvm.* intrinsics cannot throw."""
         out = []
         for ln in self.body[b0:]:
@@ -3349,13 +3349,13 @@ class Lifter:
         self.body[b0:] = out
 
     def eh_pad(self, lp, cl, nm):
-        """ 10-03 the landing pad: the x86 unwinder lands here, and the arm64 pad at `lp` runs with x0 = the exception
+        """ the landing pad: the x86 unwinder lands here, and the arm64 pad at `lp` runs with x0 = the exception
            and x1 = the arm64 filter of the clause that matched (llvm.eh.typeid.for maps LLVM's selector back to it)."""
         self.body.append(f'{nm}:')
         cls, cleanup = [], (not cl) or any(f == 0 for f, _ in cl)
         for f, ti in cl:
             if f > 0: cls.append('catch ptr ' + (f'@"{ti}"' if ti else 'null'))
-            elif f < 0:   #  10-03 (build19 shard 360): an EMPTY spec, throw(), is `zeroinitializer` — `[]` fails the verifier
+            elif f < 0:   #  (build19 shard 360): an EMPTY spec, throw(), is `zeroinitializer` — `[]` fails the verifier
                 cls.append(f'filter [{len(ti)} x ptr] ' + ('[' + ', '.join(f'ptr @"{x}"' if x else 'ptr null' for x in ti) + ']' if ti else 'zeroinitializer'))
             for x in ((ti,) if f > 0 else ti if f < 0 else ()):
                 if x: self.eh_decls.add(f'@"{x}" = external global ptr')
@@ -3465,7 +3465,7 @@ class Lifter:
 
 
     # ── R22 SME2 ───────────────────────────────────────────────────────────
-    #  EVERY NUMBER BELOW WAS READ OFF AN M4 ON 2026-09-22. Nothing here is recalled
+    #  EVERY NUMBER BELOW WAS READ OFF AN M4 ON. Nothing here is recalled
     #    from an architecture manual; the two places where my prediction and the silicon
     #    disagreed are called out at their site, because those are the two facts a
     #    re-derivation would get wrong again.
@@ -7161,7 +7161,7 @@ class Lifter:
 
         return False
 
-    #  10-03 ARM FLOATING-POINT NaN RULES (FPProcessNaNs, FPCR.DN = 0), found by the instruction certifier: 50 FP forms
+    #  ARM FLOATING-POINT NaN RULES (FPProcessNaNs, FPCR.DN = 0), found by the instruction certifier: 50 FP forms
     #    differed from the M4 only in WHICH NaN came out. x86 hands back -NaN for an invalid operation and the first source for
     #    two NaNs; ARM hands back the default +NaN, and among NaN inputs: the FIRST signaling NaN (quieted), else the FIRST
     #    quiet NaN, in ARM's operand order (for a fused multiply-add the ADDEND comes first, and operands ARM negates are
@@ -7187,7 +7187,7 @@ class Lifter:
         def quiet(x):
             o = T(); self.e(f'{o} = or {ity} {ib(x)}, {K(qbit)}')
             f = T(); self.e(f'{f} = bitcast {ity} {o} to {ty}'); return f
-        #  10-03: the choice is made on the INTEGER bits. LLVM treats a NaN's bits as unspecified, so a float-typed
+        #  the choice is made on the INTEGER bits. LLVM treats a NaN's bits as unspecified, so a float-typed
         #    `select(isnan(r), +NaN, r)` may be folded away — fsqrt kept x86's -NaN that way. Integers it must preserve.
         def isn_i(xi):
             e_ = T(); self.e(f'{e_} = and {ity} {xi}, {K(emask)}')
@@ -7228,9 +7228,9 @@ class Lifter:
                'frecps', 'frsqrts', 'faddp'}
 
     def neon(self, base, arr, ops, a):
-        """ 10-03 ARM NaN rules around every FP NEON op (see arm_nan); everything else goes straight through."""
+        """ ARM NaN rules around every FP NEON op (see arm_nan); everything else goes straight through."""
         if base in ('fcvtzs', 'fcvtzu') and len(ops) == 3 and ops[2].strip().startswith('#') and arr in VARR:
-            #  10-03 (certifier vs M4): the VECTOR fixed-point form ignored #fbits (fcvtzu.2s #2 gave x, not x*4).
+            #  (certifier vs M4): the VECTOR fixed-point form ignored #fbits (fcvtzu.2s #2 gave x, not x*4).
             #    ARM FPToFixed: round toward zero of x * 2^fbits, saturated, NaN -> 0. A power-of-two multiply is exact.
             fty, n, fel, eb = self.vty(arr, True); ity, _, iel, _ = self.vty(arr, False)
             fb = imm(ops[2])
@@ -7300,7 +7300,7 @@ class Lifter:
             both = self.t(); self.e(f'{both} = and {cty} {nx}, {ny}')
             pick = self.t(); self.e(f'{pick} = select {cty} {both}, {ty} {x}, {ty} {ox}')
             res = pick; oplist = [x, y]
-            #  10-03: was arm_nan(res, []) first — with two quiet NaNs that made the DEFAULT NaN; ARM returns the first.
+            #  was arm_nan(res, []) first — with two quiet NaNs that made the DEFAULT NaN; ARM returns the first.
             #    Only signaling NaNs override the pick (quieted, first wins).
             fixed = self.arm_nan_snan_only(res, oplist, ty, el, n)
             self.vwr(ops[0].strip(), arr, fixed, True); self.e('; --- arm-nan end ---'); return r
@@ -7331,7 +7331,7 @@ class Lifter:
         """ THE NEON DISPATCH — and NOT ONE llvm.aarch64.* intrinsic appears in it.
            Every arm emits target-neutral vector IR, which is exactly what lets the x86_64
            backend pick the SSE instruction itself. Measured lowerings on this machine
-           (llc -mtriple=x86_64-apple-macos -mattr=+sse4.2, 2026-09-22):
+           (llc -mtriple=x86_64-apple-macos -mattr=+sse4.2):
              fadd/fsub/fmul/fdiv -> addps/subps/mulps/divps   dup/rev/ext -> pshufd
              and/orr/eor         -> andps/orps/xorps          zip1        -> punpcklbw
              frint{p,m,a,z}      -> roundps                   fsub.2d     -> subpd
@@ -7825,7 +7825,7 @@ class Lifter:
             c1 = self.t(); self.e(f'{c1} = and <{n} x i1> {ai}, {bz}')
             c2 = self.t(); self.e(f'{c2} = and <{n} x i1> {az}, {bi}')
             sp = self.t(); self.e(f'{sp} = or <{n} x i1> {c1}, {c2}')
-            #  10-03 (certifier vs M4, exact-arithmetic check: M4 == ARM's single rounding, ours 1 ulp off): the step is
+            #  (certifier vs M4, exact-arithmetic check: M4 == ARM's single rounding, ours 1 ulp off): the step is
             #    FUSED — FPMulAdd(k, -n, m), one rounding. fmul then fsub rounded twice.
             k = 2.0 if base == 'frecps' else 3.0
             kv = '<' + ', '.join(f'{fel_} {k:.1f}' for _ in range(n)) + '>'
@@ -8200,7 +8200,7 @@ class Lifter:
             #    arithmetic, not estimates — 2 - a*b and (3 - a*b)/2.
             def _fsp(k):
                 return '<' + ', '.join(f'{el} {k}' for _ in range(n)) + '>'
-            #  10-03 (certifier vs M4, 1 ulp): ARM's steps are FUSED — FPMulAdd(2.0 | 3.0, -a, b), one rounding — and the
+            #  (certifier vs M4, 1 ulp): ARM's steps are FUSED — FPMulAdd(2.0 | 3.0, -a, b), one rounding — and the
             #    halving of the rsqrt step is exact. fmul then fsub rounded twice.
             na = self.t(); self.e(f'{na} = fneg {ty} {iv(ops[1])}')
             k = _fsp('2.000000e+00') if base == 'frecps' else _fsp('3.000000e+00')
@@ -8273,7 +8273,7 @@ class Lifter:
         if base in ('movi', 'mvni'):
             #  THE SHIFTED IMMEDIATE: `movi.4s v0, #0x1, lsl #8` splats 0x100, not 0x1.
             #  WAS A HARD ABORT, and it is the largest single vector blocker in the
-            #    cache sweep — 61 of 801 failing functions on 2026-09-22 counting
+            #    cache sweep — 61 of 801 failing functions counting
             #    movi.2s + movi.4s + mvni.4s together.
             #  THE SHIFT IS APPLIED BEFORE THE mvni COMPLEMENT. Complementing first
             #    gives ~0x1 << 8 = 0xFFFFFE00 where ARM produces ~0x100 = 0xFFFFFEFF.
@@ -8305,7 +8305,7 @@ class Lifter:
             if '[' in src:                                  # dup.4s v0, v1[2] — lane splat
                 reg, lane = src.split('[')
                 idx = ', '.join([f'i32 {int(lane.rstrip("]"), 0)}'] * n)
-                #  10-03 (certifier vs M4): the lane index counts the FULL 128-bit register. `dup.2s v3, v1[2]` read v1
+                #  (certifier vs M4): the lane index counts the FULL 128-bit register. `dup.2s v3, v1[2]` read v1
                 #    as 2 lanes and asked for lane 2 — poison, zeros on x86. Read the full register, then splat.
                 fl = 128 // eb; fty = f'<{fl} x {el}>'
                 full = self.vrd(reg, {8: '16b', 16: '8h', 32: '4s', 64: '2d'}[eb], FP)
@@ -8334,7 +8334,7 @@ class Lifter:
             #  fmla IS FUSED — ONE rounding. Emitting fmul+fadd is TWO roundings and
             #    differs in the last ulp; libsystem_m is precisely where that shows up.
             #    llvm.fma uses the FMA instruction where the CPU has it and a correctly
-            #    ROUNDED libcall where it does not. Measured 2026-09-22: the Mac Pro's
+            #    ROUNDED libcall where it does not. Measured: the Mac Pro's
             #    Xeon E5-2697 v2 has AVX1.0 and NO FMA, so it takes the libcall — slower,
             #    still correct, and still correct when it later runs on FMA hardware.
             acc, x, y = iv(ops[0]), iv(ops[1]), iv(ops[2])
@@ -8523,7 +8523,7 @@ class Lifter:
             #  WIDENING: the OPERANDS are half the destination element width.
             #    `umull.8h v0, v1, v2` reads .8b operands and writes .8h.
             #  THE `2` SUFFIX IS NOT A VERSION NUMBER — it reads the HIGH half of the
-            #    128-bit source register instead of the low half. Measured 2026-09-22:
+            #    128-bit source register instead of the low half. Measured:
             #    libz's adler32 NEON tail alternates umlal/umlal2 over ONE 16-byte load,
             #    so reading the low lanes for a `2` form would silently checksum the same
             #    8 bytes twice and never touch the other 8.
@@ -8609,7 +8609,7 @@ class Lifter:
             #    no portable fallback — emulating GF(2) multiply in generic IR would be
             #    ~64 shifts and xors per call, in libz's CRC32 inner loop.
             #  IT NEEDS THE PCLMUL CPU FEATURE. Present on the Mac Pro's Xeon E5-2697 v2
-            #    (Ivy Bridge, verified 2026-09-22) and on everything newer. A pre-Westmere
+            #    (Ivy Bridge, verified) and on everything newer. A pre-Westmere
             #    x86 target must take the scalar CRC path instead, not this.
             #  imm8 picks which 64-bit half of each source: bit0 = src1, bit4 = src2.
             #    pmull reads the low halves (0x00), pmull2 the high ones (0x11).
@@ -8656,10 +8656,10 @@ class Lifter:
                 #    used to sit here — a guard measured in only one direction. It reached
                 #    vslot(), which happily produced the slot name '%vv0 v1', referencing
                 #    an alloca that does not exist. NOTHING RAISED; only vslot's type check
-                #    caught it. Measured 2026-09-22: libz has 2-, 3- and 4-register lists.
+                #    caught it. Measured: libz has 2-, 3- and 4-register lists.
                 #  AND THE OTHER HALF, rstrip('}'), IS A NO-OP ON THE LANE FORM:
                 #    `{ v1 }[1]` ends in ']', so the token 'v1 }[1]' reached vslot() as a
-                #    register name and raised. Measured 2026-09-22 across the 14 failing
+                #    register name and raised. Measured across the 14 failing
                 #    images: 177 ld1 + 9 st1 lane instances, the largest single blocker
                 #    left in the decoder. Partition on the brace — by construction the
                 #    closer is in this text, so the split point is never a guess.
@@ -9144,7 +9144,7 @@ class Lifter:
            address-based; a friendly C symbol is a thin wrapper (see export())."""
         nargs = 8
         regs = [f'x{i}' for i in range(31)] + ['sp']
-        pers = f' personality ptr @{self.eh["pers"]}' if self.eh_pads else ''   #  10-03 C++ exceptions
+        pers = f' personality ptr @{self.eh["pers"]}' if self.eh_pads else ''   #  C++ exceptions
         head = [f'define {ABI_RET} @fn_{self.lo:x}({ABI_PARAMS}){pers} {{', 'entry:']
         for r in regs: head.append(f'  %{r} = alloca i64')
         #  v0-v31, the NEON register file. These are allocas for the same reason the GPRs
@@ -9192,10 +9192,10 @@ class Lifter:
             head.append(f'  store <16 x i8> %qin{i}, ptr %v{i}')
         #  rung 6 x8 (sret) — and for an off-contract function every register its caller left — from @__arm_xr.
         #    WAS zero: a C++ function returning a struct by value wrote it to address 0.
-        head.append(XR_IN_MARK)   #  10-21 resolved in xr_tail_resolve: + what a tail site will publish
+        head.append(XR_IN_MARK)   #  resolved in xr_tail_resolve: + what a tail site will publish
         head.append(f'  br label %L{self.lo:x}')
         self.lift()
-        if getattr(self, 'vaconv', False): head.insert(2, '  %vaconv = alloca [24 x i8], align 16')   #  10-03 va_conv
+        if getattr(self, 'vaconv', False): head.insert(2, '  %vaconv = alloca [24 x i8], align 16')   #  va_conv
         head, body = self.xr_tail_resolve(head, self.body)
         return '\n'.join(head + body + ['}', ''])
 
@@ -9360,7 +9360,7 @@ def _estimate_helpers():
 
 def _vec_declares():
     """ NEON NEEDS NO NEW SEMANTICS — only target-NEUTRAL LLVM intrinsics. Measured
-       2026-09-22: of 20 blocking NEON ops, 14 lower to plain vector IR (fadd/fsub/mul/
+       of 20 blocking NEON ops, 14 lower to plain vector IR (fadd/fsub/mul/
        shufflevector) with nothing written by us, and the 6 that escaped to
        llvm.aarch64.neon.* each have a generic equivalent that becomes ONE SSE
        instruction (umin->pminud, sqadd->paddsw, abs->pabsb, umull->pmovzxbw+pmullw,
@@ -9441,7 +9441,7 @@ def _vec_declares():
 R38_NOFEAT = {'tindex_el0': 1, 'tchangef': 2, 'tchangeb': 3, 's3_4_c15_c2_7': 4,
               'tchangefnb': 2, 'tchangebnb': 3,
 #  R39 INSTRUCTIONS NO OWNED SILICON HAS. The M4 (the newest chip available) reports, via
-#    `sysctl hw.optional.arm` on the mini 2026-09-23: FEAT_SVE_B16B16 0, FEAT_SME_B16B16 0,
+#    `sysctl hw.optional.arm`: FEAT_SVE_B16B16 0, FEAT_SME_B16B16 0,
 #    FEAT_SME2p1 0, and no MOP4 key at all. They sit only in libBNNS (bfmax 309, bfmul 198,
 #    bfmin 198, movaz 47 — r39/gap_hits.json, all in real code) plus 1 fmop4a. With nothing
 #    to measure a lowering against, NOTHING RECALLED GOES INTO ONE: they abort by name.
@@ -9484,14 +9484,14 @@ declare i32 @llvm.fshr.i32(i32, i32, i32)
 ;    stack. libParallelCompression runs one worker per core. Each thread gets its own
 ;    ARM stack from pc_rt.c's pthread_create bridge; main's comes from the shim's boot().
 @__arm_sp = external thread_local global i64
-;  rung 6 (10-03) THE REST OF AAPCS64. A lifted call carries x0-x7 + v0-v7 in and x0 + v0 out; everything else the
+;  rung 6 THE REST OF AAPCS64. A lifted call carries x0-x7 + v0-v7 in and x0 + v0 out; everything else the
 ;    contract moves goes through this per-thread block: x8 IN (sret), x1 + v1-v3 OUT (x0:x1 pairs, HFA returns), and for
 ;    an off-contract callee (abi_scan.py: outlined code) the WHOLE file x1-x28, v1-v31, NZCV both ways.
 ;    Layout: xN at 8*N (N < 31), NZCV bytes at 248..251, vN at 256 + 16*N. Defined in shim_comp.c.
-;     10-20: x8 + x20 + x21 IN and x1-x3 + x21 + v1-v3 OUT on every call — the Swift registers (see XR_ABI_IN).
+;     x8 + x20 + x21 IN and x1-x3 + x21 + v1-v3 OUT on every call — the Swift registers (see XR_ABI_IN).
 @__arm_xr = external thread_local global [96 x i64], align 16
 declare ptr @llvm.threadlocal.address.p0(ptr)   ;  one TLS access per transfer, see xr_lines
-;  10-20 an import stub's word on its native callee's convention (STUB_CC): 0 none, 1 C, 2 Swift. shim_comp.c owns it.
+;  an import stub's word on its native callee's convention (STUB_CC): 0 none, 1 C, 2 Swift. shim_comp.c owns it.
 @__arm2x86_native_hint = external thread_local global i8
 @__arm2x86_async_carry = external thread_local global i8
 ;  R23 TPIDR2_EL0, the SME lazy-save pointer. THREAD-LOCAL BY MEASUREMENT, not by
@@ -9513,7 +9513,7 @@ declare ptr @llvm.threadlocal.address.p0(ptr)   ;  one TLS access per transfer, 
 ;    a new thread starts at the 0x118 value, and the parent's value survives a child's write —
 ;    PER-THREAD. So it is a thread-local slot, the same shape as TPIDR2.
 @__arm_sprr = external thread_local global i64
-;  10-03 FPCR, per thread (measured on the M1: 0 at start, 0 in a NEW thread — not inherited). Cyberpunk ORs in FZ
+;  FPCR, per thread (measured on the M1: 0 at start, 0 in a NEW thread — not inherited). Cyberpunk ORs in FZ
 ;    (bit 24) then DN (bit 25); a write also reaches MXCSR through @__arm2x86_set_fpcr (shim_comp.c).
 @__arm_fpcr = external thread_local global i64
 declare void @__arm2x86_trace(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
@@ -9526,7 +9526,7 @@ declare i64 @__arm2x86_cntpct()
 ;    Reaching one means the gate failed — it aborts BY NAME, it never guesses.
 declare void @__arm2x86_nofeature(i64, i64)
 
-;  R20 APPLE'S AMX COPROCESSOR STATE. Geometry MEASURED on an M1 Pro 2026-09-22 by
+;  R20 APPLE'S AMX COPROCESSOR STATE. Geometry MEASURED on an M1 Pro by
 ;    finding the first register index that aliases index 0 (amx_bits.c) — not assumed
 ;    from the number of index bits that happened to respond, which would have given X
 ;    and Z the same size.
@@ -9700,30 +9700,30 @@ GPR = re.compile(r'^(?:[xw](?:[0-9]|[12][0-9]|30)|w?sp)$')
 ALIASES = {}
 #  rung 6 functions abi_scan.py found OFF the AAPCS64 contract (outlined code): called with the full register file
 NONABI = set()
-#  10-21 SWIFT ASYNC FUNCTIONS (set by xlat2 from abi_scan: the functions that READ x22 on entry — only a swiftasync function
+#  SWIFT ASYNC FUNCTIONS (set by xlat2 from abi_scan: the functions that READ x22 on entry — only a swiftasync function
 #    does — plus pure forwarders to one). Their final `br` is an ASYNC TAIL CALL: hint 3 for a native target, and a real
 #    `musttail` so a chain of resumes that never suspends does not grow the stack (see Lifter.indirect_tail).
 ASYNC_FNS = set()
-#  10-03 INSTRUMENTED LIFT, for one bug at a time: ARM2X86_TRACE_FNS=1000286e8,... (hex, at LIFT time) makes those functions
+#  INSTRUMENTED LIFT, for one bug at a time: ARM2X86_TRACE_FNS=1000286e8,... (hex, at LIFT time) makes those functions
 #    print every arm64 instruction address + key registers to stderr before executing it (shim_comp.c __arm2x86_trace).
 #    Every other function is lifted exactly as before.  A shard lifted WITH it must be re-lifted without it afterwards.
 TRACE_FNS = {int(x, 16) for x in __import__('os').environ.get('ARM2X86_TRACE_FNS', '').split(',') if x.strip()}
-#  10-20 THE SWIFT REGISTERS RIDE EVERY CALL. arm64 Swift passes `self`/closure context in x20, the error in x21
+#  THE SWIFT REGISTERS RIDE EVERY CALL. arm64 Swift passes `self`/closure context in x20, the error in x21
 #    (swifterror: the callee WRITES it, the caller tests it after the call) and returns up to FOUR words in x0-x3. They were
 #    not part of this contract, so a native Swift callee reached through the adapter got none of them (measured on macOS 27:
 #    eslogger / xprotect died inside Foundation.URL.init and ArgumentParserInternal, fault 0x8 / 0x0). x20/x21 are published
 #    at every call and loaded by every prologue — for an on-contract callee they are callee-saved, so it hands back exactly
 #    what it loaded, which is the hardware's answer; x2/x3/x21 come back from every callee (x2/x3 are caller-saved, so a
 #    reload is never wrong). Only the adapter writes new values into them (swifterror r12, Swift returns rcx/r8).
-XR_IN_MARK = '  ;;XRIN'   #  10-21 placeholder for the entry load, resolved once the function's defines are known
-#  10-21 + x22, THE SWIFT ASYNC CONTEXT (swiftasync: arm64 x22, x86-64 r14). asyncmx traced it: a NONABI resume function tail-
+XR_IN_MARK = '  ;;XRIN'   #  placeholder for the entry load, resolved once the function's defines are known
+#  + x22, THE SWIFT ASYNC CONTEXT (swiftasync: arm64 x22, x86-64 r14). asyncmx traced it: a NONABI resume function tail-
 #    calls an on-contract import stub with x22 = the callee context it just allocated (`mov x22, x8` / `b stub`); emit_call
 #    published x8/x20/x21 only, so the adapter read the x22 the function was ENTERED with, handed the native callee the wrong
 #    context and patched the wrong ResumeParent. Like self and error it is read by every prologue and published at every call;
 #    it comes back unchanged (callee-saved), so it is not in XR_ABI_OUT.
 XR_ABI_IN = ['x8', 'x20', 'x21', 'x22']
 XR_ABI_OUT = ['x1', 'x2', 'x3', 'x21', 'v1', 'v2', 'v3']
-#  10-21 x29 IS A DATA REGISTER OF OFF-CONTRACT CODE, AND IT WAS LEFT OUT OF THE FILE. These sets stopped at x28
+#  x29 IS A DATA REGISTER OF OFF-CONTRACT CODE, AND IT WAS LEFT OUT OF THE FILE. These sets stopped at x28
 #    ("the callee-saved GPRs end at x28"), so an off-contract fragment — which by definition inherits its caller's
 #    frame — entered with %x29 still at the prologue's `store i64 0` and read the caller's locals off ADDRESS ZERO.
 #    Measured in the Dock: fn_10028fa00 is a 16-byte fall-through fragment whose first instruction is
@@ -9735,29 +9735,29 @@ XR_ABI_OUT = ['x1', 'x2', 'x3', 'x21', 'v1', 'v2', 'v3']
 #    anything downstream reads, and carrying it would hand every off-contract callee's stale LR back to its caller.
 XR_FULL_IN = [f'x{i}' for i in range(8, 30)] + [f'v{i}' for i in range(8, 32)] + ['nzcv']
 XR_FULL_OUT = [f'x{i}' for i in range(1, 30)] + [f'v{i}' for i in range(1, 32)] + ['nzcv']
-#  10-03 (Cyberpunk, traced): after an INDIRECT TAIL call (`br x2`) an off-contract function returned without writing its
+#  (Cyberpunk, traced): after an INDIRECT TAIL call (`br x2`) an off-contract function returned without writing its
 #    file back — the caller reloaded x19-x28 as ZERO and stored through x21 = 0. The tail callee owns x0/x1/v0-v3 (it wrote
 #    them); everything else is ours to hand back, exactly as the hardware's callee-saved registers would be.
-#     10-20: the tail callee also owns x2/x3/x21 now (XR_ABI_OUT) — an off-contract import stub that tail-calls a native
+#     the tail callee also owns x2/x3/x21 now (XR_ABI_OUT) — an off-contract import stub that tail-calls a native
 #    Swift function must not overwrite its error or its third/fourth return word with the stale copy it loaded at entry.
 XR_TAIL_KEEP = [r for r in XR_FULL_OUT if r not in XR_ABI_OUT]
-#  10-20 import stubs whose callee's calling convention is KNOWN from its symbol (set by xlat2): stub address -> 1 (a C
+#  import stubs whose callee's calling convention is KNOWN from its symbol (set by xlat2): stub address -> 1 (a C
 #    symbol: plain SysV, AL = vector count for a variadic callee) or 2 (a Swift `$s` symbol: swiftcc — x8 -> rax, x20 -> r13,
 #    x21 -> r12). The stub's `br x16` stores it in @__arm2x86_native_hint just before the dispatch, and the adapter reads it
 #    first; a raw native pointer (no stub) falls back to the shim's per-image answer (does the image carry Swift metadata).
 STUB_CC = {}
-#  10-03 C++ EXCEPTIONS (eh.py, set by xlat2 per shard): function address -> {'pers': IR personality name,
+#  C++ EXCEPTIONS (eh.py, set by xlat2 per shard): function address -> {'pers': IR personality name,
 #    'sites': [(start, end, landing_pad_or_0, clauses)]}, clauses = ((filter, type) ...): filter > 0 catches `type` (an IR
 #    global name, None = catch-all), 0 = cleanup, < 0 = an exception specification (type = tuple of names). A call inside a
 #    site with a landing pad becomes an `invoke`; its unwind edge hands the arm64 pad exactly what the hardware unwinder
 #    would: x0 = the exception, x1 = the arm64 selector (the filter that matched), every other register as at the call.
 EH = {}
-#  10-03 THIS-RETURNING NATIVE IMPORTS (set by xlat2): import stubs whose native target is a C++ constructor or
+#  THIS-RETURNING NATIVE IMPORTS (set by xlat2): import stubs whose native target is a C++ constructor or
 #    destructor. Apple's arm64 C++ ABI (ARM's) makes C1/C2/D1/D2 return `this` in x0 and callers USE it (LibError's ctor
 #    calls runtime_error(const char*) and then stores its vtable through x0); x86-64's return void, so x0 came back as rax
 #    garbage. The lifted stub hands back the x0 it was called with — the arm64 contract — whatever the native returned.
 THISRET = set()
-#  10-03 CALLS THAT LIFT TO NOTHING (set by xlat2): import stubs of arm64 ___chkstk_darwin. It is a compiler helper with
+#  CALLS THAT LIFT TO NOTHING (set by xlat2): import stubs of arm64 ___chkstk_darwin. It is a compiler helper with
 #    its own contract — frame size in a scratch register, EVERY argument register preserved — and it only probes the stack
 #    page by page. Our arm64 stack has a real guard page (shim boot()), so the probe has nothing to add. Cyberpunk build20:
 #    the stub reached the NATIVE x86 ___chkstk_darwin, which read its size from rax (0x7fa2c7009a08) and ran off the main
@@ -9769,13 +9769,13 @@ NOOP_CALLS = set()
 
 def xr_lines(regs, put, tag):
     """IR moving `regs` between this function's register allocas and @__arm_xr. put=True: allocas -> block.
-        10-21 MATERIALISE THE THREAD-LOCAL BASE ONCE: one `llvm.threadlocal.address` per transfer, then plain
+        MATERIALISE THE THREAD-LOCAL BASE ONCE: one `llvm.threadlocal.address` per transfer, then plain
           offsets off that SSA pointer, so the backend lowers ONE TLS access instead of thirty.
         It must be `llvm.threadlocal.address`, NOT `getelementptr @__arm_xr, 0`: instcombine folds a
           zero-offset GEP straight back into the global and every slot GEPs off `@__arm_xr` again — the build
           comes out byte-identical. The intrinsic yields the thread-local address as a real SSA value that
           cannot be folded away.
-        10-21 THIS WAS FIRST WRITTEN AS A FIX FOR `movzbl -0x51, %r12d` IN fn_10028fa00, BLAMED ON A DROPPED
+        THIS WAS FIRST WRITTEN AS A FIX FOR `movzbl -0x51, %r12d` IN fn_10028fa00, BLAMED ON A DROPPED
           TLV RELOCATION. It is not: that instruction is the lowering of `ldurb w8, [x29, #-81]` with %x29 = 0,
           i.e. x29 missing from XR_FULL_IN/OUT above, and it survived this change byte-for-byte. Keep the single
           base because it is cheaper, not because it fixes anything — the relocation was never dropped (every
@@ -9885,7 +9885,7 @@ def selftest():
         return Lifter(ins, 'f', known).define()
 
     def strip_nan(ir):
-        """ 10-03: drop the ARM-NaN snapshot/fix seams, so a SHAPE arm measures the emitter it was written for. The
+        """ drop the ARM-NaN snapshot/fix seams, so a SHAPE arm measures the emitter it was written for. The
            NaN rules themselves are judged by the M4 instruction certifier (ops/risu), not by IR shape."""
         return re.sub(r'; --- arm-nan (?:snapshot|fix) ---.*?; --- arm-nan end ---', '', ir, flags=re.S)
 
@@ -9942,7 +9942,7 @@ def selftest():
     #    base register emits one of those itself, which failed a correct fix once already.
     arm(' ldp of a w PAIR strides by 4, not 8', 'add i64 %t1, 4' in _lw, True)
     arm(' ldp of a w pair LOADS 4 BYTES x2 (i64 would read past the field)',
-        len(re.findall(r'load (?:atomic )?i32', _lw)), 2)   # 10-05: guest accesses are `load atomic ... monotonic`
+        len(re.findall(r'load (?:atomic )?i32', _lw)), 2)   # guest accesses are `load atomic ... monotonic`
     arm(' ...and each half is zero-extended into the 64-bit register',
         _lw.count('zext i32'), 2)
     arm(' stp of a w pair STORES 4 BYTES x2 (i64 would clobber the next field)',
@@ -10047,7 +10047,7 @@ def selftest():
     arm(' R5 the map is sorted by address (the shim binary-searches it)',
         mb.index('i64 4096, ptr') < mb.index('ptr @memmove'), True)
 
-    # ================= R6 — the gap the 2026-09-22 cache sweep measured =================
+    # ================= R6 — the gap the cache sweep measured =================
     #  ORDERED ACCESS. stlr alone was 69.5% of all whole-function failures across
     #    158,888 functions in 40 shared-cache images.
     _st = ll('1000:\tstlr\tw8, [x9]')
@@ -10106,7 +10106,7 @@ def selftest():
         'cmpxchg' in _cs and 'extractvalue' in _cs, True)
     arm(' R6 the cmpxchg FAILURE ordering is never stronger than success (LLVM rejects it)',
         'acq_rel acquire' in _cs and not re.search(r'acq_rel (?:acq_rel|release)\b', _cs), True)
-    arm(' 10-05 a plain ldr/str is a MONOTONIC atomic (arm64 plain accesses are defined under races; NotAtomic is UB)',
+    arm(' a plain ldr/str is a MONOTONIC atomic (arm64 plain accesses are defined under races; NotAtomic is UB)',
         ('load atomic i64' in ll('1000:\tldr\tx0, [x1]') and 'monotonic' in ll('1000:\tldr\tx0, [x1]'),
          'store atomic i16' in ll('1000:\tstrh\tw0, [x1, #2]')), (True, True))
     arm(' R6 a barrier becomes a fence, not a no-op',
@@ -10196,7 +10196,7 @@ def selftest():
     arm(' R7 fmaxnm QUIETS NaN (maxnum); plain fmax PROPAGATES it (maximum)',
         ('llvm.maxnum.' in _mx, 'llvm.maximum.' in _mx,
          'llvm.maximum.' in _mm, 'llvm.maxnum.' in _mm),
-        (True, True, True, False))   #  10-03: fmaxnm also carries `maximum` now — the ARM NaN/±0 selection (arm_nan) is
+        (True, True, True, False))   #  fmaxnm also carries `maximum` now — the ARM NaN/±0 selection (arm_nan) is
                                      #    built on it; the M4 instruction certifier is the semantic judge (ops/risu)
     arm(' R7 the VECTOR fmax is maximum too — it was maxnum, and only NaN could tell',
         ('llvm.maximum.v4f32' in ll('1000:\tfmax.4s\tv0, v1, v2'),
@@ -10229,12 +10229,12 @@ def selftest():
     #  MEASURE THE DELTA, NOT THE TOTAL. The PROLOGUE initialises N/Z/C/V with four
     #    `store i1 false`, so a raw count reads 4 for an instruction that writes no
     #    flags at all and this arm "caught" a bug that was never there. Same trap as the
-    #    bfi arm on 2026-09-22: assert the measured quantity, never the incidental text.
+    #    bfi arm: assert the measured quantity, never the incidental text.
     _flag0 = ll('1000:\tmov\tx0, x1').count('store i1')
     arm(' R7 ngc writes NO flags; ngcs writes all four (over the prologue baseline)',
         (ll('1000:\tngc\tx0, x1').count('store i1') - _flag0,
          ll('1000:\tngcs\tx0, x1').count('store i1') - _flag0), (0, 4))
-    arm(' 10-20 mrs tpidrro_el0 adds the measured TSD offset to %gs:0 (the array, not pthread_self)',
+    arm(' mrs tpidrro_el0 adds the measured TSD offset to %gs:0 (the array, not pthread_self)',
         ('@__arm_tsd_off' in ll('1000:\tmrs\tx0, tpidrro_el0'), '@__arm_tsd_off = external global i64' in PRELUDE),
         (True, True))
     arm(' R7 mrs tpidrro_el0 is a %gs load (addrspace 256), not a stubbed constant',
@@ -10284,7 +10284,7 @@ def selftest():
 
     #  R7 GUARDS MEASURED IN BOTH DIRECTIONS — each of these must FIRE.
     for _bad, _why in (
-            ('mrs\tx0, fpsr', 'an mrs with NO x86 equivalent'),   # fpcr is modelled since 10-03; fpsr is not
+            ('mrs\tx0, fpsr', 'an mrs with NO x86 equivalent'),   # fpcr is modelled; fpsr is not
             ('movi.4s\tv0, #0x1, ror #8', 'a movi shift that is neither lsl nor msl')):
         _name = f' R7 {_why} ABORTS rather than lifting something plausible'
         try:
@@ -10427,7 +10427,7 @@ def selftest():
     def aborts(t):
         """ MEASURED IN BOTH DIRECTIONS — returns False when the lifter ACCEPTS, so an
            arm built on it can fail either way. A guard that can only report 'blocked'
-           is the machine-first-guard failure again (raven.md §7)."""
+           is the machine-first-guard failure again."""
         try:
             ll(t); return False
         except NotImplementedError:
@@ -10506,14 +10506,14 @@ def selftest():
     #  AND AN fnmap ROW IS A REFERENCE TOO. The arm above scans `call` sites only, so a bind
     #    reached ONLY indirectly — through a GOT slot and a blraa, which is how ___chkstk_darwin
     #    is reached — sat in @__arm2x86_fnmap with no declare and llvm-as refused the module
-    #    with "use of undefined value". Measured 2026-09-22; the arm passed while it happened.
+    #    with "use of undefined value". Measured; the arm passed while it happened.
     _fb = build([(_p, 'probe', 0)], binds={0x180888cf0: {'sym': 'probe_only_indirect',
                                                          'argc': 8, 'ret': 'i64'}})
     _rows = set(re.findall(r'ptr @([\w.]+) \}', _fb))
     _known = set(re.findall(r'(?:define|declare) [^@\n]*@([\w.]+)\(', _fb))
     arm(' R10 every symbol the fnmap NAMES is defined or declared, even if never called',
         sorted(_rows - _known), [])
-    #  10-05 NARROW NATIVE RETURNS (os_unfair_lock_trylock returned rax=0x100 for a BUSY lock on studio; `cbz w0`
+    #  NARROW NATIVE RETURNS (os_unfair_lock_trylock returned rax=0x100 for a BUSY lock on an x86 PC; `cbz w0`
     #    read it as acquired). A bool/char/short bind is narrowed and re-extended; an int bind is NOT touched.
     import tempfile as _tf
     with _tf.NamedTemporaryFile('w', suffix='.txt', delete=False) as _nf:
@@ -10522,11 +10522,11 @@ def selftest():
     _ni = build([(_np, 'nr', 0)], binds={0x2000: {'sym': 'pthread_mutex_trylock', 'argc': 1, 'args': 'i', 'ret': 'i32', 'cret': 'int'}})
     _ns = build([(_np, 'nr', 0)], binds={0x2000: {'sym': 'probe_short', 'argc': 1, 'args': 'i', 'ret': 'i32', 'cret': 'short'}})
     os.unlink(_np)
-    arm(' 10-05 a bool native return is cut to i8 and ZERO-extended before cbz sees w0',
+    arm(' a bool native return is cut to i8 and ZERO-extended before cbz sees w0',
         ('trunc i32' in _nb, 'zext i8' in _nb), (True, True))
-    arm(' 10-05 negative control: an int native return is passed through untouched (no trunc)',
+    arm(' negative control: an int native return is passed through untouched (no trunc)',
         'trunc i32' in _ni, False)
-    arm(' 10-05 a signed short native return is cut to i16 and SIGN-extended',
+    arm(' a signed short native return is cut to i16 and SIGN-extended',
         ('trunc i32' in _ns, 'sext i16' in _ns), (True, True))
     _dec = [l for l in _bm.splitlines() if l.startswith('declare ')]
     arm(' R8 each intrinsic is declared ONCE — llvm-as rejects a redefinition outright',
@@ -10670,7 +10670,7 @@ def selftest():
     #    unmodelled register surfaces arbitrarily far from where it happened.
     arm(' R23 every other system register still aborts, reading AND writing',
         (_how('mrs\tx0, fpsr'), _how('mrs\tx0, ctr_el0'),
-         _how('msr\tFPSR, x1'), _how('msr\tTPIDR_EL0, x1')),   # fpcr modelled since 10-03
+         _how('msr\tFPSR, x1'), _how('msr\tTPIDR_EL0, x1')),   # fpcr modelled
         ('NotImplementedError',) * 4)
     #  THE SLOT IS DECLARED, NOT DEFINED. A `thread_local global i64 zeroinitializer` in
     #    emitted IR is a definition in EVERY module and collides the moment two are linked —
@@ -10741,7 +10741,7 @@ def selftest():
     #  AND THE REGISTERS WE STILL DO NOT MODEL MUST STILL ABORT — a guard that only ever
     #    proves it ALLOWS has never been shown to BLOCK. `msr SVCR, x1` is in the list on
     #    purpose: the READ is modelled and the WRITE is a different encoding nothing emits.
-    #  10-03 THE EXIT MATRIX (note). The tail-thunk bug lived on an exit path no arm covered. Every
+    #  THE EXIT MATRIX (note). The tail-thunk bug lived on an exit path no arm covered. Every
     #    way a function can leave x every contract it can keep: an OFF-contract function must hand x19 (slot 152) back on
     #    EVERY exit; an ON-contract one must hand back x1 (slot 8) and never x19.
     _exits = {
@@ -10760,20 +10760,20 @@ def selftest():
             _st19 = bool(re.search(r'store i64 %xr\w+_x19, ptr %xr\w+_x19p', _ir))   # INTO the block, not the prologue's load
             _st1 = bool(re.search(r'store i64 %xr\w+_x1, ptr %xr\w+_x1p', _ir))
             _tail = _nm.startswith('br')   # the indirect tail callee writes x1/v1-v3 itself: we must NOT overwrite them
-            #  10-03 and so does every ON-contract TAIL TRANSFER now (musttail, tail_call()): `b` to a translated function,
+            #  and so does every ON-contract TAIL TRANSFER now (musttail, tail_call()): `b` to a translated function,
             #    running off the end, a conditional branch off the end — the callee's x1/v1-v3 in @__arm_xr are ours
             if not _off and _nm != 'ret': _tail = True
-            #  10-21 THE DEFINEDNESS RULE (xr_tail_pub). An ON-contract function hands a callee-saved register back on a
+            #  THE DEFINEDNESS RULE (xr_tail_pub). An ON-contract function hands a callee-saved register back on a
             #    TAIL TRANSFER exactly when it DEFINED it — `mov x19, #1` here does, so the off-contract callee must read 1
             #    and not the grandparent's x19. This arm asserted `x19 handed back == _off` for every exit, which is the
-            #    10-20 blanket rule: it kept the callee from reading a register the caller never wrote (right) and also
+            #    blanket rule: it kept the callee from reading a register the caller never wrote (right) and also
             #    dropped the ones it did (wrong — 300 differing lines at callmx -Oz, 0 at -O1/-O2). `ret` is not a tail
             #    transfer, so it still publishes XR_ABI_OUT only.
             _w19 = _off or ('x19' in _src and _nm != 'ret')
             arm(f' exit matrix: {_nm}, {"OFF" if _off else "ON"}-contract: x19 handed back={_w19} '
                 f'(ON-contract only where this function DEFINES it and the exit is a tail transfer), x1 written={not _tail}',
                 (_st19, _st1), (_w19, not _tail))
-    #  10-21 THE NEGATIVE ARM FOR THE SAME RULE, AND IT IS THE BUG THAT KILLED THE DOCK ON 10-20. The thunk at
+    #  THE NEGATIVE ARM FOR THE SAME RULE, AND IT IS THE BUG THAT KILLED THE DOCK ON. The thunk at
     #    0x100153cb0 is `adrp/add x4, x5; b fn_10015351c` — ON-contract, tail-calling an OFF-contract callee, and it
     #    touches NOTHING in XR_FULL_IN. Publishing the full file there wrote its own entry zeros over the real caller's
     #    x19-x28 and the Swift value the callee should have filled held the thunk's argument pair instead. It must hand
@@ -10781,15 +10781,15 @@ def selftest():
     NONABI.clear()
     _thunk20 = Lifter(parse('1000:\tmov\tx4, #1\n1004:\tmov\tx5, #2\n1008:\tb\t0x2000'),
                       'fn_1000', {0x1000, 0x2000, 0x100c}, {}).define()
-    arm(' 10-20 an ON-contract thunk that writes only x4/x5 hands back x8/x20/x21 and NO callee-saved register',
+    arm(' an ON-contract thunk that writes only x4/x5 hands back x8/x20/x21 and NO callee-saved register',
         (bool(re.search(r'store i64 %xr\w+_x8, ptr %xr\w+_x8p', _thunk20)),
          bool(re.search(r'store i64 %xr\w+_x19, ptr %xr\w+_x19p', _thunk20)),
          bool(re.search(r'store i64 %xr\w+_x29, ptr %xr\w+_x29p', _thunk20)),
          bool(re.search(r'store <16 x i8> %xr\w+_v8, ptr %xr\w+_v8p', _thunk20))),
         (True, False, False, False))
-    #  10-21 and the positive half on the SAME shape: define x9 (what the -Oz callees load from @__arm_xr+72) and it rides.
+    #  and the positive half on the SAME shape: define x9 (what the -Oz callees load from @__arm_xr+72) and it rides.
     _thunk21 = Lifter(parse('1000:\tmov\tx9, #1\n1004:\tb\t0x2000'), 'fn_1000', {0x1000, 0x2000, 0x1008}, {}).define()
-    arm(' 10-21 an ON-contract caller that DEFINES x9 publishes x9 at its tail transfer (the callmx -Oz root cause)',
+    arm(' an ON-contract caller that DEFINES x9 publishes x9 at its tail transfer (the callmx -Oz root cause)',
         (bool(re.search(r'store i64 %xr\w+_x9, ptr %xr\w+_x9p', _thunk21)),
          bool(re.search(r'%xr\w+_x9 = load i64, ptr %xr\w+_x9p', _thunk21)),
          bool(re.search(r'store i64 %xr\w+_x19, ptr %xr\w+_x19p', _thunk21))),
@@ -10798,22 +10798,22 @@ def selftest():
     _keep = NONABI.copy(); NONABI.clear(); NONABI.add(0x1000)
     _thunk = Lifter(parse('1000:\tldr\tx8, [x0]\n1004:\tldr\tx2, [x8, #0x20]\n1008:\tbr\tx2'), 'fn_1000', {0x1000}, {}).define()
     _tail = _thunk.split('@__arm2x86_dispatch(')[1]
-    arm(' 10-03 an OFF-CONTRACT vtable thunk (`br x2`) hands x19-x28 back AFTER the tail call (Cyberpunk: x21 came back 0)',
+    arm(' an OFF-CONTRACT vtable thunk (`br x2`) hands x19-x28 back AFTER the tail call (Cyberpunk: x21 came back 0)',
         ('i64 152' in _tail.split('ret ')[0] and 'store i64' in _tail.split('ret ')[0], 'i64 8\n' not in _tail.split('ret ')[0]), (True, True))
     NONABI.clear()
     _thunk2 = Lifter(parse('1000:\tldr\tx8, [x0]\n1004:\tldr\tx2, [x8, #0x20]\n1008:\tbr\tx2'), 'fn_1000', {0x1000}, {}).define()
     arm(' ... and an ON-contract thunk writes nothing after it (the callee owns x1/v1-v3, x19-x28 never left our frame)',
         'i64 152' in _thunk2.split('@__arm2x86_dispatch(')[1].split('ret ')[0], False)
     NONABI.clear(); NONABI.update(_keep)
-    #  10-20 THE SWIFT REGISTERS (XR_ABI_IN/OUT): eslogger/xprotect on macOS 27 reached native Swift with no x20/x21.
+    #  THE SWIFT REGISTERS (XR_ABI_IN/OUT): eslogger/xprotect on macOS 27 reached native Swift with no x20/x21.
     _sw = Lifter(parse('1000:\tmov\tx20, #5\n1004:\tmov\tx21, #0\n1008:\tblr\tx2\n100c:\tcbnz\tx21, 0x1000\n1010:\tret'),
                  'fn_1000', {0x1000}, {}).define()
     _pre, _post = _sw.split('@__arm2x86_dispatch(')[0], _sw.split('@__arm2x86_dispatch(')[1].split('; --- R12 epilogue')[0]
-    arm(' 10-20 an indirect call PUBLISHES x20 (Swift self) and x21 (swifterror) and RELOADS x21 after it',
+    arm(' an indirect call PUBLISHES x20 (Swift self) and x21 (swifterror) and RELOADS x21 after it',
         (bool(re.search(r'store i64 %xr\w+_x20, ptr %xr\w+_x20p', _pre)), bool(re.search(r'store i64 %xr\w+_x21, ptr %xr\w+_x21p', _pre)),
          bool(re.search(r'load i64, ptr %xr\w+_x21p', _post)), bool(re.search(r'load i64, ptr %xr\w+_x20p', _post))),
         (True, True, True, False))
-    arm(' 10-20 ... and every on-contract prologue LOADS x20/x21, its epilogue hands x21 (and x2/x3) back',
+    arm(' ... and every on-contract prologue LOADS x20/x21, its epilogue hands x21 (and x2/x3) back',
         (bool(re.search(r'%xrin_x20 = load i64', _sw)), bool(re.search(r'%xrin_x21 = load i64', _sw)),
          all(bool(re.search(rf'store i64 %xr\w+_{r}, ptr %xr\w+_{r}p', _sw.split('; --- R12 epilogue')[1])) for r in ('x2', 'x3', 'x21'))),
         (True, True, True))
@@ -10825,16 +10825,16 @@ def selftest():
         _h = Lifter(parse(_stub), 'fn_1000', {0x1000}, {}).define()
         _hints.append(re.findall(r'store i8 (\d), ptr @__arm2x86_native_hint', _h.split('@__arm2x86_dispatch(')[0]))
     STUB_CC.clear()
-    arm(' 10-20 an import stub names its callee\'s convention before the dispatch (2 Swift, 1 C); any other `br` names none',
+    arm(' an import stub names its callee\'s convention before the dispatch (2 Swift, 1 C); any other `br` names none',
         _hints, [['2'], ['1'], []])
     STUB_CC.clear(); STUB_CC[0x1000] = 3
     _h5 = Lifter(parse(_stub), 'fn_1000', {0x1000}, {}).define(); STUB_CC.clear()
-    arm(' 10-22 an ASYNC import stub stores hint 5 (always swifttailcc), not 3 (a `br` that still needs a valid x22)',
+    arm(' an ASYNC import stub stores hint 5 (always swifttailcc), not 3 (a `br` that still needs a valid x22)',
         re.findall(r'store i8 (\d), ptr @__arm2x86_native_hint', _h5.split('@__arm2x86_dispatch(')[0]), ['5'])
-    #  10-21 SWIFT ASYNC (asyncmx): x22 is the async context and rides every call like x20/x21; an async function's `br` is a
+    #  SWIFT ASYNC (asyncmx): x22 is the async context and rides every call like x20/x21; an async function's `br` is a
     #    TRUE tail call (musttail) with hint 3, because the nested call it replaces cost 5.4 KB of stack per resumed `for await`
     #    element; a function that touches x6/x7 may pass stack words, which a deferred tail call cannot (hint 4).
-    arm(' 10-21 x22 (the swift async context) is published at every call and loaded by every prologue, like x20/x21',
+    arm(' x22 (the swift async context) is published at every call and loaded by every prologue, like x20/x21',
         (bool(re.search(r'store i64 %xr\w+_x22, ptr %xr\w+_x22p', _pre)), bool(re.search(r'%xrin_x22 = load i64', _sw)),
          'x22' in XR_ABI_IN, 'x22' in XR_ABI_OUT), (True, True, True, False))
     def _ay(text, async_set=(), stubs=None, known=(0x1000,)):
@@ -10845,22 +10845,22 @@ def selftest():
     _marked = '1000:\torr\tx29, x29, #0x1000000000000000\n1004:\tldr\tx1, [x22, #0x8]\n1008:\tbr\tx1'
     _frameless = '1000:\tldr\tx1, [x22, #0x8]\n1004:\tbr\tx1'
     _am, _af, _an = _ay(_marked), _ay(_frameless, {0x1000}), _ay(_frameless)
-    arm(' 10-21 an async function\'s `br` is a musttail through lookup with hint 3 (marked, or named by ASYNC_FNS when frameless); '
+    arm(' an async function\'s `br` is a musttail through lookup with hint 3 (marked, or named by ASYNC_FNS when frameless); '
         'an ordinary function\'s stays call + dispatch with no hint',
         [(('musttail call' in h), ('@__arm2x86_dispatch(' in h), _ah(h)) for h in (_am, _af, _an)],
         [(True, False, ['3']), (True, False, ['3']), (False, True, [])])
-    arm(' 10-21 an async function that touches x6/x7 (a 7th/8th integer argument rides the stack) stores hint 4, not 3',
+    arm(' an async function that touches x6/x7 (a 7th/8th integer argument rides the stack) stores hint 4, not 3',
         _ah(_ay('1000:\torr\tx29, x29, #0x1000000000000000\n1004:\tmov\tx6, #0\n1008:\tldr\tx1, [x22, #0x8]\n100c:\tbr\tx1')), ['4'])
-    arm(' 10-21 x6/x7 set up BEFORE the previous call are not this call\'s arguments (the -Osize outliner uses them as scratch): hint 3',
+    arm(' x6/x7 set up BEFORE the previous call are not this call\'s arguments (the -Osize outliner uses them as scratch): hint 3',
         _ah(_ay('1000:\torr\tx29, x29, #0x1000000000000000\n1004:\tmov\tx6, #0\n1008:\tbl\t0x6000\n100c:\tldr\tx1, [x22, #0x8]\n1010:\tbr\tx1',
                 known=(0x1000, 0x6000))), ['3'])
     _ab = _ay('1000:\torr\tx29, x29, #0x1000000000000000\n1004:\tmov\tx7, x1\n1008:\tb\t0x5000', stubs={0x5000: 3}, known=(0x1000, 0x5000))
     _ac2 = _ay('1000:\torr\tx29, x29, #0x1000000000000000\n1004:\tb\t0x5000', stubs={0x5000: 3}, known=(0x1000, 0x5000))
-    arm(' 10-21 a direct `b stub` into a native async function says "stack words" only when the caller touches x6/x7',
+    arm(' a direct `b stub` into a native async function says "stack words" only when the caller touches x6/x7',
         ('store i8 1, ptr @__arm2x86_async_carry' in _ab, 'store i8 1, ptr @__arm2x86_async_carry' in _ac2), (True, False))
-    arm(' 10-20 an off-contract tail dispatch must not overwrite what the tail callee returns (x2/x3/x21)',
+    arm(' an off-contract tail dispatch must not overwrite what the tail callee returns (x2/x3/x21)',
         [r for r in ('x1', 'x2', 'x3', 'x21', 'v1') if r in XR_TAIL_KEEP], [])
-    arm(' R24 fpsr and the unmodelled writes still abort in BOTH directions (fpcr is modelled since 10-03)',
+    arm(' R24 fpsr and the unmodelled writes still abort in BOTH directions (fpcr is modelled)',
         (_how('mrs	x0, fpsr'), _how('msr	FPSR, x1'), _how('msr	SVCR, x1')),
         ('NotImplementedError',) * 3)
 
@@ -11082,7 +11082,7 @@ def selftest():
     arm(' R22 a shape sme2 does not recognise still BLOCKS',
         _how('add	z0.s, { z1.s - z2.s }, z3.s'), 'NotImplementedError')
 
-    # ── R22 SME2, EVERY NUMBER MEASURED ON AN M4 ON 2026-09-22 ────────────────
+    # ── R22 SME2, EVERY NUMBER MEASURED ON AN M4 ON ────────────────
     _g4s = _s2('mov\tza.s[w8, 0, vgx4], { z0.s - z3.s }')
     _g4d = _s2('mov\tza.d[w8, 0, vgx4], { z0.d - z3.d }')
     _g2s = _s2('mov\tza.s[w8, 0, vgx2], { z0.s, z1.s }')
@@ -11349,7 +11349,7 @@ def selftest():
 
     # ── R20 arms APPLE'S AMX COPROCESSOR ──────────────────────────────────
     #  The fixture is REAL llvm-objdump output shape, verified against libLAPACK on
-    #    2026-09-22: `<addr>: <8 hex> \t<unknown>`. An earlier draft of the parser
+    #    `<addr>: <8 hex> \t<unknown>`. An earlier draft of the parser
     #    expected four space-separated byte pairs, matched nothing, and would have shipped
     #    an inert patch under a green suite — so the arms use the measured shape.
     def _amx(w):
@@ -11730,13 +11730,21 @@ def selftest():
     #    an aese would have failed to build, in a stage whose failure reads as a toolchain
     #    problem rather than as a missing flag. The real Xeon has AES (sysctl says so);
     #    only LLVM's CPU model did not.
+    #    The call sites are the drivers beside this file (xlat.py, xlat2.py), plus any build script that runs
+    #    llc on its own; each one found must carry the flag, and at least the two drivers must be found.
     _here = os.path.dirname(os.path.abspath(__file__))
-    _flag = {}
-    for _sh in ('mko.sh', 'run_r4.sh', 'run_r5.sh'):
-        _p = os.path.join(_here, _sh)
-        _flag[_sh] = ('-mattr=+aes' in open(_p).read()) if os.path.exists(_p) else 'MISSING'
+    _flag, _sites = {}, 0
+    for _f in sorted(os.listdir(_here)):
+        if not _f.endswith(('.py', '.sh')) or _f == os.path.basename(__file__): continue
+        for _n, _l in enumerate(open(os.path.join(_here, _f), errors='replace').read().split('\n'), 1):
+            if "/llc'" in _l or '/llc"' in _l or '/llc ' in _l and not _l.lstrip().startswith('#'):
+                _sites += 1; _flag[f'{_f}:{_n}'] = '-mattr=+aes' in _l
     arm(' R17 every llc call site passes -mattr=+aes (without it llc aborts rc=134)',
-        _flag, {'mko.sh': True, 'run_r4.sh': True, 'run_r5.sh': True})
+        (_sites >= 2, sorted(k for k, v in _flag.items() if not v)), (True, []))
+    #  the same scan FIRES on a call site without the flag
+    _bad = "_capped_run([f'{LLVM}/llc', lvl, '-mtriple=x86_64-apple-macosx', f'-mcpu={cpu}', '-filetype=obj',"
+    arm(' R17 negative control: an llc call without -mattr=+aes is caught',
+        ("/llc'" in _bad and '-mattr=+aes' not in _bad), True)
 
     #  the guard must FIRE, not just allow
     #  R17-d THIS ARM USED `fjcvtzs` AS ITS STAND-IN FOR "UNKNOWN" AND R17-c
@@ -11755,16 +11763,16 @@ def selftest():
         _ck = Lifter(parse('1000:\tmov\tx9, #0x5000\n1004:\tbl\t0x3000\n1008:\tsub\tsp, sp, x9\n100c:\tret'), 'fn_1000', {0x1000, 0x3000}, {}).define()
     finally:
         NOOP_CALLS.clear()
-    arm(' 10-03 `bl ___chkstk_darwin` lifts to NOTHING: no call, no x1/v0 write-back (build20 ran off the x86 stack)',
+    arm(' `bl ___chkstk_darwin` lifts to NOTHING: no call, no x1/v0 write-back (build20 ran off the x86 stack)',
         ('@fn_3000(' in _ck, '@__arm2x86_dispatch(' in _ck), (False, False))
     _gsrc = ('1000:\tmov\tw9, #0x1b40\n1004:\tadrp\tx16, 0x106e49000\n1008:\tldr\tx16, [x16, #0xd78]\n100c:\tblr\tx16\n'
              '1010:\tnop\n1014:\tldr\tx16, 0x106e49d78\n1018:\tblr\tx16\n101c:\tret')
     _ct = Lifter(parse('1000:\tcmp\tx0, #1\n1004:\tb.ls\t0x2000\n1008:\tret'), 'fn_1000', {0x1000, 0x2000}, {}).define()
-    arm(' 10-03 a CONDITIONAL branch to another function is a tail call, not the abort (Cyberpunk build27, 46 sites)',
+    arm(' a CONDITIONAL branch to another function is a tail call, not the abort (Cyberpunk build27, 46 sites)',
         ('@fn_2000(' in _ct.split('OUT2000:')[1] if 'OUT2000:' in _ct else False, '__arm2x86_unimplemented(i64 8192)' in _ct), (True, False))
     _vb = {0x2000: {'sym': 'vsnprintf', 'argc': 4, 'args': 'iiii', 'ret': 'i32', 'sizes': [8, 8, 8, 8], 'valist': [3]}}
     _vir = Lifter(parse('1000:\tbl\t0x2000\n1004:\tret'), 'fn_1000', {0x1000}, _vb).define()
-    arm(' 10-03 a va_list passed to native vsnprintf becomes an x86 va_list (gp 48, fp 304, overflow = the arm64 pointer)',
+    arm(' a va_list passed to native vsnprintf becomes an x86 va_list (gp 48, fp 304, overflow = the arm64 pointer)',
         ('%vaconv = alloca [24 x i8]' in _vir, 'store i32 48, ptr %vaconv' in _vir, 'store i32 304' in _vir,
          bool(re.search(r'call i32 @vsnprintf\(i64 %\w+, i64 %\w+, i64 %\w+, i64 %t\d+\)', _vir))), (True,) * 4)
     NOOP_CALLS.add(0x106e49d78)
@@ -11773,7 +11781,7 @@ def selftest():
     finally:
         NOOP_CALLS.clear()
     _g2 = Lifter(parse(_gsrc), 'fn_1000', {0x1000}, {}).define()
-    arm(' 10-03 `blr x16` through the chkstk GOT slot (adrp+ldr AND literal ldr) lifts to nothing; any other slot still calls',
+    arm(' `blr x16` through the chkstk GOT slot (adrp+ldr AND literal ldr) lifts to nothing; any other slot still calls',
         (_g1.count('@__arm2x86_dispatch('), _g2.count('@__arm2x86_dispatch(')), (0, 2))
     _stub = '1000:\tadrp\tx16, 0x4000\n1004:\tldr\tx16, [x16, #0x8]\n1008:\tbr\tx16'
     THISRET.add(0x1000)
@@ -11782,10 +11790,10 @@ def selftest():
     finally:
         THISRET.clear()
     _sir2 = Lifter(parse(_stub), 'fn_1000', {0x1000}, {}).define()
-    arm(' 10-03 a native ctor/dtor stub returns the x0 it was given (arm64: C1/C2/D1/D2 return this); any other stub does not',
+    arm(' a native ctor/dtor stub returns the x0 it was given (arm64: C1/C2/D1/D2 return this); any other stub does not',
         (bool(re.search(r'insertvalue \{ i64, <2 x i64> \} %\w+, i64 %\w+, 0\n  ret', _sir)), 'insertvalue { i64, <2 x i64> } %' in _sir2.split('@__arm2x86_dispatch(')[1]),
         (True, False))
-    #  10-03 C++ exceptions: a call inside a site becomes an invoke; its pad hands x0 = exception, x1 = arm64 filter
+    #  C++ exceptions: a call inside a site becomes an invoke; its pad hands x0 = exception, x1 = arm64 filter
     _ehsrc = ('1000:\tbl\t0x2000\n1004:\tbl\t0x2000\n1008:\tret\n100c:\tcmp\tw1, #2\n1010:\tb.ne\t0x1018\n'
               '1014:\tret\n1018:\tret')
     EH[0x1000] = {'pers': '__gxx_personality_v0', 'sites': [(0x1000, 0x1004, 0x100c, ((2, '_ZTIi'), (1, None))), (0x1004, 0x1008, 0, ())]}
@@ -11794,13 +11802,13 @@ def selftest():
     finally:
         EH.clear()
     _ehbody = _ehir.split('\nEHLP')[0]   # the pad BLOCK; the invoke itself names EHLP too
-    arm(' 10-03 eh: the bl inside the site is an invoke unwinding to the arm64 pad; the bl outside stays a call',
+    arm(' eh: the bl inside the site is an invoke unwinding to the arm64 pad; the bl outside stays a call',
         (_ehbody.count(' invoke '), _ehbody.count('= call { i64, <2 x i64> } @fn_2000(')), (1, 1))
     _pad = _ehir.split('EHLP100c_0:')[1].split('\nL')[0]
-    arm(' 10-03 eh: the pad catches int then everything, maps the typeid to filter 2, else 1, and lands L100c',
+    arm(' eh: the pad catches int then everything, maps the typeid to filter 2, else 1, and lands L100c',
         ('catch ptr @"_ZTIi" catch ptr null' in _pad, 'select i1' in _pad and 'i64 2, i64 1' in _pad,
          'store i64' in _pad and 'ptr %x1' in _pad, 'br label %L100c' in _pad), (True,) * 4)
-    arm(' 10-03 eh: the function names its personality; a function with no pads names none',
+    arm(' eh: the function names its personality; a function with no pads names none',
         ('personality ptr @__gxx_personality_v0' in _ehir,
          'personality' in Lifter(parse(_ehsrc), 'fn_1000', {0x1000, 0x2000}, {}).define()), (True, False))
     EH[0x1000] = {'pers': '__gxx_personality_v0', 'sites': [(0x1000, 0x1004, 0x100c, ((-1, ()),))]}
@@ -11808,7 +11816,7 @@ def selftest():
         _ehf = Lifter(parse(_ehsrc), 'fn_1000', {0x1000, 0x2000}, {}).define()
     finally:
         EH.clear()
-    arm(' 10-03 eh: an EMPTY exception spec, throw(), is `filter [0 x ptr] zeroinitializer` (build19: `[]` broke a shard)',
+    arm(' eh: an EMPTY exception spec, throw(), is `filter [0 x ptr] zeroinitializer` (build19: `[]` broke a shard)',
         ('filter [0 x ptr] zeroinitializer' in _ehf, 'filter [0 x ptr] []' in _ehf), (True, False))
     for _un in ('zzz_not_an_instruction', 'cpymrt'):
         try:

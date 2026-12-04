@@ -81,7 +81,7 @@ with tempfile.TemporaryDirectory() as td:
 run_at = main.index("    func run(mode: String, pkg: String, efi: String, extra: [String], expectedSha: String? = nil) {")
 guard = main.find("if let why = OSGate.refusal(mode: mode, major: OSGate.currentMajor, kit: kit)", run_at)
 arm("run() asks the gate with the kit found in the fixed place, and a kit install is given the kit's arguments, never a package",
-    run_at < main.find("let kit = GoldenGate.kit()", run_at) < guard
+    run_at < main.find("let kit = GoldenGate.installKit(major: OSGate.currentMajor, kit: GoldenGate.kit(), ", run_at) < guard
     and "case _ where kitInstall: args = OSGate.kitArguments(mode: mode, kit: kit)" in main
     and main.index("case _ where kitInstall:") < main.index('args = ["--pkg", pkg, "--sha"'))
 arm("a driver release is still never offered or downloaded on macOS 27, kit or not: those callers name no kit",

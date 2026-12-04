@@ -45,7 +45,7 @@ def rules(changes):
 
 
 class HybridIntelBoot(unittest.TestCase):
-    # 10-25: DevirtualiseMmio is forced off on laptops only (1401 #6, public laptop EFIs). Desktops did as well or better
+    # DevirtualiseMmio is forced off on laptops only (1401 #6, public laptop EFIs). Desktops did as well or better
     # with it on in the stick reports, and the Arrow Lake desktop that runs macOS boots with it on.
     def test_hybrid_laptops_turn_off_devirtualise_mmio(self):
         for name, code in (("12th Gen Intel(R) Core(TM) i7-12700H", "Alder Lake"), ("Intel(R) Core(TM) Ultra 9 275HX", "Arrow Lake"),

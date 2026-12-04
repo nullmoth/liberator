@@ -9,17 +9,19 @@
 # makes the first account on the installed system and marks setup as done, so the next start goes to the desktop, where
 # the 1401 Mac app installs the driver. It changes nothing on a system that already has an account.
 #
-# Options (for support): --data <mounted Data volume>   --user <short name>   --name <full name>   --no-autologin
+# Options (for support): --data <mounted Data volume>   --user <short name>   --name <full name>   --autologin
 set -u
 # Recovery's own PATH first (it is the only one there); the system folders are added in case it is empty
 PATH=${PATH:+$PATH:}/usr/bin:/bin:/usr/sbin:/sbin
 
-DATA=""; SHORT=""; FULL=""; AUTOLOGIN=1
+DATA=""; SHORT=""; FULL=""; AUTOLOGIN=0   # automatic login is OFF unless asked for: --autologin or NULLMOTH_AUTOLOGIN=1
+[ "${NULLMOTH_AUTOLOGIN:-0}" = 1 ] && AUTOLOGIN=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --data) DATA="${2:-}"; shift 2;;
     --user) SHORT="${2:-}"; shift 2;;
     --name) FULL="${2:-}"; shift 2;;
+    --autologin) AUTOLOGIN=1; shift;;
     --no-autologin) AUTOLOGIN=0; shift;;
     *) echo "unknown option: $1"; exit 2;;
   esac
@@ -71,6 +73,7 @@ done
 # --- the account ---------------------------------------------------------------------------------------------------
 if [ -z "$SHORT" ]; then printf "1401: account name (lower case, no spaces, e.g. alex): "; read -r SHORT; fi
 # grep in the C locale: a bash [a-z] follows the locale's collation, where it also matched "Alex"
+[ "$(printf '%s' "$SHORT" | wc -l | tr -d ' ')" = 0 ] || stop "the account name must be one line."
 printf '%s' "$SHORT" | LC_ALL=C grep -qE '^[a-z0-9._-]+$' || stop "the account name must be lower-case letters, digits, '.', '_' or '-'."
 printf '%s' "$SHORT" | LC_ALL=C grep -qE '^[a-z]' || stop "the account name must start with a letter."
 [ ${#SHORT} -le 31 ] || stop "the account name is longer than 31 characters."
@@ -103,8 +106,8 @@ mkdir -p "$DATA/Users/$SHORT" && chown 501:20 "$DATA/Users/$SHORT" && chmod 755 
   || say "NOTE: the home folder could not be made; macOS makes it at the first login."
 
 # --- straight to the desktop ------------------------------------------------------------------------------------------
-# The login window is drawn by the same missing driver: it can stay black too. Logging in automatically skips it, so
-# the desktop and the 1401 Mac app come up by themselves. kcpassword is the password XOR macOS's fixed 11-byte key,
+# Opt-in only (--autologin or NULLMOTH_AUTOLOGIN=1). By default the login window appears and the owner types the
+# password. Automatic login stores the password recoverably on disk, so it is never the default. kcpassword is the password XOR macOS's fixed 11-byte key,
 # NUL-terminated and padded to a multiple of 12 bytes. Turn it off later in System Settings > Users & Groups.
 if [ "$AUTOLOGIN" = 1 ]; then
   key="125 137 82 35 210 188 221 234 163 185 31"
@@ -119,7 +122,8 @@ if [ "$AUTOLOGIN" = 1 ]; then
   done
   printf "$out" > "$DATA/private/etc/kcpassword" && chmod 600 "$DATA/private/etc/kcpassword" && chown 0:0 "$DATA/private/etc/kcpassword" \
     && defaults write "$DATA/Library/Preferences/com.apple.loginwindow" autoLoginUser "$SHORT" \
-    && say "this account logs in by itself at start-up" \
+    && printf '%s\n' "$SHORT" > "$DATA/private/var/db/.nullmoth-autologin" \
+    && say "this account logs in by itself at start-up. That stores the password in a form anyone who can read this disk can recover; the Liberator Mac app offers to turn it off once the driver is installed, or turn it off in System Settings > Users & Groups." \
     || say "NOTE: automatic login could not be set; at the login window click the middle of the screen, type the password, press Enter."
 fi
 

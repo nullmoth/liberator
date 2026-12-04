@@ -94,12 +94,14 @@ enum ReachedDesktop {
         s += "display PCI: \(gpus.isEmpty ? "(none reported)" : gpus.joined(separator: "; "))\n"
         s += "Metal device: \(metal.map { "yes (\($0.name))" } ?? "no")\n"
         s += "NVIDIA driver loaded (com.nullmoth): \(loaded ? "yes" : "no")\n"
+        s += metalPluginLine(ioreg: sh("/usr/sbin/ioreg", ["-r", "-c", "NVAccel", "-d", "1", "-l", "-w0"])) + "\n"
         s += "1401 Mac \(app)\n"
         s += "OpenCore: \(oc)\n"
         s += "display modes: \(displayModes())\n"
         for line in installedComponents() { s += line + "\n" }
         for line in loadedKextLines() { s += line + "\n" }
         s += "boot guard: " + bootGuardLine() + "\n"
+        s += nvrmStateLine() + "\n"
         if ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27 { s += macos27DisplayLine() + "\n" }
         for line in featureLines() { s += line + "\n" }
         s += audioHardwareLine() + "\n"
@@ -275,6 +277,50 @@ enum ReachedDesktop {
         return "macOS 27 display: autogo \(autogo), heads \(h.isEmpty ? "unknown" : h), nv-starts \(g.isEmpty ? "(unset)" : g)"
     }
 
+    /// Every macOS: how far NVRM's start got when the note was written. 170 first-login notes on 2.3-2.7 showed the card as
+    /// "10DE:xxxx" with no name; the name is what NVRM publishes as "model" once it has matched and started, and a
+    /// healthy RTX 2060 names itself while the failing ones did not, so the note alone could not say whether NVRM never
+    /// claimed the card, was still holding the boot for its settle, or had started and published nothing. These four
+    /// registry facts decide it: the card claimed ("nvrm-claimed" on the PCI device), NVRM's auto-go and boot hold
+    /// states, and whether a model string was published.
+    static func nvrmStateLine() -> String {
+        return nvrmStateLine(nvrm: sh("/usr/sbin/ioreg", ["-r", "-c", "NVRM", "-lw0"]),
+                             pci: sh("/usr/sbin/ioreg", ["-r", "-c", "IOPCIDevice", "-lw0"]))
+    }
+    static func nvrmStateLine(nvrm: String, pci: String) -> String {
+        func value(_ text: String, _ key: String) -> String? {
+            for line in text.split(separator: "\n") where line.contains("\"\(key)\" = ") {
+                var v = line.components(separatedBy: "\"\(key)\" = ")[1].trimmingCharacters(in: .whitespaces)
+                if v.hasPrefix("\""), let end = v.dropFirst().firstIndex(of: "\"") { v = String(v[v.index(after: v.startIndex)..<end]) }
+                return v
+            }
+            return nil
+        }
+        // Only NVIDIA display-class devices: "nvrm-claimed" and "model" are read from the entries that carry vendor 0x10de.
+        var claimed = 0, named = 0, cards = 0
+        for entry in pci.components(separatedBy: "+-o ").dropFirst() where entry.contains("\"vendor-id\" = <de100000>")
+            && (entry.contains("\"class-code\" = <00000300>") || entry.contains("\"class-code\" = <00800300>") || entry.contains("\"class-code\" = <00020300>")) {
+            cards += 1
+            if value(entry, "nvrm-claimed") == "Yes" { claimed += 1 }
+            if value(entry, "model") != nil { named += 1 }
+        }
+        let present = nvrm.contains("<class NVRM,")
+        let autogo = present ? (value(nvrm, "nvrm-autogo") ?? "not reported") : "-"
+        let hold = present ? (value(nvrm, "nvrm-boot-hold") ?? "not reported") : "-"
+        return "NVRM state: \(present ? "started" : "not in the registry"), NVIDIA cards \(cards), claimed \(claimed), "
+            + "model published \(named), autogo \(autogo), boot hold \(hold)"
+    }
+
+    /// Whether the NVIDIA accelerator offers its Metal plugin at report time. On a laptop whose panel is on the other GPU
+    /// the accelerator withholds MetalPluginName until its headless check puts it back; with the name there and still no
+    /// Metal device, macOS refused the plugin itself. ~220 hybrid laptops reported "Metal device: no" with the driver
+    /// loaded and nothing that split those two cases (W2.3).
+    static func metalPluginLine(ioreg: String) -> String {
+        guard ioreg.contains("<class NVAccel,") else { return "NVIDIA Metal plugin offered: no accelerator" }
+        let named = ioreg.split(separator: "\n").contains { $0.contains("\"MetalPluginName\" = ") }
+        return "NVIDIA Metal plugin offered: " + (named ? "yes (MetalPluginName set)" : "no (MetalPluginName withheld)")
+    }
+
     static func bootGuardLine() -> String {
         func nv(_ name: String) -> String {
             let out = sh("/usr/sbin/nvram", [name])
@@ -347,7 +393,7 @@ enum ReachedDesktop {
     /// success it removes its own login item; on a failed send it counts the try and gives up (also removing the item)
     /// after a few starts, so a machine that can never reach the site is not left running it start after start.
     static func report() -> Int32 {
-        var s = state()
+        let s = state()
         guard (s["consent"] as? Bool) == true, (s["sent"] as? Bool) != true else { return 0 }
         // A laptop whose NVIDIA card drives no display (the panel is on the integrated GPU) gets its Metal device from
         // the driver's headless check, 60 s after the accelerator starts. A login sooner than that read

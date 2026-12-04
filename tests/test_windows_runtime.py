@@ -1,5 +1,5 @@
 """The Windows package's Python runtime is pinned in windows/release-inputs.json and installed over the baseline by
-tools/windows_release.py (10-22): the baseline's CPython 3.12.10 gets no more binary security releases, and its
+tools/windows_release.py: the baseline's CPython 3.12.10 gets no more binary security releases, and its
 certifi 2026.7.22 still trusted the emSign CAs whose intermediate keys were compromised (GHSA-6q48-6c7w-9gw2)."""
 import hashlib
 import io

@@ -140,7 +140,7 @@ sig = json.load(open(os.path.join(ROOT, 'sigdb.json')))
 if not isinstance(sig, dict):
     sys.exit('mksigtable: sigdb.json is not a name -> signature object any more — REFUSING.')
 if len(sig) < 8000:
-    sys.exit(f'mksigtable: sigdb.json holds only {len(sig)} symbols (expected ~11,347 on 10-26) — the table '
+    sys.exit(f'mksigtable: sigdb.json holds only {len(sig)} symbols (expected ~11,347) — the table '
              f'shape or the umbrella must have changed, and a short table would leave the typed door blind '
              f'to imports it used to carry. REFUSING.')
 
@@ -201,7 +201,7 @@ if not m:
              'Boolean the guest branches on.')
 NARROW = {k: (int(b), int(s)) for k, b, s in re.findall(r"'([^']+)':\s*\((\d+),\s*(\d+)\)", m.group(1))}
 if len(NARROW) < 15:
-    sys.exit(f'mksigtable: NARROW_RET parsed to only {len(NARROW)} spellings (19 on 10-26) — the dict\'s shape '
+    sys.exit(f'mksigtable: NARROW_RET parsed to only {len(NARROW)} spellings (19 when written) — the dict\'s shape '
              f'changed and the parse is dropping rules. REFUSING.')
 
 RETC = {'void': 'SIG_VOID', 'i32': 'SIG_I32', 'i64': 'SIG_I64', 'float': 'SIG_F32', 'double': 'SIG_F64'}
@@ -288,12 +288,12 @@ if len(dropped) > len(rows) // 100:
     sys.exit(f'mksigtable: {len(dropped)} entries dropped against {len(rows)} kept — more than 1%, so this is '
              f'a schema change, not a handful of odd declarations. First few: {dropped[:5]}. REFUSING.')
 if len(rows) < 8000:
-    sys.exit(f'mksigtable: only {len(rows)} typed entries of {len(sig)} (expected ~9,581 on 10-26) — REFUSING. '
+    sys.exit(f'mksigtable: only {len(rows)} typed entries of {len(sig)} (expected ~9,581) — REFUSING. '
              f'A short table does not fail the build: it silently sends calls the host used to type back '
              f'through the fixed-shape door, which is the bug this table exists to close.')
 
 if len(xrows) < 1000:
-    sys.exit(f'mksigtable: only {len(xrows)} untypeable entries (1,766 on 10-26) — REFUSING. That list is how '
+    sys.exit(f'mksigtable: only {len(xrows)} untypeable entries (1,766 when written) — REFUSING. That list is how '
              f'the door NAMES a call it cannot type; emitting a short one turns those calls back into silent '
              f'wrong answers, which is the failure this table exists to end.')
 

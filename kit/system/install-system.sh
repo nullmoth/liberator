@@ -85,7 +85,7 @@ if [ "$MODE" = "--uninstall" ]; then
     cp -p "$b" "$f.ggrestore" && mv -f "$f.ggrestore" "$f" && n=$((n+1))
   done < <(find "$ORIG" -type f)
   for f in /Library/LaunchDaemons/com.nullmoth.a2xarm.plist /Library/LaunchDaemons/com.nullmoth.bringup.auxload.plist \
-           /Library/LaunchDaemons/com.nullmoth.keepdisplayawake.boot.plist /Library/LaunchDaemons/com.nullmoth.startreport.plist; do
+           /Library/LaunchDaemons/com.nullmoth.keepdisplayawake.boot.plist /Library/LaunchDaemons/com.nullmoth.startreport.plist /Library/LaunchDaemons/com.nullmoth.spotlightown.plist; do
     [ -f "$(r "$f")" ] && { [ -z "$SYS" ] && launchctl bootout system "$f" 2>/dev/null; rm -f "$(r "$f")"; }
   done
   rm -rf "$(r /usr/libexec/a2x)" "$(r /Library/NullMoth/bringup)" "$(r /usr/local/libexec/a2x-keepalive.sh)" "$(r /usr/local/lib/arm2x86)"
@@ -124,7 +124,9 @@ cp "$HERE/a2x/a2xhost-mac.unsigned" "$SIGNED" || die "copy"
 /usr/bin/codesign -f -s - -i .a2xhost-mac --entitlements "$HERE/a2x/a2xhost-standalone.entitlements.plist" "$SIGNED" >/dev/null 2>&1 || die "could not sign the interpreter"
 /usr/bin/codesign --verify --strict "$SIGNED" || die "the signed interpreter does not verify"
 run mkdir -p "$(r /usr/libexec/a2x)"
-for f in a2xhost-cat a2xpre.dylib; do place 755 "$HERE/a2x/$f" "$(r "/usr/libexec/a2x/$f")"; done
+# a2xresp: rebuilds a program's Quarantine responsibility from its adopted identity right after the host adopts it,
+# so TCC sees the app, not the launcher (it carries com.apple.private.responsibility.set-arbitrary).
+for f in a2xhost-cat a2xpre.dylib a2xresp; do place 755 "$HERE/a2x/$f" "$(r "/usr/libexec/a2x/$f")"; done
 place 755 "$SIGNED" "$(r /usr/libexec/a2x/a2xhost-mac)"
 # The exec hook starts /usr/libexec/a2x/a2xhost for every Apple silicon program. It is the interpreter itself: it runs
 # xpcproxy without a second exec, so a service keeps the identity launchd gave it, and starts every other program
@@ -188,7 +190,7 @@ if [ "$MODE" = "--apply" ]; then
   # file (regular, one link) and fchmod it. A path check followed by chmod can be raced in a shared folder.
   /usr/bin/perl -e 'use Fcntl; for (@ARGV) { sysopen(my $f, $_, O_RDONLY|O_NOFOLLOW|O_NONBLOCK) or next; my @s = stat($f); chmod(0600, $f) if -f _ && $s[3] == 1; close $f }' "$(r /private/var/tmp/a2x-reports)"/*.log
 fi
-for f in nvload.sh ws-gate.sh lw-gate.sh cryptex-place.sh start-report.sh nvgo wsready; do
+for f in nvload.sh ws-gate.sh lw-gate.sh cryptex-place.sh start-report.sh spotlight-own.sh nvgo wsready; do
   [ -f "$HERE/bringup/$f" ] || die "kit has no bringup/$f"
   place 755 "$HERE/bringup/$f" "$(r "/Library/NullMoth/bringup/$f")"
 done
@@ -196,11 +198,20 @@ done
 place 755 "$HERE/libexec/a2x-keepalive.sh" "$(r /usr/local/libexec/a2x-keepalive.sh)"
 [ -f "$HERE/libexec/a2x-userapps.sh" ] || die "kit has no libexec/a2x-userapps.sh"
 place 755 "$HERE/libexec/a2x-userapps.sh" "$(r /usr/local/libexec/a2x-userapps.sh)"
-for p in com.nullmoth.a2xarm.plist com.nullmoth.a2xuserapps.plist com.nullmoth.bringup.auxload.plist com.nullmoth.keepdisplayawake.boot.plist com.nullmoth.startreport.plist; do
+for p in com.nullmoth.a2xarm.plist com.nullmoth.a2xuserapps.plist com.nullmoth.bringup.auxload.plist com.nullmoth.keepdisplayawake.boot.plist com.nullmoth.startreport.plist com.nullmoth.spotlightown.plist; do
   [ -f "$HERE/daemons/$p" ] || die "kit has no $p"
   /usr/bin/plutil -lint "$HERE/daemons/$p" >/dev/null || die "$p does not parse"
   place 644 "$HERE/daemons/$p" "$(r "/Library/LaunchDaemons/$p")"
 done
+# The menu bar needs a regular app (Finder) to own it. At login a background UI server that may activate itself
+# (AccessibilityUIServer) can become the front app before Finder checks in; nothing then owns the bar and the system
+# slides it off screen. This agent waits for Finder and, only in that state, activates it. It logs to
+# ~/Library/Logs/NullMoth/menubar-guard.log and exits.
+run mkdir -p "$(r /Library/NullMoth/menubar)" "$(r /Library/LaunchAgents)"
+[ -f "$HERE/menubar/NullMoth Menu Bar" ] || die "kit has no menubar/NullMoth Menu Bar"
+place 755 "$HERE/menubar/NullMoth Menu Bar" "$(r "/Library/NullMoth/menubar/NullMoth Menu Bar")"
+/usr/bin/plutil -lint "$HERE/agents/com.nullmoth.menubar-guard.plist" >/dev/null || die "com.nullmoth.menubar-guard.plist does not parse"
+place 644 "$HERE/agents/com.nullmoth.menubar-guard.plist" "$(r /Library/LaunchAgents/com.nullmoth.menubar-guard.plist)"
 
 echo "== 3b. Apple's own macOS updates are not downloaded or installed by themselves"
 # The kernel collections and the system patches of this package are made for one build ($KITBUILD). A newer macOS 27 build
@@ -250,6 +261,64 @@ gate_job() {  # <job path> <Apple's program> <gate script> <ws|lw>
 gate_job /System/Library/LaunchDaemons/com.apple.WindowServer.plist /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer /Library/NullMoth/bringup/ws-gate.sh ws
 gate_job /System/Library/LaunchDaemons/com.apple.loginwindow.plist /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow /Library/NullMoth/bringup/lw-gate.sh lw
 
+echo "== 3c. Wi-Fi joins do not wait on a service nobody answers"
+# configd has its own Intel half and runs natively, so its Apple-silicon-only plug-ins never load. One of them
+# answers com.apple.network.EAPOLController. With that service listed and nobody behind it, the first question
+# Wi-Fi's automatic join asks waits for ever and no network is ever joined. Without the entry the question fails at
+# once and the join goes on. Personal WPA2/WPA3 networks do not use it; 802.1X networks are not served on a PC.
+drop_service() {  # <job path> <service name>
+  local lf=$1 svc=$2 f t b
+  f=$(r "$lf"); [ -f "$f" ] || die "$lf is missing on this system"
+  if ! "$PB" -c "Print :MachServices:$svc" "$f" >/dev/null 2>&1; then echo "  already without $svc: $lf"; return 0; fi
+  if [ "$MODE" != "--apply" ]; then echo "  would edit: $lf"; return 0; fi
+  t=$(mktemp /tmp/gg-job.XXXXXX) && cp "$f" "$t" || die "copy of $lf"
+  "$PB" -c "Delete :MachServices:$svc" "$t" >/dev/null || die "could not edit $lf"
+  /usr/bin/plutil -lint "$t" >/dev/null || die "the edited $lf does not parse; not installed"
+  "$PB" -c "Print :MachServices:$svc" "$t" >/dev/null 2>&1 && die "the edit of $lf did not take; not installed"
+  b="$ORIG$lf"
+  if [ ! -f "$b" ]; then mkdir -p "$(dirname "$b")" && cp -p "$f" "$b" || die "could not keep the original of $lf"; fi
+  place 644 "$t" "$f"; rm -f "$t"
+  say "edited $lf"
+}
+drop_service /System/Library/LaunchDaemons/com.apple.configd.plist com.apple.network.EAPOLController
+
+echo "== 3d. a framework file stock macOS does not have"
+# Early hand-built systems carry an Apple-silicon-only copy of this framework's binary, taken out of the shared cache
+# without its export table. Stock macOS has no file there. With the copy in place the Find My daemon binds nothing
+# from it and stops every few seconds; without it the daemon runs. The copy is kept beside the originals.
+drop_stray() {  # <path>
+  local lf=$1 f b
+  f=$(r "$lf"); [ -f "$f" ] || { echo "  not there (as on stock): $lf"; return 0; }
+  if [ "$MODE" != "--apply" ]; then echo "  would move away: $lf"; return 0; fi
+  b="$STATE/stray$lf"
+  mkdir -p "$(dirname "$b")" && cp -p "$f" "$b" || die "could not keep a copy of $lf"
+  rm -f "$f" || die "could not move $lf away"
+  say "moved away $lf"
+}
+drop_stray /System/Library/PrivateFrameworks/SPMirrorEntities.framework/Versions/A/SPMirrorEntities
+
+echo "== 3e. Bluetooth keyboards and mice pair on a USB Bluetooth adapter"
+# After a Bluetooth LE device connects, macOS moves the link to the 2M radio mode before it pairs. USB adapters on
+# PCs (Realtek here) never finish that switch, so the link is never ready and pairing times out after 30 s. With
+# Bluetooth's own Stack/force1M setting the link stays on 1M and pairs. The setting is merged into the file; other
+# keys in it are kept.
+bt_force1m() {
+  local lf=/private/var/root/Library/Preferences/com.apple.MobileBluetooth.debug.plist f t
+  f=$(r "$lf")
+  if [ -f "$f" ] && [ "$("$PB" -c "Print :Stack:force1M" "$f" 2>/dev/null)" = true ]; then echo "  already set: $lf"; return 0; fi
+  if [ "$MODE" != "--apply" ]; then echo "  would set Stack:force1M in $lf"; return 0; fi
+  mkdir -p "$(dirname "$f")" || die "could not make the folder for $lf"
+  t=$(mktemp /tmp/gg-bt.XXXXXX) || die "temp file for $lf"
+  if [ -f "$f" ]; then cp "$f" "$t" || die "copy of $lf"; else rm -f "$t"; fi
+  "$PB" -c "Print :Stack" "$t" >/dev/null 2>&1 || "$PB" -c "Add :Stack dict" "$t" >/dev/null || die "could not edit $lf"
+  "$PB" -c "Delete :Stack:force1M" "$t" >/dev/null 2>&1
+  "$PB" -c "Add :Stack:force1M bool true" "$t" >/dev/null || die "could not edit $lf"
+  /usr/bin/plutil -lint "$t" >/dev/null || die "the edited $lf does not parse; not installed"
+  place 600 "$t" "$f"; rm -f "$t"
+  say "set Stack:force1M in $lf"
+}
+bt_force1m
+
 echo "== 4. stock: Apple's programs stay Apple's"
 # Earlier kits replaced Apple's arm64-only programs with routes. The kernel's exec hook now runs them unmodified from
 # the first boot task on, so each Apple program kept in the originals folder goes back, after the file in place is
@@ -257,8 +326,46 @@ echo "== 4. stock: Apple's programs stay Apple's"
 # server and login window gates, the spotlight helpers' library) and files on the data volume are this kit's own.
 KEEP_EDITED=" /System/Library/LaunchDaemons/com.apple.WindowServer.plist /System/Library/LaunchDaemons/com.apple.loginwindow.plist /System/Library/LaunchAgents/com.apple.corespotlightd.plist /System/Library/LaunchAgents/com.apple.managedcorespotlightd.plist "
 # Two programs need their own entitlements on the process, which only a route carries; they are handled in 4b.
-KEEP_ROUTED="/System/Library/CoreServices/talagentd /System/Library/CoreServices/diagnostics_agent /System/Library/CoreServices/NotificationCenter.app/Contents/MacOS/NotificationCenter"
-rwant=0; rsame=0; rdone=0; rfail=0
+# system_profiler: Apple's file has its own Intel half, and it runs each report as a child of itself, so without a
+# route those children run natively and System Information and `system_profiler` report an Intel machine ("Chip:
+# Unknown", model "Mac") instead of this Mac's chip and model.
+# lsd: Apple's file has its own Intel half, so without a route it runs natively and LaunchServices marks every
+# ARM-only app it registers "unsupported" (System Settings by bundle id, widgets, menu bar items all disappear).
+KEEP_ROUTED="/usr/sbin/system_profiler /usr/libexec/lsd /System/Library/CoreServices/talagentd /System/Library/CoreServices/diagnostics_agent /System/Library/CoreServices/NotificationCenter.app/Contents/MacOS/NotificationCenter"
+# 4a. A kit from before the exec hook kept "originals" that were themselves routes, and left routes on the system
+# volume with no original at all. Putting those back would put an old interpreter back. A route is Apple's universal
+# file with one Intel half added: a2x/unroute takes that half out, and the result is accepted only when it carries
+# Apple's signature. Each missing original is made here, so the loop below puts back Apple's files and nothing else.
+UNR="$HERE/a2x/unroute"
+[ -x "$UNR" ] || die "a2x/unroute is missing from the kit"
+is_route() { [ "$("$UNR" --check "$1" 2>/dev/null | cut -c1-6)" = "route " ]; }
+# Apple's signature on the file made from the route at $2. A bundle's main program is bound to the bundle's
+# Info.plist, so outside the bundle it is checked in a scratch bundle holding that Info.plist and nothing else.
+apple_signed() { local cand=$1 real=$2 b t rc
+  /usr/bin/codesign -v -R="anchor apple" "$cand" >/dev/null 2>&1 && return 0
+  case "$real" in */Contents/MacOS/*) b=${real%/Contents/MacOS/*};; *) return 1;; esac
+  [ -f "$b/Contents/Info.plist" ] || return 1
+  t=$(mktemp -d /private/tmp/ggsig.XXXXXX) || return 1
+  mkdir -p "$t/b.${b##*.}/Contents/MacOS" "$t/b.${b##*.}/Contents/_CodeSignature" \
+    && cp "$b/Contents/Info.plist" "$t/b.${b##*.}/Contents/" && cp "$cand" "$t/b.${b##*.}/Contents/MacOS/${real##*/}" || { rm -rf "$t"; return 1; }
+  [ -f "$b/Contents/_CodeSignature/CodeResources" ] && cp "$b/Contents/_CodeSignature/CodeResources" "$t/b.${b##*.}/Contents/_CodeSignature/"
+  /usr/bin/codesign -v --ignore-resources -R="anchor apple" "$t/b.${b##*.}" >/dev/null 2>&1; rc=$?
+  rm -rf "$t"; return $rc; }
+ufound=0; uhave=0; umade=0; ufail=0
+while IFS= read -r -d '' f; do
+  is_route "$f" || continue
+  lf=${f#"$SYS"}
+  ufound=$((ufound+1)); o="$ORIG$lf"
+  if [ -f "$o" ] && ! is_route "$o"; then uhave=$((uhave+1)); continue; fi
+  if [ "$MODE" != "--apply" ]; then umade=$((umade+1)); continue; fi
+  mkdir -p "$(dirname "$o")" && rm -f "$o.ggorig" && "$UNR" "$f" "$o.ggorig" >/dev/null 2>&1 && apple_signed "$o.ggorig" "$f" \
+    && chown "$(stat -f %u:%g "$f")" "$o.ggorig" && chmod "$(stat -f %Lp "$f")" "$o.ggorig" && mv -f "$o.ggorig" "$o" \
+    && umade=$((umade+1)) || { rm -f "$o.ggorig"; ufail=$((ufail+1)); echo "  no Apple original could be made for $lf"; }
+done < <(find -x "$SYS/System" "$SYS/usr" "$SYS/bin" "$SYS/sbin" \( -path "$SYS/usr/local" -o -path "$SYS/System/Volumes" \) -prune \
+           -o -type f \( -perm +111 -o -name '*.dylib' \) -size +8k -print0 2>/dev/null)
+say "originals: $ufound routes from earlier installs, $uhave with Apple's file kept, $umade $([ "$MODE" = "--apply" ] && echo 'made' || echo 'to make'), $ufail failed"
+[ "$ufail" = 0 ] || die "$ufail Apple originals could not be made; nothing was put back"
+rwant=0; rsame=0; rdone=0; rfail=0; rstale=0
 if [ -d "$ORIG" ]; then
   while IFS= read -r -d '' o; do
     lf=${o#"$ORIG"}
@@ -266,6 +373,8 @@ if [ -d "$ORIG" ]; then
     case " $KEEP_ROUTED " in *" $lf "*) continue;; esac
     case "$lf" in /Library/*|/usr/local/*|/private/var/*|/Users/*) continue;; esac
     /usr/bin/file -b "$o" | /usr/bin/grep -q 'Mach-O' || continue
+    # an original that is still a route is never put back (a dry run counts the ones 4a will make)
+    if is_route "$o"; then rstale=$((rstale+1)); continue; fi
     f=$(r "$lf"); rwant=$((rwant+1))
     if [ -f "$f" ] && cmp -s "$o" "$f"; then rsame=$((rsame+1)); continue; fi
     if [ "$MODE" != "--apply" ]; then rdone=$((rdone+1)); continue; fi
@@ -275,6 +384,7 @@ if [ -d "$ORIG" ]; then
   done < <(find "$ORIG" -type f -print0)
 fi
 rm -f "$SIGNED" "$SIGNED.r"
+[ "$rstale" = 0 ] || say "stock: $rstale kept files are routes, not Apple's - $([ "$MODE" = "--apply" ] && echo 'left out' || echo 'made in 4a when applied')"
 say "stock: $rwant Apple programs kept from earlier installs, $rsame already Apple's, $rdone $([ "$MODE" = "--apply" ] && echo 'put back' || echo 'to put back'), $rfail failed"
 [ "$rfail" = 0 ] || die "$rfail Apple programs could not be put back; the files in place are unchanged or backed up"
 
@@ -289,7 +399,9 @@ for lf in $KEEP_ROUTED; do
   [ -f "$f" ] || { echo "  not on this system: $lf"; continue; }
   if [ "$MODE" != "--apply" ]; then echo "  would route $lf"; continue; fi
   if [ ! -f "$o" ]; then
-    if /usr/bin/file -b "$f" | /usr/bin/grep -q 'x86_64'; then kfail=$((kfail+1)); echo "  $lf is not Apple's file and no original is kept"; continue; fi
+    # A route is told by its Intel half's signature (mkroute signs it as .a2xhost-mac), not by having an Intel half:
+    # some of Apple's own programs (system_profiler) ship one.
+    if [ "$(/usr/bin/codesign -dv -a x86_64 "$f" 2>&1 | sed -n 's/^Identifier=//p')" = ".a2xhost-mac" ]; then kfail=$((kfail+1)); echo "  $lf is not Apple's file and no original is kept"; continue; fi
     mkdir -p "$(dirname "$o")" && cp -p "$f" "$o" || { kfail=$((kfail+1)); echo "  could not keep Apple's $lf"; continue; }
   fi
   cmp -s "$o" "$f" || { cp -p "$o" "$f.ggapple" && mv -f "$f.ggapple" "$f"; } || { rm -f "$f.ggapple"; kfail=$((kfail+1)); echo "  could not put Apple's $lf in place"; continue; }

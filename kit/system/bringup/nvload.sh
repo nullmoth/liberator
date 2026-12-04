@@ -160,6 +160,12 @@ on_pipe_already() {
 switch_windowserver() {
   local old who
   old=$(pgrep -x WindowServer)
+  # No window server yet: its gate has not started it. The gate starts it on the pipe by itself, so wait for the
+  # gate's verdict (bounded) instead of reading "no verdict yet" as "running on the software compositor".
+  if [ -z "$old" ]; then
+    for _ in $(seq 1 90); do [ -f "$WSGATE_DONE" ] && [ -n "$(pgrep -x WindowServer)" ] && break; sleep 1; done
+    old=$(pgrep -x WindowServer)
+  fi
   if on_pipe_already; then
     say "ws-gate started WindowServer $old on the pipe - no restart"
     return 0

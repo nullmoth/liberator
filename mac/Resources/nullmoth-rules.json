@@ -4,7 +4,7 @@
     {
       "id": "nvenc-not-on-ada",
       "why": "The driver has hardware encoders for Turing (GTX 16 and RTX 20), Ampere and Blackwell, but none yet for Ada; on Ada apps use Apple's software encoder instead of failing. This rule once covered Turing and Ampere too and kept their encoders off after the driver gained them.",
-      "evidence": ["Discord 2026-10-07: RTX 3050 can decode but not encode (before the Ampere encoder)", "Discord 2026-10-20: RTX 3080 Ti encodes H.264 and HEVC 8/8 once this rule's knobs are removed"],
+      "evidence": ["Discord: RTX 3050 can decode but not encode (before the Ampere encoder)", "Discord: RTX 3080 Ti encodes H.264 and HEVC 8/8 once this rule's knobs are removed"],
       "match": {"arch": ["ada"]},
       "conf": {"NVMTL_NO_NVENC": "1", "NVMTL_NO_NVENC_HEVC": "1"}
     },

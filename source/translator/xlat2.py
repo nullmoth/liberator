@@ -65,7 +65,7 @@ def macho(path):
 
 def thin_arm64(path, out):
     archs = sh('lipo', '-archs', path).split()
-    #  10-21 KEY OFF THE MAGIC, NOT THE ARCH COUNT. `lipo -archs` prints
+    #  KEY OFF THE MAGIC, NOT THE ARCH COUNT. `lipo -archs` prints
     #    `arm64` for a THIN file and for a one-slice FAT alike, so this early
     #    return used to hand a fat container straight back and the parse then
     #    died with "not a thin arm64 Mach-O". Hit by Flutter's FlutterMacOS and
@@ -101,7 +101,7 @@ def section_bytes(path, m, seg, sect):
 
 
 STRIP = re.compile(r' <[^>]*>')
-#  10-23: llvm-objdump appends a flag token to a bind row for a WEAK IMPORT, e.g.
+#  llvm-objdump appends a flag token to a bind row for a WEAK IMPORT, e.g.
 #    `__DATA_CONST __got 0x10000C548 pointer 0 libSystem __availability_version_check (weak_import)`.
 #    The three table regexes ended at the symbol with \s*$, so those rows did NOT match, the binds
 #    vanished from the opcode set, and the `dyld_binds <= binds` invariant tripped with
@@ -113,14 +113,14 @@ FIXROW = re.compile(r'\s+\S+\s+\S+\s+0x([0-9A-Fa-f]+)\s+(rebase|auth-rebase|bind
                     r'(?:\s*\(div=[^)]*\))?\s*$')   #  arm64e auth fixups carry (div= ad= key=): PAC metadata, plain pointer on x86
 
 
-#  10-03 system libraries whose ARM64 build is translated with the program (see the dep walk in main())
+#  system libraries whose ARM64 build is translated with the program (see the dep walk in main())
 SUBST = {'/usr/lib/libc++.1.dylib': os.path.join(S, 'vendor', 'libc++.1.0.dylib')}
 if os.environ.get('ARM2X86_LAUNCHSERVICES_SUPPORT'):
     SUBST['/usr/lib/libLaunchServicesSupport.dylib'] = os.environ['ARM2X86_LAUNCHSERVICES_SUPPORT']
 
 
 def x86_asm_names(names):
-    """ 10-03 THE x86-64 SYMBOL FOR A C NAME IS NOT ALWAYS THE NAME. On arm64 `stat`, `readdir`, `opendir` ... ARE the
+    """ THE x86-64 SYMBOL FOR A C NAME IS NOT ALWAYS THE NAME. On arm64 `stat`, `readdir`, `opendir` ... ARE the
        64-bit-inode functions; on x86-64 those plain names are the LEGACY 32-bit-inode layouts and the modern ones are
        `stat$INODE64`, `readdir$INODE64` (the SDK's __DARWIN_INODE64 / __DARWIN_ALIAS_I asm labels). Cyberpunk build26
        opened `base/ultiplayer.ini` and `mac/lay.ini`: struct dirent read at the arm64 offset (21) out of a legacy one (8).
@@ -137,7 +137,7 @@ def x86_asm_names(names):
                                 '-o', '-', '-x', 'objective-c', os.path.join(td, 'r.m')], capture_output=True, text=True)
         if not r.returncode: break
         bad = set(re.findall(r"undeclared identifier '([^']+)'", r.stderr))
-        #  10-10 macOS 27 SYSTEM binaries (loginwindow) import APIs the SDK marks UNAVAILABLE — e.g.
+        #  macOS 27 SYSTEM binaries (loginwindow) import APIs the SDK marks UNAVAILABLE — e.g.
         #    "error: 'CGDisplayCreateImage' is unavailable: obsoleted in macOS 15.0". That is a hard ERROR, not a
         #    warning, so the '-w' above does not cover it and the whole reference file fails to compile. Such a name
         #    needs no $INODE64 mapping (it is not a dirent/stat layout alias), so drop it exactly like an undeclared
@@ -156,7 +156,7 @@ def x86_asm_names(names):
 
 
 def ctor_dtor(d):
-    """ 10-03 is this demangled name a constructor (X::X(...)) or destructor (X::~X(...))? Template arguments and
+    """ is this demangled name a constructor (X::X(...)) or destructor (X::~X(...))? Template arguments and
        [abi:...] tags are ignored; an `operator<`-style name unbalances the brackets and reads as NOT one (safe side)."""
     depth, cut = 0, None
     for i, ch in enumerate(d):
@@ -179,7 +179,7 @@ def ctor_dtor(d):
 
 
 def eh_extract(path, m):
-    """ 10-03 C++ exceptions: every function's LSDA, found the way the unwinder finds it — compact unwind's LSDA
+    """ C++ exceptions: every function's LSDA, found the way the unwinder finds it — compact unwind's LSDA
        descriptors — parsed into call sites (eh.py). -> {fstart: (personality GOT slot, sites)}. Type-table entries stay
        GOT slots / addresses here; main() names them after the binds are resolved.
         A function whose unwind info is DWARF (mode 3) keeps its LSDA in __eh_frame, which this does not read: COUNTED
@@ -217,7 +217,7 @@ CPG_BASE = 0xFFFFFC000
 
 
 def commpage_gate(images):
-    """ 10-11 THE ARM64 COMMPAGE: every offset the program reads must be one the shim fills.
+    """ THE ARM64 COMMPAGE: every offset the program reads must be one the shim fills.
 
     0xFFFFFC000 is a kernel page present in every arm64 process and in NO x86 process, and arm64 code reads it
     INLINE (a bitmask-immediate `mov` + `movk`, then a load) — no call, no stub, nothing to bind, so a read is
@@ -256,7 +256,7 @@ def commpage_gate(images):
             base = int(mb.group(2), 16) if mb else None
             if base is None or not (0xFFFFF0000 <= base <= 0xFFFFFFFFF):
                 # a dereference of a literal commpage address in any other shape: decoded or not, it is a read
-                #  10-18 only the OPERANDS, never the address column: Cyberpunk's `100fffffc: ldr d0, [x9, #0xe28]`
+                #  only the OPERANDS, never the address column: Cyberpunk's `100fffffc: ldr d0, [x9, #0xe28]`
                 #    matched 'fffffc' in its own address and stopped the game build.
                 ins = ln.split(':', 1)[1] if re.match(r'\s*[0-9a-f]+:', ln) else ln
                 if 'fffffc' in ins and re.search(r'\b(ld|st)r?[bhsw]?\b.*\[', ins): bad.append((fn, ln.strip()))
@@ -270,7 +270,7 @@ def commpage_gate(images):
                 if ma: addr = addr + int(ma.group(1), 16); built = j + 1; break
             off = addr - CPG_BASE
             if off < 0 or off >= 0x4000: bad.append((fn, ln.strip())); continue
-            #  10-18 THE WINDOW ENDS WHERE THE REGISTER IS OVERWRITTEN. Cyberpunk builds the 36-bit MASK 0xffffffff0
+            #  THE WINDOW ENDS WHERE THE REGISTER IS OVERWRITTEN. Cyberpunk builds the 36-bit MASK 0xffffffff0
             #    (= commpage +0x3ff0 by value) and does `add x8, x22, x8; and x8, x8, #0xffffffff0`: an arithmetic
             #    operand combined with another register, never an address. A later `ldr [x8]` reads the NEW x8.
             #    So: the first instruction that writes `reg` closes the window, and if that write combines reg with a
@@ -290,7 +290,7 @@ def commpage_gate(images):
             if operand and not any(re.search(r'\b(?:ld|st)\w*\s+\w+,\s*\[' + reg + r'\b', w) for w in win[:-1]):
                 cmpd.setdefault(off, set()).add(fn); continue
             deref = any(re.search(r'\b(?:ld|st)\w*\s+\w+,\s*\[' + reg + r'\b', w) for w in win)
-            #  10-18 flag-setting TESTS are comparisons too: Cyberpunk does `bics xzr, x11, x10` with the 36-bit mask
+            #  flag-setting TESTS are comparisons too: Cyberpunk does `bics xzr, x11, x10` with the 36-bit mask
             #    0xffffffff0 in x11 (2 sites, measured by running this gate with its hits printed).
             compared = any(re.search(r'\b(?:cmp|cmn|subs|ccmp|ccmn|tst|bics|ands|adds)\b.*\b' + reg + r'\b', w) for w in win)
             if deref:                     hits.setdefault(off, set()).add(fn)
@@ -318,7 +318,7 @@ def analyze(img):
     path, m, out = img['path'], img['m'], img['dir']
     os.makedirs(out, exist_ok=True)
     dis = os.path.join(out, 'full.txt')
-    #  10-03 the disassembly is cached on the image's bytes (+ this stage's code): an unchanged game re-disassembles nothing
+    #  the disassembly is cached on the image's bytes (+ this stage's code): an unchanged game re-disassembles nothing
     import hashlib   # noqa: PLC0415
     dkey = hashlib.sha256(open(path, 'rb').read() + STRIP.pattern.encode()).hexdigest()
     dstamp = dis + '.sha'
@@ -326,20 +326,20 @@ def analyze(img):
     if not cached:
       with open(dis + '.tmp', 'w') as f:   #  symbol annotations are comments; the address always precedes them
         for ln in sh(xlat.OBJDUMP, 'llvm-objdump', '-d', '--no-show-raw-insn', '--section=__text', path).splitlines():
-            #  10-03: WAS `if ln[:1].isspace()` — instruction lines start with the ADDRESS at column 0, so nothing was stripped
+            #  WAS `if ln[:1].isspace()` — instruction lines start with the ADDRESS at column 0, so nothing was stripped
             #    and `ldr x16, 0x… <dyld_stub_binder+…>` lifted as a REGISTER named %0x…. Only a function header keeps its <name>.
             f.write((ln if ln.rstrip().endswith('>:') else STRIP.sub('', ln)) + '\n')
       os.replace(dis + '.tmp', dis); open(dstamp, 'w').write(dkey)
-    #  10-03: the rows are INDENTED; `^0x` matched nothing and every image became one function
+    #  the rows are INDENTED; `^0x` matched nothing and every image became one function
     # `<unknown>` is objdump's marker for an undecodable word (data / M5-only forms): split_fns treats it as data on purpose
     left = sum(1 for ln in open(dis) if '<' in ln.replace('<unknown>', '') and not ln.rstrip().endswith('>:'))
     if left: raise SystemExit(f'{path}: {left} instruction lines still carry a <symbol> annotation')   #  refuse, never lift one
-    #  10-03: WAS `xcrun dyld_info -function_starts`; the mini's dyld_info VALIDATES the image first and refused a rebased
+    #  WAS `xcrun dyld_info -function_starts`; a newer dyld_info VALIDATES the image first and refused a rebased
     #    lib6 ("initializer 0/1 is not in an executable segment") that runs identical to the M4. LC_FUNCTION_STARTS is the same
     #    data either way (libsteam_api: 1,187 = 1,187, same addresses); llvm-objdump just reads it.
     st = re.findall(r'^([0-9a-fA-F]{8,})$', sh(xlat.OBJDUMP, 'llvm-objdump', '--macho', '--function-starts=addrs', path), re.M)
     if not st:
-        #  10-10 SOME macOS 27 BINARIES SHIP WITH NO LC_FUNCTION_STARTS AND NO SYMBOLS — WindowServer is one
+        #  SOME macOS 27 BINARIES SHIP WITH NO LC_FUNCTION_STARTS AND NO SYMBOLS — WindowServer is one
         #    (__text 0x4f4 bytes, one symbol: __mh_execute_header). Recover the starts from the only two things the
         #    image still states about itself: the LC_MAIN entry, and every address a `bl` names. A `bl` target IS a
         #    function; a `b` target is NOT added, because a plain branch is also how a function jumps inside itself
@@ -367,7 +367,7 @@ def analyze(img):
     img['fsegs'] = fsegs; img['nfn'] = len(fsegs)
     img['eh'] = eh_extract(path, m)
     stub_slot, stub_lines, cur = {}, {}, None
-    #  10-10 AN arm64e IMAGE KEEPS ITS STUBS IN __TEXT,__auth_stubs — NOT __TEXT,__stubs. Every macOS 27 system
+    #  AN arm64e IMAGE KEEPS ITS STUBS IN __TEXT,__auth_stubs — NOT __TEXT,__stubs. Every macOS 27 system
     #    binary is arm64e, and 27's loginwindow has no __stubs section at all, so reading only __stubs found ZERO stubs
     #    and every `bl <stub>` lifted to __arm2x86_unimplemented (the first one reached was _stat's stub at 0x1000d32b4,
     #    on the very first /var/run/com.apple.loginwindow.didRunThisBoot check). The authenticated entry is FOUR
@@ -379,13 +379,13 @@ def analyze(img):
         except subprocess.CalledProcessError: pass
     for ln in sd.splitlines():
         ln = STRIP.sub('', ln)
-        mm = re.match(r'\s*([0-9a-f]+):\s+(\w+)\s*(.*)', ln)   #  10-03: \s* — a bare `nop` has no operands
+        mm = re.match(r'\s*([0-9a-f]+):\s+(\w+)\s*(.*)', ln)   #  \s* — a bare `nop` has no operands
         if not mm: continue
         a, op, rest = int(mm.group(1), 16), mm.group(2), mm.group(3)
         if op == 'adrp':
             cur = [a, int(re.search(r'0x([0-9a-f]+)', rest).group(1), 16)]; stub_lines[a] = [ln]
         elif op == 'nop':
-            #  10-03: the CLASSIC stub of an LC_DYLD_INFO image is `nop; ldr x16, <lazy pointer>; br x16` — no adrp.
+            #  the CLASSIC stub of an LC_DYLD_INFO image is `nop; ldr x16, <lazy pointer>; br x16` — no adrp.
             #    libsteam_api and Bink are built that way, and all 100 of their stubs were skipped: every import call they
             #    made went to __arm2x86_unimplemented (first launch: ___cxa_guard_acquire at 0x10c00a624).
             cur = [a, None]; stub_lines[a] = [ln]
@@ -419,7 +419,7 @@ def analyze(img):
             off = re.search(r'#(0x[0-9a-f]+|\d+)\]', rest); sel[cur[0]] = cur[1] + (int(off.group(1), 0) if off else 0); cur = None
     img['objc_stub_sel'] = sel
     rebases, binds = [], []
-    #  10-03: an LC_DYLD_INFO (classic) image lists a rebase's target as the pointer's RAW CONTENT, which rebase_macho
+    #  an LC_DYLD_INFO (classic) image lists a rebase's target as the pointer's RAW CONTENT, which rebase_macho
     #    leaves unslid (libsteam_api, Bink: 0x828 where 0x101000828 is meant). Chained fixups encode the real target.
     classic = 'LC_DYLD_CHAINED_FIXUPS' not in sh('xcrun', 'otool', '-l', path)
     slide = img.get('slide', 0) if classic else 0
@@ -434,7 +434,7 @@ def analyze(img):
         else:
             lib, sym = t.split('/', 1); binds.append((a, lib, sym, add))
     if classic:
-        #  10-03: `dyld_info -fixups` MIS-DECODES a classic image's weak binds — l6's GOT 0x4010 (a weak bind to the
+        #  `dyld_info -fixups` MIS-DECODES a classic image's weak binds — l6's GOT 0x4010 (a weak bind to the
         #    coalesced template static __ZZN7CounterIiE4bumpEvE1n) printed as `bind libSystem/__tlv_bootstrap`, and the
         #    constructor's increment wrote into our code. The three classic tables are read from llvm-objdump instead;
         #    dyld_info is kept for the rebases (decoded right, slid above). The row counts must agree.
@@ -454,8 +454,8 @@ def analyze(img):
         rows_ = [m_ for m_ in (FIXROW.match(l_) for l_ in sh('xcrun', 'dyld_info', '-fixups', path).splitlines()) if m_]
         dyld_binds = {int(m_.group(1), 16) for m_ in rows_ if 'rebase' not in m_.group(2)}
         dyld_all = {int(m_.group(1), 16) for m_ in rows_}
-        #  10-03: a weak-def slot that resolves to the image's OWN definition (lib6: Counter<int>::bump()::n) is a weak bind
-        #    to llvm-objdump and a REBASE row to the mini's dyld_info. Both are right: every dyld_info bind must be in the
+        #  a weak-def slot that resolves to the image's OWN definition (lib6: Counter<int>::bump()::n) is a weak bind
+        #    to llvm-objdump and a REBASE row to the newer dyld_info. Both are right: every dyld_info bind must be in the
         #    opcode tables, and every opcode bind must be SOME dyld_info fixup.
         if not (dyld_binds <= {b_[0] for b_ in binds} <= dyld_all):
             raise SystemExit(f'{path}: classic bind tables and dyld_info disagree on WHICH slots are bound — refusing to guess')
@@ -467,8 +467,8 @@ def analyze(img):
     img['exports'] = ex
     io = section_bytes(path, m, '__TEXT', '__init_offsets')
     img['inits'] = [m['lo'] + struct.unpack_from('<I', io, k)[0] for k in range(0, len(io), 4)]
-    #  10-03: a classic image's initializers are POINTERS in __mod_init_func (each one rebased), not __init_offsets.
-    #    They were never run: the l6 ruler's library (classic since 10-03) printed nothing at all.
+    #  a classic image's initializers are POINTERS in __mod_init_func (each one rebased), not __init_offsets.
+    #    They were never run: the l6 ruler's library (classic) printed nothing at all.
     mif = next((v for (sg, sc), v in m['sects'].items() if sc == '__mod_init_func'), None)
     if mif and mif[1]:
         rb = dict(rebases)
@@ -479,9 +479,9 @@ def analyze(img):
                   m['sects'].get(('__DATA', '__thread_bss')))
     img['osec'] = {}
     for nm in ('__objc_selrefs', '__objc_classlist', '__objc_catlist', '__objc_classrefs', '__objc_superrefs',
-               '__objc_protolist', '__objc_protorefs'):   #  10-22 protocols: see __arm2x86_objc_protocols
+               '__objc_protolist', '__objc_protorefs'):   #  protocols: see __arm2x86_objc_protocols
         img['osec'][nm] = next((v[:2] for (sg, sc), v in m['sects'].items() if sc == nm), (0, 0))
-    for nm in ('__swift5_proto', '__swift5_types', '__swift5_protos'):   #  10-20 see __arm2x86_swift_register
+    for nm in ('__swift5_proto', '__swift5_types', '__swift5_protos'):   #  see __arm2x86_swift_register
         img['osec'][nm] = m['sects'].get(('__TEXT', nm), (0, 0))[:2]
     return img
 
@@ -514,7 +514,7 @@ def preflight_chunk(job):
     return bad
 
 
-#  10-04 NATIVE FUNCTIONS THAT RETURN TWICE. Cyberpunk calls native setjmp/longjmp (libpng's png_error shape and two
+#  NATIVE FUNCTIONS THAT RETURN TWICE. Cyberpunk calls native setjmp/longjmp (libpng's png_error shape and two
 #    more sites), Galaxy calls sigsetjmp/_setjmp. Each is a typed bind called straight from the lifted frame and was
 #    DECLARED WITHOUT returns_twice, so LLVM optimised that frame as if setjmp returned once (stack-slot reuse, values
 #    cached across the call) and the second return — the longjmp — could land in a frame whose spills were recycled.
@@ -543,7 +543,7 @@ def assemble(texts, known, binds):
     return parts, body
 
 
-#  10-03 part of every shard's hash: change a compile flag here and every shard recompiles, as it must
+#  part of every shard's hash: change a compile flag here and every shard recompiles, as it must
 COMPILE_SIG = '; arm2x86 shard: opt -O2/-O1/-O0 (300 s each), llc -O2/-O0 (600 s) -mcpu={cpu} -mattr=+aes,+pclmul\n'
 
 
@@ -566,9 +566,9 @@ def _free_percent():
 
 
 def _capped_run(cmd, timeout):
-    #  10-20 THE MINI WENT DARK: macOS 27 system binaries made shards whose opt reached 27 GB and llc 11 GB, three or
+    #  THE BUILD HOST WENT DARK: macOS 27 system binaries made shards whose opt reached 27 GB and llc 11 GB, three or
     #    four at once on a 16 GB machine. Jetsam killed system daemons for 36 minutes (nine JetsamEvent reports, 11:21-11:57)
-    #    and ssh stopped answering on the machine Raven lives on. A timeout cannot catch this: the box is gone long before
+    #    and ssh stopped answering on the build host. A timeout cannot catch this: the box is gone long before
     #    300 s. Each compile now has a resident-memory cap (ARM2X86_SHARD_GB, default 3) and the whole machine a floor
     #    (ARM2X86_FREE_FLOOR, default 25 % free): past either, the child is killed and the shard falls to the next level.
     cap_kb = int(_gb_env('ARM2X86_SHARD_GB', 3) * 1024 * 1024)
@@ -605,21 +605,21 @@ def _capped_run(cmd, timeout):
 def lift_shard(job):
     """Lift one shard of functions -> .ll -> opt -O2 -> llc -> .o. Runs in a worker process."""
     k, paths, known, binds, aliases, nonabi, out, cpu, eh, thisret, noop = job[:11]
-    stub_cc = job[11] if len(job) > 11 else {}   #  10-20 STUB_CC; a jobs.pkl written before it has 11 fields
-    async_fns = job[12] if len(job) > 12 else ()   #  10-21 ASYNC_FNS; a jobs.pkl written before it has 12 fields
+    stub_cc = job[11] if len(job) > 11 else {}   #  STUB_CC; a jobs.pkl written before it has 11 fields
+    async_fns = job[12] if len(job) > 12 else ()   #  ASYNC_FNS; a jobs.pkl written before it has 12 fields
     o_done = os.path.join(out, f'shard{k:04d}.o')
-    #  10-03 (note): INCREMENTAL BY CONSTRUCTION. Every shard is re-lifted
+    #  (note): INCREMENTAL BY CONSTRUCTION. Every shard is re-lifted
     #    (cheap: ~40 s for the whole game on 10 cores) and its IR, with the compile settings, is hashed. Same hash = the
     #    existing .o is reused, whatever changed elsewhere; different = only this shard recompiles.  WAS: reuse by INDEX if
     #    a .o existed, guarded by a lifter FINGERPRINT and hand-written ARM2X86_RELIFT lists — every lifter change meant a
     #    full rebuild or a guess about which functions it touched.
     arm2x86.ALIASES.clear(); arm2x86.ALIASES.update(aliases)
     arm2x86.NONABI.clear(); arm2x86.NONABI.update(nonabi)   #  rung 6 off-contract functions (abi_scan.py)
-    arm2x86.EH.clear(); arm2x86.EH.update(eh)   #  10-03 C++ exceptions: this shard's landing pads (eh.py)
-    arm2x86.THISRET.clear(); arm2x86.THISRET.update(thisret)   #  10-03 native ctor/dtor stubs return `this`
-    arm2x86.NOOP_CALLS.clear(); arm2x86.NOOP_CALLS.update(noop)   #  10-03 ___chkstk_darwin lifts to nothing
-    arm2x86.STUB_CC.clear(); arm2x86.STUB_CC.update(stub_cc)   #  10-20 import stubs name their callee's convention
-    arm2x86.ASYNC_FNS.clear(); arm2x86.ASYNC_FNS.update(async_fns)   #  10-21 swift async functions: musttail + hint 3 at `br`
+    arm2x86.EH.clear(); arm2x86.EH.update(eh)   #  C++ exceptions: this shard's landing pads (eh.py)
+    arm2x86.THISRET.clear(); arm2x86.THISRET.update(thisret)   #  native ctor/dtor stubs return `this`
+    arm2x86.NOOP_CALLS.clear(); arm2x86.NOOP_CALLS.update(noop)   #  ___chkstk_darwin lifts to nothing
+    arm2x86.STUB_CC.clear(); arm2x86.STUB_CC.update(stub_cc)   #  import stubs name their callee's convention
+    arm2x86.ASYNC_FNS.clear(); arm2x86.ASYNC_FNS.update(async_fns)   #  swift async functions: musttail + hint 3 at `br`
     parts, body = assemble([open(p).read() for p in paths], known, binds)
     import hashlib   # noqa: PLC0415
     ll = os.path.join(out, f'shard{k:04d}.ll'); text = '\n'.join(parts)
@@ -627,7 +627,7 @@ def lift_shard(job):
     shaf = os.path.join(out, f'shard{k:04d}.sha')
     if os.path.exists(o_done):
         prev = open(shaf).read().strip() if os.path.exists(shaf) else None
-        #  10-05 ONLY IF THE .ll IS NOT NEWER THAN THE .o. A compile that died after writing the new .ll (and removing
+        #  ONLY IF THE .ll IS NOT NEWER THAN THE .o. A compile that died after writing the new .ll (and removing
         #    the .sha) left fresh IR beside the OLD object; this path then hashed the fresh .ll, matched, and reused the stale
         #    .o — measured: the narrow-return fix rebuilt "0 of 373" shards while shard0000.ll held the new code.
         if prev is None and os.path.exists(ll) and os.path.getmtime(ll) <= os.path.getmtime(o_done):
@@ -637,7 +637,7 @@ def lift_shard(job):
     if os.path.exists(shaf): os.remove(shaf)   #  the hash is written only AFTER the new .o is in place
     open(ll, 'w').write(text)
     t0 = time.time()
-    #  10-03: shard 1 holds a 45,000-line function and opt -O2 ran 2 h 25 min on it without finishing (build5, measured;
+    #  shard 1 holds a 45,000-line function and opt -O2 ran 2 h 25 min on it without finishing (build5, measured;
     #    an orphan was still at it). Every shard gets a clock: -O2, then -O1, then -O0 — slower code for that ONE shard,
     #    never a stuck build. Each fallback is printed with the shard number.
     for lvl, lim in (('-O2', 300), ('-O1', 300), ('-O0', None)):
@@ -663,7 +663,7 @@ def lift_shard(job):
     return k, ll[:-3] + '.o', len(paths), time.time() - t0, len(body)
 
 
-#  10-21 the Swift runtime's own swiftasync C entry points (Concurrency.h SWIFT_CC(swiftasync)): the context is the first
+#  the Swift runtime's own swiftasync C entry points (Concurrency.h SWIFT_CC(swiftasync)): the context is the first
 #    non-result argument and rides r14. A stub reached by an async function's tail branch is found from the code itself
 #    (main, `async_stubs`); this set names the ones a marker-less partial-apply thunk would tail-call.
 ASYNC_RT_SYMS = {'_swift_task_switch', '_swift_task_future_wait', '_swift_task_future_wait_throwing', '_swift_continuation_await',
@@ -678,7 +678,7 @@ NATIVE_ADAPTER_IR = '''
 @__arm2x86_native_target = external thread_local global i64
 declare ptr @__arm2x86_tlv_get(ptr)
 declare i64 @__arm2x86_cbarg(i64)
-;  10-20 shim_comp.c: the target image's Swift answer (set by __arm2x86_lookup) and the bounded arm64 stack-word copy
+;  shim_comp.c: the target image's Swift answer (set by __arm2x86_lookup) and the bounded arm64 stack-word copy
 @__arm2x86_native_swift = external thread_local global i8
 declare void @__arm2x86_stack_args(i64, ptr)
 declare i64 @__arm2x86_async_ctx(i64)
@@ -693,7 +693,7 @@ entry:
   %err = alloca swifterror ptr, align 8
   %arec = alloca [37 x i64], align 16
   %t = load i64, ptr @__arm2x86_native_target
-  ;  10-20 the stub's convention hint is consumed on EVERY path (the TLV branch too), so it never outlives this call
+  ;  the stub's convention hint is consumed on EVERY path (the TLV branch too), so it never outlives this call
   %hint = load i8, ptr @__arm2x86_native_hint
   store i8 0, ptr @__arm2x86_native_hint
   %carry0 = load i8, ptr @__arm2x86_async_carry
@@ -715,7 +715,7 @@ tlv:
   store <2 x i64> %q2, ptr %tlv_v2, align 16
   %tlv_v3 = getelementptr i8, ptr @__arm_xr, i64 304
   store <2 x i64> %q3, ptr %tlv_v3, align 16
-  ;  10-20 x2/x3 come back from every call now (XR_ABI_OUT): the thunk preserves them, so hand back what came in
+  ;  x2/x3 come back from every call now (XR_ABI_OUT): the thunk preserves them, so hand back what came in
   %tlv_x2 = getelementptr i8, ptr @__arm_xr, i64 16
   store i64 %a2, ptr %tlv_x2
   %tlv_x3 = getelementptr i8, ptr @__arm_xr, i64 24
@@ -727,7 +727,7 @@ tlv:
 native:
   %f = inttoptr i64 %t to ptr
 DOUBLES
-  ;  10-11 this call has NO signature — the target is a dlsym result or a plug-in entry point — so nothing
+  ;  this call has NO signature — the target is a dlsym result or a plug-in entry point — so nothing
   ;   has told us which argument is a callback. Any integer argument that is an EXACT known guest function start
   ;   is swapped for a trampoline here; everything else passes through untouched (see __arm2x86_cbarg).
   %c0 = call i64 @__arm2x86_cbarg(i64 %a0)
@@ -738,7 +738,7 @@ DOUBLES
   %c5 = call i64 @__arm2x86_cbarg(i64 %a5)
   %c6 = call i64 @__arm2x86_cbarg(i64 %a6)
   %c7 = call i64 @__arm2x86_cbarg(i64 %a7)
-  ;  10-21 SWIFT ASYNC (hint 3): the target is swifttailcc. arm64 x22 (the async context) -> r14, x20 -> r13, and the
+  ;  SWIFT ASYNC (hint 3): the target is swifttailcc. arm64 x22 (the async context) -> r14, x20 -> r13, and the
   ;   integer/float arguments are the same registers as swiftcc. There is no x8 sret (an async function's indirect result is an
   ;   ordinary leading argument) and no swifterror (errors come back as a result passed to the resume function). The callee's
   ;   context holds a GUEST resume function — __arm2x86_async_ctx swaps it for its trampoline before the native code runs.
@@ -749,13 +749,13 @@ DOUBLES
 async:
   %ax22p = getelementptr i8, ptr @__arm_xr, i64 176
   %ax22 = load i64, ptr %ax22p
-  ;  10-21 hint 3 is stored for EVERY `br` of an async guest function, so it also reaches ordinary native callees, and x22
+  ;  hint 3 is stored for EVERY `br` of an async guest function, so it also reaches ordinary native callees, and x22
   ;   is then whatever the guest left there: ControlCenter traced 7 such calls (resume slot 0x0, 0x3, 0x7fffffff7fffffff) and
   ;   the 8th x22 was non-canonical (#GP in the slot read). A real async context always has code in ResumeParent; when it
   ;   does not, this is not an async call, so it takes the ordinary Swift path below (cont, which treats hint>2 as swiftcc).
   %actxok = call i64 @__arm2x86_async_ctx(i64 %ax22)
   %actxv = icmp ne i64 %actxok, 0
-  ;  10-22 hint 5 = an async IMPORT stub: the callee is swifttailcc whatever x22 holds (see arm2x86.native_hint)
+  ;  hint 5 = an async IMPORT stub: the callee is swifttailcc whatever x22 holds (see arm2x86.native_hint)
   %h_imp = icmp eq i8 %hint, 5
   %ago = or i1 %actxv, %h_imp
   br i1 %ago, label %async_go, label %cont
@@ -785,7 +785,7 @@ RECSTORES
   call void @__arm2x86_async_run(ptr %arec)
   ret {ABI} zeroinitializer
 cont:
-  ;  10-20 ARGUMENTS PAST x7 LIVE ON THE arm64 STACK, and this call passed none of them: macOS 27's xprotect calls
+  ;  ARGUMENTS PAST x7 LIVE ON THE arm64 STACK, and this call passed none of them: macOS 27's xprotect calls
   ;   ArgumentParser's CommandConfiguration.init with 8 register words + 7 stack words, and the native init read its
   ;   ninth argument from x86 stack garbage. 16 words from the arm64 sp follow x6/x7 on the x86 stack, in order — the
   ;   same place a SysV/Swift callee looks for its 7th+ integer argument. Extra words are harmless (the caller pops).
@@ -793,7 +793,7 @@ cont:
   %spv = load i64, ptr @__arm_sp
   call void @__arm2x86_stack_args(i64 %spv, ptr %stk)
 CSTACKWORDS
-  ;  10-20 WHICH CONVENTION: an import stub names it (hint 1 = C, 2 = Swift, by symbol); else the shim's answer for
+  ;  WHICH CONVENTION: an import stub names it (hint 1 = C, 2 = Swift, by symbol); else the shim's answer for
   ;   the target's image (Swift metadata present).
   %imgsw = load i8, ptr @__arm2x86_native_swift
   %h_sw = icmp eq i8 %hint, 2
@@ -805,14 +805,14 @@ CSTACKWORDS
   %is_sw = or i1 %is_sw0, %h_as2
   br i1 %is_sw, label %swift, label %ccall
 swift:
-  ;  10-20 SWIFT'S REGISTERS ARE NOT C'S ON EITHER SIDE. arm64: indirect result x8, self/context x20, error x21.
+  ;  SWIFT'S REGISTERS ARE NOT C'S ON EITHER SIDE. arm64: indirect result x8, self/context x20, error x21.
   ;   x86-64: indirect result RAX, self R13, error R12. The C call below put AL = 8 (the variadic vector count) where
   ;   the indirect result belongs: eslogger's Foundation.URL.init(fileURLWithPath:) wrote its URL to address 0x8
   ;   (SIGSEGV, fault 0x8, measured on macOS 27). swiftcc + sret/swiftself/swifterror is exactly that mapping (llc
   ;   22.1.8, checked: sret -> rax, swiftself -> r13, swifterror -> r12, 7th+ ints on the stack, returns
   ;   rax/rdx/rcx/r8 + xmm0-3 = arm64's x0-x3 + v0-v3). A non-variadic C function called this way sees the same
   ;   arguments — rax/r12/r13 mean nothing to it and it preserves r12/r13 — so only a VARIADIC C callee needs the C path.
-  ;    10-21 swiftasync (x22 -> r14) and swifttailcc async entry points are the `async` block above (hint 3), not this path.
+  ;    swiftasync (x22 -> r14) and swifttailcc async entry points are the `async` block above (hint 3), not this path.
   %x8p = getelementptr i8, ptr @__arm_xr, i64 64
   %x8v = load i64, ptr %x8p
   %x20p = getelementptr i8, ptr @__arm_xr, i64 160
@@ -842,10 +842,10 @@ SWIFTVEC
   %so2 = insertvalue {ABI} %so1, <2 x i64> %sv0, 1
   ret {ABI} %so2
 ccall:
-  ;  10-20 rdx and xmm1 come back too: a 16-byte struct return (two words, or two doubles) is x0:x1 / d0:d1 on
+  ;  rdx and xmm1 come back too: a 16-byte struct return (two words, or two doubles) is x0:x1 / d0:d1 on
   ;   arm64 and rax:rdx / xmm0:xmm1 here.  WAS dropped — x1 after a native call through a pointer was whatever the
   ;   previous call left in the block. {i64, i64, double, double} still returns in registers (llc 22.1.8, checked).
-  ;  10-20 x21 IS CALLEE-SAVED ACROSS A C CALL, BUT ITS SLOT IS NOT: a native callee that calls back into translated
+  ;  x21 IS CALLEE-SAVED ACROSS A C CALL, BUT ITS SLOT IS NOT: a native callee that calls back into translated
   ;   code goes through the door, and the door hands back the NATIVE caller's r12 as x21 (eslogger: swift_getWitnessTable
   ;   called a translated accessor with r12 = 1, the slot came back 1, and the translated caller reloaded x21 = 1 ->
   ;   SIGSEGV at 0x1 in checkTransitiveCompleteness). The C callee preserved r12, so the slot is put back as it came in.
@@ -1143,7 +1143,7 @@ entry:
 
 
 def main(exe, out, jobs=None):
-    #  10-20 "0.26 GB/shard, CPU-bound" was Cyberpunk. macOS 27 shards reached 27 GB (see _capped_run), so the default
+    #  "0.26 GB/shard, CPU-bound" was Cyberpunk. macOS 27 shards reached 27 GB (see _capped_run), so the default
     #    worker count is what memory allows: physical RAM minus 8 GB kept for everything else, over the per-shard cap.
     if not jobs:
         try:
@@ -1154,14 +1154,14 @@ def main(exe, out, jobs=None):
         jobs = max(1, min(os.cpu_count() or 4, int((mem_gb - 8) // _gb_env('ARM2X86_SHARD_GB', 3))))
     jobs = int(jobs)
     #  x86-64-v3 = Haswell (AVX2/FMA/BMI2): SIGILL on the Mac Pro's Ivy Bridge Xeon (AVX1 only). macOS 27 system code for
-    #    the Mac Pro is built with ARM2X86_CPU=ivybridge; studio (Arrow Lake) keeps the default. The cpu is in every shard hash.
+    #    the Mac Pro is built with ARM2X86_CPU=ivybridge; an Arrow Lake PC keeps the default. The cpu is in every shard hash.
     cpu = os.environ.get('ARM2X86_CPU', 'x86-64-v3')
     t_start = time.time()
     os.makedirs(out, exist_ok=True)
     exe = os.path.abspath(exe); exe_dir = os.path.dirname(exe)
     main_thin = thin_arm64(exe, os.path.join(out, 'main.arm64'))
     mm = macho(main_thin)
-    #  10-10 TRANSLATING A BUNDLE OR A DYLIB, NOT A PROGRAM. macOS 27's opendirectoryd requires five OpenDirectory
+    #  TRANSLATING A BUNDLE OR A DYLIB, NOT A PROGRAM. macOS 27's opendirectoryd requires five OpenDirectory
     #    module bundles by hard-coded path and one of them, proxy.bundle, ships arm64e ONLY — so the daemon panics
     #    ("Required bundle at path %@ could not be loaded") until that bundle is translated too. Such an image has
     #    MH_BUNDLE/MH_DYLIB, NO LC_MAIN, and is linked at vmaddr 0; it is entered through its EXPORTS, not an entry
@@ -1191,7 +1191,7 @@ def main(exe, out, jobs=None):
     while todo:
         ldir, m0 = todo.pop(0)
         for dep in m0['deps']:
-            #  10-03 THE PROGRAM'S C++ RUNTIME IS TRANSLATED WITH IT. Apple's arm64 libc++ lays std::string out as
+            #  THE PROGRAM'S C++ RUNTIME IS TRANSLATED WITH IT. Apple's arm64 libc++ lays std::string out as
             #    {data, size, cap|bit63} / {chars..., size byte 23}; x86-64's as {cap|1, size, data} / {size*2, chars...}
             #    (measured on the M4 vs Rosetta). Every string, stream and path crossing into the NATIVE libc++ was misread
             #    (ehmx: "\"multiplayer.ini//"). The arm64 libc++ (vendor/, LLVM 22.1.8, the same alternate layout, exports all
@@ -1211,7 +1211,7 @@ def main(exe, out, jobs=None):
             subprocess.run([sys.executable, os.path.join(S, 'rebase_macho.py'), thin, reb, hex(base)], check=True)
             lm = macho(reb); cur = (lm['hi'] + 0xFFFFFF) & ~0xFFFFFF
             images.append({'name': name, 'kind': 'lib', 'path': reb, 'orig': p, 'm': lm, 'base': base,
-                           'slide': 0,   #  10-03: rebase_macho.py now slides a CLASSIC image's rebase pointers itself
+                           'slide': 0,   #  rebase_macho.py now slides a CLASSIC image's rebase pointers itself
                            'dir': os.path.join(out, f'img{len(images)}'), 'id': lm0['id']})
             todo.append((os.path.dirname(p), lm0))
     hi_all = cur
@@ -1222,7 +1222,7 @@ def main(exe, out, jobs=None):
     commpage_gate(images)
     # --- resolve binds: internal (another translated image / weak-def-coalesce) or native -------------------------------
     leaf = {os.path.splitext(os.path.basename(img['id'] or img['name']))[0]: img for img in images if img['kind'] == 'lib'}
-    #  10-03 dyld_info names a bind's library by its leaf WITHOUT the version (`libc++` for libc++.1.dylib)
+    #  dyld_info names a bind's library by its leaf WITHOUT the version (`libc++` for libc++.1.dylib)
     leaf.update({re.sub(r'(\.\d+)+$', '', k): v for k, v in list(leaf.items())})
     order = images   # dyld's coalescing order: the program, then its libraries in load order
     recs, slot_sym, slot_add, missing = [], {}, {}, []
@@ -1248,7 +1248,7 @@ def main(exe, out, jobs=None):
         for _, ls in img['fsegs']: known.add(int(re.match(r'^\s*([0-9a-f]+):', ls[0]).group(1), 16))
     internal_by_slot = {a: v for a, v in recs if v}
     # --- C++ exceptions: name every personality and caught type now that every GOT slot is resolved ---------------------
-    #  10-03 a NATIVE type_info (libc++abi's int, std::exception, ...) is named by its symbol, so the x86 LSDA points at
+    #  a NATIVE type_info (libc++abi's int, std::exception, ...) is named by its symbol, so the x86 LSDA points at
     #    the same object dlsym put in the arm64 GOT slot. A type the PROGRAM defines lives in the mapped arm64 data at a
     #    fixed address and gets an absolute symbol there (module asm in the global module): one object, one address, both sides.
     eh_abs, EHF, eh_bad = set(), {}, []
@@ -1263,7 +1263,7 @@ def main(exe, out, jobs=None):
         eh_abs.add(v); return f'__arm2x86_ti_{v:x}'
     img_rebases_all = [r for img in images for r in img['rebases']]
     # --- non-unique RTTI ------------------------------------------------------------------------------------------------
-    #  10-03 (ehmx: LibError thrown in the library, caught in the program -> std::terminate): Apple's arm64 RTTI sets BIT 63
+    #  (ehmx: LibError thrown in the library, caught in the program -> std::terminate): Apple's arm64 RTTI sets BIT 63
     #    of a type_info's name pointer when each image keeps its OWN copy of the type ("non-unique": arm64 libc++abi compares
     #    those by STRING). x86 libc++abi compares name POINTERS, so two copies never matched, and native name() handed strlen
     #    a non-canonical address. Every same-named copy now points at ONE canonical string with the bit cleared: equal
@@ -1290,7 +1290,7 @@ def main(exe, out, jobs=None):
         for f, (pslot, sites) in img['eh'].items():
             if not any(lp for _, _, lp, _ in sites): continue
             ps = slot_sym.get(pslot)
-            #  10-19 macOS 27's Finder has ONE function (0x100781e40) whose personality is
+            #  macOS 27's Finder has ONE function (0x100781e40) whose personality is
             #    `__swift_exceptionPersonality`, and this gate's two hardcoded names stopped the whole
             #    translation. MEASURED on a real arm64 Mac running the SAME build as the target (27.0 /
             #    26A5425a), with dlopen+dlsym: /usr/lib/swift/libswiftCore.dylib AND the global namespace both
@@ -1321,7 +1321,7 @@ def main(exe, out, jobs=None):
     sig = json.load(open(os.path.join(S, 'sigdb.json')))
     binds, thunks, unbound = xlat.make_binds(native_stub_slot, slot_sym, objc_sel, sig)
     #  libc++ functions whose RETURN the adapter cannot carry (sret / two-register): exact full-register handlers
-    CXX = {'_SLSDisplayGetTiming': '__arm2x86_sls_display_get_timing',   #  10-21 struct returned through x8 (cxx_bridge.cpp)
+    CXX = {'_SLSDisplayGetTiming': '__arm2x86_sls_display_get_timing',   #  struct returned through x8 (cxx_bridge.cpp)
            '__ZNKSt3__115basic_stringbufIcNS_11char_traitsIcEENS_9allocatorIcEEE3strEv': '__arm2x86_cxx_stringbuf_str',
            '__ZNKSt3__18ios_base6getlocEv': '__arm2x86_cxx_ios_getloc',
            '__ZNKSt3__14__fs10filesystem4path13__parent_pathEv': '__arm2x86_cxx_path_parent_path',
@@ -1370,10 +1370,10 @@ def main(exe, out, jobs=None):
            '_MKDefaultCoordinateRegion': '__arm2x86_abi_spi_MKDefaultCoordinateRegion',
            '_MKMapRectForCoordinateRegion': '__arm2x86_abi_spi_MKMapRectForCoordinateRegion',
            '_MKMapRectMakeWithRadialDistance': '__arm2x86_abi_spi_MKMapRectMakeWithRadialDistance',
-           '_MKMapRectBoundingMapPoints': '__arm2x86_abi_spi_MKMapRectBoundingMapPoints',   #  10-03
+           '_MKMapRectBoundingMapPoints': '__arm2x86_abi_spi_MKMapRectBoundingMapPoints',
            '_NSPointInRect': '__arm2x86_abi_NSPointInRect', '_CAFrameRateRangeMake': '__arm2x86_abi_CAFrameRateRangeMake',
-           #  10-20 SkyLight iterator getters return a CGRect by value and are SPI sigdb cannot see (see objc_bridge.c)
-           #  10-20 the CGRect family takes/returns the rectangle BY VALUE (v0-v3 on arm64, the stack on
+           #  SkyLight iterator getters return a CGRect by value and are SPI sigdb cannot see (see objc_bridge.c)
+           #  the CGRect family takes/returns the rectangle BY VALUE (v0-v3 on arm64, the stack on
            #    x86): sigdb types the argument 'x' and the generic adapter passed scalars only (objc_bridge.c)
            '_CGRectGetWidth': '__arm2x86_abi_CGRectGetWidth',
            '_CGRectGetHeight': '__arm2x86_abi_CGRectGetHeight',
@@ -1402,9 +1402,9 @@ def main(exe, out, jobs=None):
            '_CGEventSetLocation': '__arm2x86_abi_CGEventSetLocation',
            '_CGGetDisplaysWithRect': '__arm2x86_abi_CGGetDisplaysWithRect',
            '_CGGetDisplaysWithPoint': '__arm2x86_abi_CGGetDisplaysWithPoint',
-           #  10-20 swift_once takes a TRANSLATED function pointer and is not in sigdb (objc_bridge.c)
+           #  swift_once takes a TRANSLATED function pointer and is not in sigdb (objc_bridge.c)
            '_swift_once': '__arm2x86_abi_swift_once',
-           #  10-20 GENERATED by-value struct handlers (ops/abigen/abi_gen.py)
+           #  GENERATED by-value struct handlers (ops/abigen/abi_gen.py)
            '_CATransform3DConcat': '__arm2x86_abi_gen_CATransform3DConcat',
            '_CATransform3DEqualToTransform': '__arm2x86_abi_gen_CATransform3DEqualToTransform',
            '_CATransform3DGetAffineTransform': '__arm2x86_abi_gen_CATransform3DGetAffineTransform',
@@ -1472,7 +1472,7 @@ def main(exe, out, jobs=None):
            '_NSEqualRects': '__arm2x86_abi_gen_NSEqualRects',
            '_NSEqualSizes': '__arm2x86_abi_gen_NSEqualSizes',
            '_NSInsetRect': '__arm2x86_abi_gen_NSInsetRect',
-           #  10-26 199 MORE GENERATED ABI HANDLERS, routed so the untyped adapter never sees them.
+           #  199 MORE GENERATED ABI HANDLERS, routed so the untyped adapter never sees them.
            #    ops/abigen/abi_gen.py emits a handler for every sigdb entry marked 'x' (untypeable by the
            #    generic path) from the AAPCS64-vs-SysV rules, and each one calls through a REAL C prototype
            #    so clang lays out the x86 side - a MEMORY argument on the stack, a hidden sret in rdi -
@@ -1706,20 +1706,20 @@ def main(exe, out, jobs=None):
            '_SICreateNewIndex': '__arm2x86_abi_gen_SICreateNewIndex',
            '_TCCAccessCheckAuditToken': '__arm2x86_abi_gen_TCCAccessCheckAuditToken',
            # end generated by-value struct handlers
-           #  10-21 a guest Swift class IS its own metadata; objc_allocateClassPair cannot set the
+           #  a guest Swift class IS its own metadata; objc_allocateClassPair cannot set the
            #    stable-ABI bit, so the native runtime wrapped it and dynamic casts failed (ControlCenter)
            '_swift_getObjCClassMetadata': '__arm2x86_abi_swift_getObjCClassMetadata',
            '_swift_getObjectType': '__arm2x86_abi_swift_getObjectType',
            '_swift_updateClassMetadata': '__arm2x86_abi_swift_updateClassMetadata',
            '_swift_updateClassMetadata2': '__arm2x86_abi_swift_updateClassMetadata2',
            '_swift_getObjCClassFromMetadata': '__arm2x86_abi_swift_getObjCClassFromMetadata',
-           #  10-21 objc_opt_* takes a guest class — map it (see objc_bridge.c)
+           #  objc_opt_* takes a guest class — map it (see objc_bridge.c)
            '_objc_opt_self': '__arm2x86_abi_objc_opt_self',
            '_objc_opt_class': '__arm2x86_abi_objc_opt_class',
            '_objc_opt_new': '__arm2x86_abi_objc_opt_new',
            '_objc_opt_isKindOfClass': '__arm2x86_abi_objc_opt_isKindOfClass',
            '_objc_opt_respondsToSelector': '__arm2x86_abi_objc_opt_respondsToSelector',
-           #  10-21 the objc_alloc family takes a guest class TOO, and the bad isa it writes outlives the
+           #  the objc_alloc family takes a guest class TOO, and the bad isa it writes outlives the
            #    call — a native msgSend on the object faults later, in another image (Finder: SIGSEGV in
            #    objc_lookUpImpOrForward under DesktopServicesPriv). See objc_bridge.c beside A2X_OPT1.
            '_objc_alloc': '__arm2x86_abi_objc_alloc',
@@ -1731,20 +1731,20 @@ def main(exe, out, jobs=None):
            '_SLSWindowIteratorGetBounds': '__arm2x86_abi_SLSWindowIteratorGetBounds',
            '_SLSWindowIteratorGetFrameBounds': '__arm2x86_abi_SLSWindowIteratorGetFrameBounds',
            '_SLSWindowIteratorGetLastNonEmptyFrameBounds': '__arm2x86_abi_SLSWindowIteratorGetLastNonEmptyFrameBounds',
-           #  10-05 SSLCipherSuite = uint16 on arm64, uint32 on x86-64: the native call overflowed the game's heap
+           #  SSLCipherSuite = uint16 on arm64, uint32 on x86-64: the native call overflowed the game's heap
            '_SSLGetSupportedCiphers': '__arm2x86_abi_SSLGetSupportedCiphers', '_SSLSetEnabledCiphers': '__arm2x86_abi_SSLSetEnabledCiphers',
            '_SSLGetNegotiatedCipher': '__arm2x86_abi_SSLGetNegotiatedCipher',
-           #  10-05 variadic, no sigdb entry: the value is on the arm64 STACK, the untyped adapter passed x2
+           #  variadic, no sigdb entry: the value is on the arm64 STACK, the untyped adapter passed x2
            '_curl_easy_setopt': '__arm2x86_abi_curl_easy_setopt', '_curl_easy_getinfo': '__arm2x86_abi_curl_easy_getinfo',
-           #  10-05 bool return through the untyped adapter: x86 leaves the version in %eax's upper bytes
+           #  bool return through the untyped adapter: x86 leaves the version in %eax's upper bytes
            '__availability_version_check': '__arm2x86_abi_availability_version_check',
-           #  10-20 a STRUCT BY VALUE (CMTime 24 B, CGAffineTransform 48 B, CGRect 32 B): arm64 passes it by pointer
+           #  a STRUCT BY VALUE (CMTime 24 B, CGAffineTransform 48 B, CGRect 32 B): arm64 passes it by pointer
            #    (or as an HFA in v0-v3), x86-64 on the stack, and sigdb marks these 'x', so the untyped adapter handed
            #    the callee a pointer where it wanted the bytes — avmediainfo printed `Duration: nan`, native 0.768
            '_CMTimeGetSeconds': '__arm2x86_abi_CMTimeGetSeconds', '_CMTimeAdd': '__arm2x86_abi_CMTimeAdd',
            '_CGAffineTransformEqualToTransform': '__arm2x86_abi_CGAffineTransformEqualToTransform',
            '_CGRectEqualToRect': '__arm2x86_abi_CGRectEqualToRect',
-           '___sincos_stret': '__arm2x86_sincos_stret', '___sincosf_stret': '__arm2x86_sincosf_stret',   #  10-03 HFA {sin,cos}
+           '___sincos_stret': '__arm2x86_sincos_stret', '___sincosf_stret': '__arm2x86_sincosf_stret',   #  HFA {sin,cos}
            '___sincospi_stret': '__arm2x86_sincospi_stret', '___sincospif_stret': '__arm2x86_sincospif_stret',
            '__ZNSt3__19to_stringEi': '__arm2x86_cxx_to_string_i',
            '__ZNSt3__19to_stringEl': '__arm2x86_cxx_to_string_l',
@@ -1754,7 +1754,7 @@ def main(exe, out, jobs=None):
            '__ZNSt3__19to_stringEf': '__arm2x86_cxx_to_string_f',
            '__ZNSt3__19to_stringEd': '__arm2x86_cxx_to_string_d',
            '__ZNSt3__1plIcNS_11char_traitsIcEENS_9allocatorIcEEEENS_12basic_stringIT_T0_T1_EEPKS6_RKS9_': '__arm2x86_cxx_plus_cstr_string'}
-    #  10-25 arm64-only libobjc helpers: object in xN, not x0 (cxx_bridge.cpp OBJC_RR_X). x18 is the platform register.
+    #  arm64-only libobjc helpers: object in xN, not x0 (cxx_bridge.cpp OBJC_RR_X). x18 is the platform register.
     XIN = {}
     for _n in [n for n in range(29) if n != 18]:
         CXX[f'_objc_retain_x{_n}'] = '__arm2x86_objc_retain_xin'; XIN[f'_objc_retain_x{_n}'] = _n
@@ -1763,7 +1763,7 @@ def main(exe, out, jobs=None):
         if slot_sym.get(slot) in CXX:
             binds[stub] = {'sym': CXX[slot_sym[slot]], 'argc': 0, 'args': '', 'ret': 'void', 'rf': 1, 'va': 1}
             if slot_sym[slot] in XIN: binds[stub]['xin'] = XIN[slot_sym[slot]]
-    #  10-03 a native C++ constructor / non-deleting destructor returns `this` on arm64 and void on x86-64 (see
+    #  a native C++ constructor / non-deleting destructor returns `this` on arm64 and void on x86-64 (see
     #    arm2x86.THISRET). Each such import leaves the typed binds and is lifted as a stub that returns its own x0.
     #    Classified from the DEMANGLED name (a ctor is X::X(, a dtor X::~X(); D0 demangles alike and is harmless: void).
     cand = {s: slot_sym[sl] for s, sl in native_stub_slot.items() if slot_sym.get(sl, '').startswith('__ZN')}
@@ -1773,7 +1773,7 @@ def main(exe, out, jobs=None):
     noop = {s for s, sl in native_stub_slot.items() if slot_sym.get(sl) == '___chkstk_darwin'}   # see arm2x86.NOOP_CALLS
     noop |= {sl for sl, sym in slot_sym.items() if sym == '___chkstk_darwin'}   #  and its GOT slots: `blr x16` prologues
     for s in noop: binds.pop(s, None)
-    #  10-03 x86 asm labels ($INODE64 ...): every native C import with a sigdb declaration, typed bind or runtime slot
+    #  x86 asm labels ($INODE64 ...): every native C import with a sigdb declaration, typed bind or runtime slot
     asm_map = x86_asm_names({sym[1:] for sym in set(slot_sym.values()) if sym.startswith('_') and sym[1:] in sig})
     for b_ in binds.values():
         if not b_.get('rf') and b_['sym'] in asm_map: b_['sym'] = asm_map[b_['sym']]
@@ -1786,19 +1786,19 @@ def main(exe, out, jobs=None):
     stub_specs = []
     for img in images:
         for s, lines in img['stub_lines'].items():
-            #  10-10 3 = the classic/non-auth stub, 4 = the arm64e __auth_stubs entry (adrp/add/ldr/braa).  WAS 3
+            #  3 = the classic/non-auth stub, 4 = the arm64e __auth_stubs entry (adrp/add/ldr/braa).  WAS 3
             #    only, so on macOS 27 every untypeable import was dropped here and its call reached
             #    __arm2x86_unimplemented — os_log_type_enabled's stub (0x1000d3084) was the first one loginwindow hit.
             if s in aliases or s in binds or len(lines) not in (3, 4): continue
             p = os.path.join(stubdir, f'{s:x}.txt'); open(p, 'w').write('\n'.join(lines) + '\n'); stub_specs.append(p)
             known.add(s)
     if thisret - known: raise SystemExit(f'{len(thisret - known)} ctor/dtor stubs could not be lifted (not 3 or 4 instructions)')
-    #  10-20 THE STUB KNOWS ITS CALLEE'S LANGUAGE. A Swift symbol (`_$s…`) is swiftcc on both sides: arm64 x8/x20/x21 must
+    #  THE STUB KNOWS ITS CALLEE'S LANGUAGE. A Swift symbol (`_$s…`) is swiftcc on both sides: arm64 x8/x20/x21 must
     #    reach x86 rax/r13/r12 (arm2x86.STUB_CC, the adapter's swift path). Anything else is C — including an @objc thunk
     #    (`…To`), whose convention is C, and the Swift runtime's own C entry points (`_swift_retain`, …).  Measured on
     #    macOS 27: 100% of eslogger's / xprotect's untyped Swift imports reached native code with x8 in the wrong register.
     lifted_stubs = {int(os.path.basename(p_)[:-4], 16) for p_ in stub_specs}
-    #  10-21 SWIFT ASYNC IMPORTS (3 = swifttailcc, the async context in r14 = arm64 x22). An async function is only ever
+    #  SWIFT ASYNC IMPORTS (3 = swifttailcc, the async context in r14 = arm64 x22). An async function is only ever
     #    entered by a TAIL transfer, and every arm64 async function opens with the extended-frame marker (arm2x86.Lifter.async_fn),
     #    so a stub that an async function tail-branches to (`b stub`) IS an async import — whatever its name: the runtime's
     #    C entry points (`_swift_task_switch`, `_swift_task_future_wait` ...) and the mangled `$s…Ya…` ones alike. Read off
@@ -1814,13 +1814,13 @@ def main(exe, out, jobs=None):
                 if p_ and p_[1] == 'b':
                     t_ = abi_scan._target(p_[2])
                     if t_ in native_stub_slot: async_stubs.add(t_)
-    #  10-21 AN ASYNC IMPORT REACHED BY A `bl` WAS CALLED AS PLAIN swiftcc AND LOST ITS CONTEXT.
+    #  AN ASYNC IMPORT REACHED BY A `bl` WAS CALLED AS PLAIN swiftcc AND LOST ITS CONTEXT.
     #    `async_stubs` above reads the program's own code, which is right, but it only sees a TAIL branch
     #    (`b stub`) out of a frame-marked async function — and the premise above it, "an async function is only
     #    ever entered by a TAIL transfer", is FALSE at -Osize, where the outliner emits an ordinary `bl` to the
     #    import stub. Then `_$s…` fell through to 2, the adapter took its swiftcc path, r14 (arm64 x22) was
     #    never loaded, and native `withTaskGroup` dereferenced a null async context 0x1a into its prologue:
-    #    `CRASH signal 11 … fault address 0x128`, r14 = 0 (asyncmx -Osize, macpro27).
+    #    `CRASH signal 11 … fault address 0x128`, r14 = 0 (asyncmx -Osize, an Intel Mac).
     #     The control is inside the measurement: of the SIX async imports in that build, the five reached by a
     #    tail branch were all classified 3 correctly — ScG/ScS.Iterator.next, ScI.next, Task.value, Task.sleep —
     #    and `withTaskGroup`, the only one CALLED, was the only one classified 2, and the only one that faulted.
@@ -1840,7 +1840,7 @@ def main(exe, out, jobs=None):
     print(f'binds: {len(binds)} typed natives, {len(stub_specs)} stubs lifted to the native adapter, {len(aliases)} stubs -> '
           f'translated functions, {len(missing)} internal symbols MISSING {missing[:5]}')
     # --- the calling contract (abi_scan.py) ------------------------------------------------------------------------------
-    #  rung 6 (10-03): outlined code keeps no calling convention; every function that reads or hands back a register off
+    #  rung 6: outlined code keeps no calling convention; every function that reads or hands back a register off
     #    the AAPCS64 contract is called with the full register file. The reason for each one is written to nonabi.txt.
     t0 = time.time(); fmap = {}
     for img in images:
@@ -1859,7 +1859,7 @@ def main(exe, out, jobs=None):
                 if nf < 8: rr.add(f'v{nf}')
                 nf += 1
         stub_reads[st_] = rr
-    #  10-22 A SWIFT IMPORT READS x8. An untyped stub is assumed to read x0-x7/v0-v7 only (abi_scan.UNK: x8 is the
+    #  A SWIFT IMPORT READS x8. An untyped stub is assumed to read x0-x7/v0-v7 only (abi_scan.UNK: x8 is the
     #    commonest scratch register), but the adapter's swiftcc path hands x8 to the native callee as its indirect result
     #    (rax). ControlCenter: an outlined helper set x8 for `bl` AsyncStream.Continuation.yield (its generic YieldResult
     #    returns indirectly), stayed on-contract, the x8 was dropped, and __swift_destroy_strong then released garbage
@@ -1870,7 +1870,7 @@ def main(exe, out, jobs=None):
     prev_nonabi = None
     if os.path.exists(os.path.join(out, 'nonabi.txt')):
         prev_nonabi = {int(l.split()[0], 16) for l in open(os.path.join(out, 'nonabi.txt')) if l.strip()}
-    #  10-03 cached on its exact inputs (every function text, the call graph's endpoints, the scanner's own code): 105 s
+    #  cached on its exact inputs (every function text, the call graph's endpoints, the scanner's own code): 105 s
     #    on Cyberpunk, and identical on every run that did not touch them
     import hashlib, pickle   # noqa: PLC0415
     hk = hashlib.sha256(open(os.path.join(S, 'abi_scan.py'), 'rb').read())
@@ -1883,7 +1883,7 @@ def main(exe, out, jobs=None):
     else:
         nonabi = abi_scan.classify(fmap, known, aliases, why, stub_reads, jobs=jobs)   #  the configured worker count
         pickle.dump((hk, nonabi, why), open(cache_ + '.tmp', 'wb')); os.replace(cache_ + '.tmp', cache_)
-    #  10-20 THE INTERNAL RETURN CONTRACT IS {x0, v0} — ONE vector. A function that returns an HFA wider than
+    #  THE INTERNAL RETURN CONTRACT IS {x0, v0} — ONE vector. A function that returns an HFA wider than
     #    that (a CGRect is four doubles in d0-d3) therefore came back TRUNCATED: measured on the Dock, the handler
     #    wrote v0..v3 = 1234 5678 11 22 into the register file and the program read 1234 5678 0 0, i.e. a screen with
     #    a correct origin and NO SIZE. The Dock logged `CGDisplayBounds(0xb41a2f3) returned 0.000000 ...` and aborted,
@@ -1909,7 +1909,7 @@ def main(exe, out, jobs=None):
             why.setdefault(a_, 'calls an HFA-returning native: the {x0,v0} return contract would truncate v1-v3')
         nonabi |= _add
         print(f'abi: {len(_add)} callers of an HFA-returning native -> full register file (of {len(hfa_stubs)} such stubs)')
-    #  10-03 a function whose register-file status CHANGED since the last run invalidates its own shard and every
+    #  a function whose register-file status CHANGED since the last run invalidates its own shard and every
     #    shard that calls or tail-branches to it (their call sites move different registers). Applied below, by index.
     relift = set()
     if prev_nonabi is not None and prev_nonabi != nonabi:
@@ -1922,7 +1922,7 @@ def main(exe, out, jobs=None):
         print(f'abi: {len(delta)} functions changed contract since the last run -> {len(relift)} functions to re-lift')
     if os.environ.get('ARM2X86_RELIFT'):   # a file of function addresses whose LIFT changed (one hex per line)
         relift |= {int(l.split()[0], 16) for l in open(os.environ['ARM2X86_RELIFT']) if l.strip()}
-    #  10-03 a CONDITIONAL TAIL BRANCH target (b.cond/cbz/tbz into another function's start — split asm fragments)
+    #  a CONDITIONAL TAIL BRANCH target (b.cond/cbz/tbz into another function's start — split asm fragments)
     #    receives the whole register file, exactly like a fall-through successor: the fragments share registers freely.
     CB_ = re.compile(r'^\s*([0-9a-f]+):\s+(?:b\.\w+|bc\.\w+|cbz|cbnz|tbz|tbnz)\s+.*?0x([0-9a-f]+)\s*$')
     ctail = set()
@@ -1935,14 +1935,14 @@ def main(exe, out, jobs=None):
                 if not (a_ <= t_ < e_) and t_ in known and t_ not in nonabi: ctail.add(t_)
     for t_ in ctail: nonabi.add(t_); why[t_] = 'conditional tail-branch target (split fragment)'
     print(f'abi: {len(ctail)} conditional tail-branch targets moved to the full register file')
-    #  10-03 a landing pad outside its function (function starts split it) cannot be an LLVM unwind target: refused by name
+    #  a landing pad outside its function (function starts split it) cannot be an LLVM unwind target: refused by name
     for f_, e_ in EHF.items():
         aset = {int(re.match(r'^\s*([0-9a-f]+):', l_).group(1), 16) for l_ in fmap.get(f_, ())}
         if not aset: eh_bad.append(f'0x{f_:x} has an LSDA but is not a lifted function'); continue
         for _, _, lp_, _ in e_['sites']:
             if lp_ and lp_ not in aset: eh_bad.append(f'0x{f_:x}: landing pad 0x{lp_:x} outside the function')
     if eh_bad: raise SystemExit(f'eh: {len(eh_bad)} unsupported: {eh_bad[:8]}')
-    ae_ = abi_scan.async_entries(fmap, why)   #  10-21 before the function texts are freed: the swifttailcc entries (see abi_scan.async_entries)
+    ae_ = abi_scan.async_entries(fmap, why)   #  before the function texts are freed: the swifttailcc entries (see abi_scan.async_entries)
     async_set = set(ae_)
     #  one async function with an indirect `br` goes through the module verifier too (its tail transfer is a `musttail`)
     ae_rep = next(((a_, '\n'.join(fmap[a_]) + '\n') for a_ in ae_ if a_ in fmap
@@ -1951,11 +1951,11 @@ def main(exe, out, jobs=None):
     open(os.path.join(out, 'nonabi.txt'), 'w').write(''.join(f'{a:x} {why.get(a, "")}\n' for a in sorted(nonabi)))
     print(f'abi: {len(nonabi)} functions off the AAPCS64 contract -> full register file ({time.time() - t0:.0f} s, nonabi.txt)')
     # --- preflight: every instruction FORM the program uses, lifted once, BEFORE anything compiles -------------------------
-    #  10-03: fpcr, cntpct_el0 and `ldr xN, <literal>` were found only after a 25-minute build died on 8 shards.
+    #  fpcr, cntpct_el0 and `ldr xN, <literal>` were found only after a 25-minute build died on 8 shards.
     #    One real function per distinct instruction shape is lifted here (no opt, no llc); any failure stops the build
     #    with the WHOLE list at once. ARM2X86_PREFLIGHT=warn lets a build continue past it (say why).
     t0 = time.time(); seen, reps = set(), {}
-    #  10-03 ...and one function per LANDING-PAD shape (cleanup / catch / catch-all / filter empty / filter typed),
+    # ...and one function per LANDING-PAD shape (cleanup / catch / catch-all / filter empty / filter typed),
     #    which the module preflight below runs through LLVM's verifier.  build19: `filter [0 x ptr] []` broke shard 360
     #    after 40 minutes; instruction shapes alone never exercise a clause kind.
     def pad_kind(cl):
@@ -1989,7 +1989,7 @@ def main(exe, out, jobs=None):
         if os.environ.get('ARM2X86_PREFLIGHT') != 'warn':
             raise SystemExit('preflight FAILED — fix the lifter first (or ARM2X86_PREFLIGHT=warn to build past it)')
     # --- module preflight: the representatives AS ONE MODULE through LLVM's verifier, before any shard compiles ----------
-    #  10-03 lifting proves the lifter did not raise; only `opt -passes=verify` proves the IR is legal. Every instruction
+    #  lifting proves the lifter did not raise; only `opt -passes=verify` proves the IR is legal. Every instruction
     #    representative, one function per landing-pad shape (with its EH), and every this-returning stub, in one module.
     t0 = time.time()
     arm2x86.ALIASES.clear(); arm2x86.ALIASES.update(aliases); arm2x86.NONABI.clear(); arm2x86.NONABI.update(nonabi)
@@ -2001,7 +2001,7 @@ def main(exe, out, jobs=None):
     texts = {a_: t_ for a_, t_ in reps.items() if a_ not in {b_ for b_, _ in bad}}
     texts.update(eh_reps)
     if ae_rep: texts[ae_rep[0]] = ae_rep[1]
-    #  10-20 one stub of each convention hint goes through the verifier too (the hint store is new IR)
+    #  one stub of each convention hint goes through the verifier too (the hint store is new IR)
     cc_reps = {min((a_ for a_, v_ in stub_cc.items() if v_ == c_), default=None) for c_ in (1, 2, 3)} - {None}
     texts.update({int(os.path.basename(p_)[:-4], 16): open(p_).read() for p_ in stub_specs
                   if int(os.path.basename(p_)[:-4], 16) in thisret | cc_reps})
@@ -2014,7 +2014,7 @@ def main(exe, out, jobs=None):
     if vr.returncode:
         print(vr.stderr[:3000]); raise SystemExit('preflight module REFUSED by the LLVM verifier — fix the lifter first')
     # --- shard fingerprint: never reuse a .o lifted by a DIFFERENT lifter in silence --------------------------------------
-    #  10-03: resume reuses shardNNNN.o by INDEX. That is only right when the lifter change since is ADDITIVE (it only
+    #  resume reuses shardNNNN.o by INDEX. That is only right when the lifter change since is ADDITIVE (it only
     #    handles forms that used to abort). Any other change must re-lift every shard. The stamp names the lifter.
     import hashlib   # noqa: PLC0415
     fp = hashlib.sha256()
@@ -2025,8 +2025,8 @@ def main(exe, out, jobs=None):
     stamp = os.path.join(out, 'shards', 'FINGERPRINT')
     old_o = [f_ for f_ in (os.listdir(os.path.join(out, 'shards')) if os.path.isdir(os.path.join(out, 'shards')) else []) if f_.endswith('.o')]
     if old_o:
-        prev = open(stamp).read().split('\n')[-2].split()[0] if os.path.exists(stamp) and open(stamp).read().strip() else 'none'   #  10-03: the LAST stamp, not the first
-        if prev != fp:   #  10-03 informational now: each shard's IR hash decides what recompiles (lift_shard)
+        prev = open(stamp).read().split('\n')[-2].split()[0] if os.path.exists(stamp) and open(stamp).read().strip() else 'none'   #  the LAST stamp, not the first
+        if prev != fp:   #  informational now: each shard's IR hash decides what recompiles (lift_shard)
             print(f'lifter {prev} -> {fp}: shards recompile only where their IR changed')
     os.makedirs(os.path.join(out, 'shards'), exist_ok=True)
     with open(stamp, 'a') as f_: f_.write(f'{fp} {time.strftime("%Y-%m-%d %H:%M:%S")} {os.environ.get("ARM2X86_REUSE_SHARDS", "fresh")}\n')
@@ -2050,7 +2050,7 @@ def main(exe, out, jobs=None):
     print(f'{len(specs)} functions in {len(shards)} shards on {jobs} workers', flush=True)
     objs, t = [None] * len(shards), time.time()
     with ProcessPoolExecutor(jobs) as ex:
-        #  10-03 (note): the shard jobs go to disk so another Mac with the SAME LLVM can take shards
+        #  (note): the shard jobs go to disk so another Mac with the SAME LLVM can take shards
         #    from the far end (remote_shards.py); a shard whose .o already exists is skipped by lift_shard's resume check.
         import pickle   # noqa: PLC0415
         if relift:
@@ -2076,20 +2076,20 @@ def main(exe, out, jobs=None):
     print(f'shards: {n_reused} reused (IR identical), {len(n_built)} recompiled {n_built[:20]}', flush=True)
     # --- the global module: fnmap, dispatcher, native adapter, doors -----------------------------------------------------
     entry = None if bundle else mm['lo'] + mm['entryoff']
-    #  10-03 dyld order: a library's initializers run AFTER its dependencies'. The translated C++ runtime (SUBST) depends
+    #  dyld order: a library's initializers run AFTER its dependencies'. The translated C++ runtime (SUBST) depends
     #    on nothing translated and everything else may use iostreams/locale from it in a static initializer — it goes first.
     subst_paths = set(SUBST.values())
     lib_order = [i for i in images[1:] if i['orig'] in subst_paths] + [i for i in images[1:] if i['orig'] not in subst_paths]
     inits = [a for img in lib_order for a in img['inits']] + images[0]['inits']
     gm = [arm2x86._module_head().replace('define i64 @__arm2x86_call_arm(', 'define linkonce_odr i64 @__arm2x86_call_arm(')]
     fnmap = {a: f'fn_{a:x}' for a in known}
-    thunked = set()   #  10-03: one thunk per SYMBOL, not per stub — the exe and a library both import modf (opt refused the dup)
+    thunked = set()   #  one thunk per SYMBOL, not per stub — the exe and a library both import modf (opt refused the dup)
     declared = set()
     for a, b in binds.items():
         if arm2x86.bind_is_fp(b):
             if b['sym'] not in thunked:
                 gm.append(arm2x86.bind_thunk(b['sym'], b['ret'], arm2x86.bind_kinds(b))); thunked.add(b['sym'])
-                #  10-03: the thunk CALLS the native function, which was never declared here — 46 of them (cos, pow,
+                #  the thunk CALLS the native function, which was never declared here — 46 of them (cos, pow,
                 #    CACurrentMediaTime, AudioUnitSetParameter, ...); opt refused the module. Declared with the bind's signature.
                 if b['sym'] not in declared:
                     gm.append(f'declare {b["ret"]} @{b["sym"]}({", ".join(arm2x86.BIND_TY[c] for c in arm2x86.bind_kinds(b))}){_rt(b["sym"])}')
@@ -2116,12 +2116,12 @@ def main(exe, out, jobs=None):
               f'[{", ".join(f"ptr @{s}" for s in rfc)}]' if rfc else
               '@__arm2x86_rfcallees = constant [0 x ptr] zeroinitializer')
     gm.append(f'@__arm2x86_rfcallees_n = constant i64 {len(rfc)}')
-    #  10-21 the swifttailcc entries (see abi_scan.async_entries): shim_comp.c / the callback door binary-search this
+    #  the swifttailcc entries (see abi_scan.async_entries): shim_comp.c / the callback door binary-search this
     gm.append(f'@__arm2x86_async_entries = constant [{len(ae_)} x i64] [{", ".join(f"i64 {a_}" for a_ in ae_)}]' if ae_ else
               '@__arm2x86_async_entries = constant [0 x i64] zeroinitializer')
     gm.append(f'@__arm2x86_async_entries_n = constant i64 {len(ae_)}')
     print(f'async entries: {len(ae_)} guest functions are entered with the Swift async convention (callback trampolines return retq $8)')
-    #  10-10 A BUNDLE/DYLIB IS ENTERED THROUGH ITS EXPORTS, so each one needs an x86 symbol of the same name that
+    #  A BUNDLE/DYLIB IS ENTERED THROUGH ITS EXPORTS, so each one needs an x86 symbol of the same name that
     #    hands control to the translated body — and therefore an `x_fn_` door, exactly like the entry point and the
     #    initializers. dyld_info already gave us name -> address (img['exports'], collected for every image).
     #     LIMITS, SAID OUT LOUD: the wrapper forwards the six INTEGER registers x86-64 passes in registers and
@@ -2156,7 +2156,7 @@ def main(exe, out, jobs=None):
             gm.append(f'module asm ".globl {s}"'); gm.append(f'module asm "{s} = 0x{a:x}"')
         print(f'exports: {len(exp_wrap)} functions wrapped, {len(data_ex)} data symbols at their guest address'
               + (f' {[n for n, _ in data_ex][:5]}' if data_ex else ''))
-        #  10-21 A PLUG-IN IS REACHED THROUGH ITS ObjC CLASSES, NOT ITS EXPORTS. Calendar's and System Settings'
+        #  A PLUG-IN IS REACHED THROUGH ITS ObjC CLASSES, NOT ITS EXPORTS. Calendar's and System Settings'
         #    .docktileplugin export nothing: the Dock loads the bundle and asks for its NSPrincipalClass by name, and
         #    __arm2x86_objc_register (below) publishes every guest class at load. "No export" refused both. Only an
         #    image with no export AND no class, category or Swift record is truly unreachable.
@@ -2167,23 +2167,24 @@ def main(exe, out, jobs=None):
     for a in sorted(set(([entry] if entry is not None else []) + inits + exp_addrs)):
         if a in known: gm.append(arm2x86.export(f'x_fn_{a:x}', a, 8))
     gm.append(NATIVE_ADAPTER_IR); gm.append(xlat.CB_IR)
-    for v in sorted(eh_abs):   #  10-03 a program-defined type_info, at its fixed arm64 address (see eh_ti above)
+    for v in sorted(eh_abs):   #  a program-defined type_info, at its fixed arm64 address (see eh_ti above)
         gm.append(f'module asm ".globl ___arm2x86_ti_{v:x}"'); gm.append(f'module asm "___arm2x86_ti_{v:x} = 0x{v:x}"')
     gll = os.path.join(sd, 'global.ll'); open(gll, 'w').write('\n'.join(gm))
     subprocess.run([f'{LLVM}/opt', '-O2', gll, '-o', gll[:-3] + '.bc'], check=True)
-    subprocess.run([f'{LLVM}/llc', '-mtriple=x86_64-apple-macosx', f'-mcpu={cpu}', '-filetype=obj', gll[:-3] + '.bc',
+    #  the same target features as every shard (COMPILE_SIG): an aes intrinsic here would abort llc without them
+    subprocess.run([f'{LLVM}/llc', '-mtriple=x86_64-apple-macosx', f'-mcpu={cpu}', '-mattr=+aes,+pclmul', '-filetype=obj', gll[:-3] + '.bc',
                     '-o', gll[:-3] + '.o'], check=True)
     objs.append(gll[:-3] + '.o')
     # --- host main.c ------------------------------------------------------------------------------------------------------
     kslots = []
     for a, s in sorted(slot_sym.items()):
         c = s[1:] if s.startswith('_') else s
-        c = asm_map.get(c, c)   #  10-03 stat -> stat$INODE64 (x86_asm_names)
+        c = asm_map.get(c, c)   #  stat -> stat$INODE64 (x86_asm_names)
         if c in ('vm_page_size', 'vm_page_mask', 'vm_page_shift'): c = '__arm2x86_id_' + c
         if c == '_tlv_bootstrap': c = '__arm2x86_tlv_get'
         if c == '__cxa_throw': c = '__arm2x86_cxa_throw'   #  the destructor goes through a native trampoline
-        if c == '__chkstk_darwin': c = '__arm2x86_chkstk_darwin'   #  10-03 an INDIRECT call: the x0-preserving no-op, never x86's
-        if c == 'objc_retainBlock': c = '__arm2x86_objc_retainBlock'   #  10-17 libobjc copies the block natively (objc_bridge.c)
+        if c == '__chkstk_darwin': c = '__arm2x86_chkstk_darwin'   #  an INDIRECT call: the x0-preserving no-op, never x86's
+        if c == 'objc_retainBlock': c = '__arm2x86_objc_retainBlock'   #  libobjc copies the block natively (objc_bridge.c)
         kslots.append(f'  {{0x{a:x}UL, "{c}", 0x{slot_add[a]:x}UL}}')
     umbrella = open(os.path.join(S, 'sigdb_umbrella.c')).read()
     per_image = []
@@ -2191,7 +2192,7 @@ def main(exe, out, jobs=None):
         o = img['osec']; tv, td, tb = img['tlv']
         if o['__objc_selrefs'][1]:
             per_image.append(f'    selrefs(0x{o["__objc_selrefs"][0]:x}UL, 0x{o["__objc_selrefs"][1]:x}UL, ps);')
-        #  10-21 SWIFT TYPES MUST BE REGISTERED BEFORE THE CLASSES ARE REALIZED. objc_register now hands each
+        #  SWIFT TYPES MUST BE REGISTERED BEFORE THE CLASSES ARE REALIZED. objc_register now hands each
         #    guest Swift class to _objc_realizeClassFromSwift, so the runtime treats it as a real Swift class and will
         #    complete its metadata — and completing it needs THIS image's own types, which the runtime only learns from
         #    the __swift5_* records registered below. Registered afterwards, it cannot resolve them and a field's
@@ -2202,7 +2203,7 @@ def main(exe, out, jobs=None):
             per_image.append(f'    __arm2x86_swift_register(0x{o["__swift5_proto"][0]:x}UL, 0x{o["__swift5_proto"][1]:x}UL, '
                              f'0x{o["__swift5_types"][0]:x}UL, 0x{o["__swift5_types"][1]:x}UL, '
                              f'0x{o["__swift5_protos"][0]:x}UL, 0x{o["__swift5_protos"][1]:x}UL);')
-        #  10-22 PROTOCOLS BEFORE CLASSES: a class's protocol list is resolved by name (objc_getProtocol), so a guest-only
+        #  PROTOCOLS BEFORE CLASSES: a class's protocol list is resolved by name (objc_getProtocol), so a guest-only
         #    protocol must already be registered when its conforming class is (objc_bridge.c __arm2x86_objc_protocols).
         if o.get('__objc_protolist', (0, 0))[1] or o.get('__objc_protorefs', (0, 0))[1]:
             per_image.append(f'    __arm2x86_objc_protocols(0x{o["__objc_protolist"][0]:x}UL, 0x{o["__objc_protolist"][1] // 8:x}UL, '
@@ -2210,7 +2211,7 @@ def main(exe, out, jobs=None):
         per_image.append(f'    __arm2x86_objc_register(0x{o["__objc_classlist"][0]:x}UL, 0x{o["__objc_classlist"][1] // 8:x}UL, '
                          f'0x{o["__objc_catlist"][0]:x}UL, 0x{o["__objc_catlist"][1] // 8:x}UL, 0x{o["__objc_classrefs"][0]:x}UL, '
                          f'0x{o["__objc_classrefs"][1] // 8:x}UL, 0x{o["__objc_superrefs"][0]:x}UL, 0x{o["__objc_superrefs"][1] // 8:x}UL);')
-        #  10-20 THE NATIVE SWIFT RUNTIME NEVER SAW THE GUEST IMAGE. It learns a program's conformances, types and
+        #  THE NATIVE SWIFT RUNTIME NEVER SAW THE GUEST IMAGE. It learns a program's conformances, types and
         #    protocols from dyld's add-image callback over each loaded Mach-O's __swift5_proto / __swift5_types /
         #    __swift5_protos — and a guest image is mapped by the shim, not by dyld. eslogger, measured on macOS 27:
         #    "unable to demangle the type of field '_common' … subject type x does not conform to protocol
@@ -2228,13 +2229,13 @@ def main(exe, out, jobs=None):
                       f'unsigned long, unsigned long, unsigned long, unsigned long);'
                       for a in sorted(set(([entry] if entry is not None else []) + inits + exp_addrs)) if a in known)
     if bundle:
-        #  10-10 no entry point: the start-up work runs from a constructor. Priority 102 puts it AFTER xlat_self
+        #  no entry point: the start-up work runs from a constructor. Priority 102 puts it AFTER xlat_self
         #    (101, which sets ARM_IMAGE/ARM_FIXUPS and re-execs the loader) and after the shim has mapped the arm
         #    image, which is the same order main() gave it. On Darwin a constructor is called with the same
         #    (argc, argv, envp, apple) main gets, so the initializer calls below are unchanged.
         tailc = ('    return 0;\n}\n'
                  '__attribute__((constructor(102))) static void arm2x86_boot(int argc, char **argv, char **envp, char **apple) {\n'
-                 #  10-21 A BUNDLE REACHES GUEST CODE FROM HERE, BEFORE THE GUEST STACK EXISTS.
+                 #  A BUNDLE REACHES GUEST CODE FROM HERE, BEFORE THE GUEST STACK EXISTS.
                  #    shim_comp.c's boot() publishes __arm_sp and installs the crash handler, but it is an
                  #    UNPRIORITISED constructor, so dyld runs it AFTER this one (102). A dylib that reaches
                  #    guest code during its own initializers (ObjC +load, class setup) therefore ran with
@@ -2257,7 +2258,7 @@ def main(exe, out, jobs=None):
                  #    computed and then dropped here, so opendirectoryd linked with 512 doors and exported none of them
                  + ('\n/* the exports: an x86 symbol per arm64 export, for a plugin to bind to */\n'
                     + '\n'.join(exp_wrap) if exp_wrap else ''))
-    #  10-10 how the image finds ITSELF, and how it gets mapped.
+    #  how the image finds ITSELF, and how it gets mapped.
     #    A PROGRAM is its own executable, and it publishes ARM_IMAGE/ARM_FIXUPS for the shim's own initializer to read.
     #     A BUNDLE cannot do either: _NSGetExecutablePath names the HOST process, and ARM_IMAGE is already set by
     #    that host for its own image, so the old `if (getenv("ARM_IMAGE")) return;` made the bundle map nothing at all
@@ -2278,7 +2279,7 @@ def main(exe, out, jobs=None):
                     '    { extern void __arm2x86_load_list(const char *, const char *, const char *);\n'
                     '      __arm2x86_load_list(v, fx, 0); }')
     else:
-        #  10-20 An ARM_IMAGE already in the environment is honoured ONLY if it names this executable. A child of a
+        #  An ARM_IMAGE already in the environment is honoured ONLY if it names this executable. A child of a
         #    translated parent used to inherit the parent's list and map the PARENT's images (SetupAssistantSpringboard
         #    under loginwindow: "already mapped at 0x101000000", abort, login stuck at 60%). The shim now also clears the
         #    variables once consumed; this guard covers children of parents built before that.
@@ -2296,7 +2297,7 @@ def main(exe, out, jobs=None):
         blobs.append(f'static const unsigned long long kFix{k}[] = {{ ' + ', '.join([f'0x{len(mine):x}ULL'] + [f'0x{a:x}ULL, 0x{v:x}ULL' for a, v in mine]) + ' };')
     if sum(1 for a, _ in recs if not any(i['m']['lo'] <= a < i['m']['hi'] for i in images)): raise SystemExit('a fixup lies outside every image')
     libarr = ', '.join('"' + l + '"' for l in libnames) or '0'
-    #  10-10 the LC_LOAD_DYLIB / LC_RPATH lists every translated image carries, for the runtime dlopen pass
+    #  the LC_LOAD_DYLIB / LC_RPATH lists every translated image carries, for the runtime dlopen pass
     #    (kDylibs). A dep that WE replaced (SUBST, e.g. the vendor libc++) or that we TRANSLATED (it is one of
     #    `images`, so the rebased copy is already mapped) must NOT pull its native twin into the process.
     translated = {img['orig'] for img in images} | {img['m']['id'] for img in images if img['m']['id']}
@@ -2304,7 +2305,7 @@ def main(exe, out, jobs=None):
     for img in images:
         for dep in img['m']['deps']:
             if dep in SUBST or dep in translated or os.path.basename(dep) in {os.path.basename(t) for t in translated}: continue
-            #  10-20 libc++abi and libunwind are deliberately NOT translated (the same skip as the image walk
+            #  libc++abi and libunwind are deliberately NOT translated (the same skip as the image walk
             #    above), but this list still asked dyld to dlopen them — and the vendor libc++ names them through
             #    ITS own @rpath (@loader_path/../unwind), which does not exist in an installed .app. Translated
             #    Finder therefore opened with two scary lines and "2 of 126 dependencies did not load" every run,
@@ -2347,7 +2348,7 @@ static void arm_va(va_list ap) {{ ap[0].gp_offset = 48; ap[0].fp_offset = 176; a
 static const struct {{ unsigned long slot; const char *sym; unsigned long add; }} kSlots[] = {{
 {(',' + chr(10)).join(kslots)}
 }};
-/* 10-10 THE IMAGE'S OWN DEPENDENCIES MUST BE IN THE PROCESS BEFORE A SINGLE SYMBOL IS BOUND — that is what dyld
+/* THE IMAGE'S OWN DEPENDENCIES MUST BE IN THE PROCESS BEFORE A SINGLE SYMBOL IS BOUND — that is what dyld
    does, and the slot loop below is our dyld.  WAS: dlsym(RTLD_DEFAULT, ...) against whatever the LINK happened to pull
    in, which is only the PUBLIC frameworks and /usr/lib (see the -framework/-l list in the link step). macOS 27 ships NO
    on-disk stub for a PrivateFramework, so the linker cannot name one — measured on 27's loginwindow: 145 of its 1063
@@ -2454,7 +2455,7 @@ __attribute__((constructor(101))) static void xlat_self(void) {{
         for dep in img['m']['deps']:
             if dep in SUBST or dep in translated:
                 continue
-            #  10-20 macOS 27's afinfo/afconvert/afclip link AudioToolboxCore, a PRIVATE framework; typed binds
+            #  macOS 27's afinfo/afconvert/afclip link AudioToolboxCore, a PRIVATE framework; typed binds
             #    reference _AudioFileOpenURL directly and ld refused them. The SDK ships .tbd stubs for 2,201 private
             #    frameworks, so they link the same way (-F below); one with no stub is dropped by the retry loop.
             mfw = re.match(r'/System/Library/(?:Private)?Frameworks/(\w+)\.framework/', dep)
@@ -2463,13 +2464,13 @@ __attribute__((constructor(101))) static void xlat_self(void) {{
             if ml and ml.group(1) not in ('System', 'objc', 'c++') and '-l' + ml.group(1) not in libs: libs.append('-l' + ml.group(1))
     fl = os.path.join(out, 'objs.txt'); open(fl, 'w').write('\n'.join(objs) + '\n')
     xe = os.path.join(out, os.path.basename(exe) + '.x86')
-    #  10-10 a bundle is linked with -bundle and stays position-independent; -no_pie/-image_base are for the
+    #  a bundle is linked with -bundle and stays position-independent; -no_pie/-image_base are for the
     #    program case only. __ARMRSV still has to land exactly on the arm image's base — that is the reservation the
     #    shim maps the guest into — so the segaddr is kept in both cases.
     kind = (['-dynamiclib', '-Wl,-install_name,' + (mm['id'] or exe)] if mm['filetype'] == 6 else
             ['-bundle'] if bundle else ['-Wl,-no_pie', '-Wl,-image_base,0x400000000',
                                         '-Wl,-stack_size,' + os.environ.get('ARM2X86_STACK', '0x3C00000')])
-    #  10-20 THE DEFAULT 8 MB MAIN-THREAD STACK IS NOT ENOUGH FOR TRANSLATED CODE. Dock and SystemUIServer both died
+    #  THE DEFAULT 8 MB MAIN-THREAD STACK IS NOT ENOUGH FOR TRANSLATED CODE. Dock and SystemUIServer both died
     #    in ___chkstk_darwin at the SAME fault address having used all 8 MB (0x7ff7bff00000 - 0x7ff7bf700000 = 0x800000),
     #    so macOS 27 came up with no Dock. A lifted frame carries the materialised register file, so it is far wider than
     #    the arm64 frame it replaces and the depth the app expects no longer fits.
@@ -2477,11 +2478,11 @@ __attribute__((constructor(101))) static void xlat_self(void) {{
     #    only as it is touched. 0x3C00000 = 60 MB, under the box's 65532 KB RLIMIT_STACK hard limit — above that the
     #    kernel clamps it back and the bigger stack silently does not happen. Secondary threads are NOT covered by this.
     if exp_wrap and not bundle: kind.append('-Wl,-export_dynamic')   # a plugin must be able to bind to them
-    #  10-20 ld refused every macOS 27 HID plug-in ("Shared cache eligible dylibs cannot use -undefined
+    #  ld refused every macOS 27 HID plug-in ("Shared cache eligible dylibs cannot use -undefined
     #    dynamic_lookup"): it judges a /System/Library image cache-eligible. A translated image never goes in the
     #    shared cache, so opt it out rather than drop the dynamic lookup the shim's binds rely on.
     if mm['filetype'] == 6 or bundle: kind.append('-Wl,-not_for_dyld_shared_cache')
-    #  10-20 METADATA THAT NATIVE CODE READS OFF THE RUNNING SLICE WAS LEFT BEHIND IN THE arm64 ONE. A command-line
+    #  METADATA THAT NATIVE CODE READS OFF THE RUNNING SLICE WAS LEFT BEHIND IN THE arm64 ONE. A command-line
     #    tool's Info.plist is `__TEXT,__info_plist` in its own executable, and CFBundleGetMainBundle reads it from the x86
     #    slice that is running: translated `hiutil -h` printed "hiutil version (null) ((null))", native "hiutil version 2.0
     #    (68)" — 82 of 268 macOS 27 sources carry one (launchctl, hdiutil, osascript, ssh-add …). Same for the sections
@@ -2507,7 +2508,7 @@ __attribute__((constructor(101))) static void xlat_self(void) {{
             os.path.join(S, 'shim_comp.c'), os.path.join(S, 'identity.c'), os.path.join(S, 'objc_bridge.c'),
             os.path.join(S, 'tlv.c'), os.path.join(S, 'cxx_bridge.cpp'),
             os.path.join(S, 'callback_bridge.c'),
-            #  10-11 sysreg_rt.c WAS IN NO LINK LINE AT ALL, so the R23/R38/R39 state it defines
+            #  sysreg_rt.c WAS IN NO LINK LINE AT ALL, so the R23/R38/R39 state it defines
             #    (__arm_tpidr2, __arm_svcr, __arm_sprr, __arm2x86_nofeature, __arm2x86_svc) existed only as
             #    `external` declarations in emitted IR: the first daemon to use `svc` or an arm system
             #    register would have failed to LINK, with the definitions sitting right there on disk. It
@@ -2515,13 +2516,13 @@ __attribute__((constructor(101))) static void xlat_self(void) {{
             #    now that the commpage moved to shim_comp.c, it registers no constructor — so a program that
             #    uses none of it links the same as before.
             os.path.join(S, 'sysreg_rt.c'),
-            os.path.join(S, 'neon_rt.c'),   #  10-03: sha + the ldxr/stxr exclusive monitor live here; the game link refused without it
+            os.path.join(S, 'neon_rt.c'),   #  sha + the ldxr/stxr exclusive monitor live here; the game link refused without it
             #  rung 1 the interpreter (interp/, all 2,224 risu forms certified byte-identical to an M4).
             #    Behind ARM2X86_INTERP=1 for now: it changes what a MISSING translation does, so it is proven
             #    app by app before becoming the default. Linked unconditionally — a program that never misses
             #    links the same as before, and a program that does gets a report instead of a dead process.
             os.path.join(S, 'interp', 'a64_rt.c'),
-            #  10-26 THESE TWO WERE IN NO LINK LINE and a64_rt.c calls into both, so every translated
+            #  THESE TWO WERE IN NO LINK LINE and a64_rt.c calls into both, so every translated
             #    program failed to LINK (_a64_is_rf_callee, _a64_native_name, _a64_variadic_fixup) — the
             #    whole certifier gate, not one ruler. host.c answers those two questions for the generic
             #    host and CANNOT be linked here (it owns `main` and redefines __arm2x86_stack_args/_cbarg/
@@ -2536,7 +2537,7 @@ __attribute__((constructor(101))) static void xlat_self(void) {{
             os.path.join(S, 'interp', 'a64_simdfp.c'), os.path.join(S, 'interp', 'a64_simdidx.c'),
             os.path.join(S, 'interp', 'a64_est.c'), os.path.join(S, 'interp', 'a64_crypto.c'),
             f'-Wl,-filelist,{fl}', '-lffi', '-lobjc', '-lc++', '-framework', 'Foundation', '-framework', 'AppKit',
-            #  10-19 macOS 27's Finder has one function whose EH personality is `__swift_exceptionPersonality`,
+            #  macOS 27's Finder has one function whose EH personality is `__swift_exceptionPersonality`,
             #    so the emitted IR references it and ld failed: `Undefined symbols for architecture x86_64`.
             #    It CANNOT be linked here: the symbol lives in /usr/lib/swift/libswiftCore.dylib, and this build
             #    runs on Apple silicon, whose libswiftCore has no x86_64 slice to link against. It does not need
@@ -2557,18 +2558,18 @@ __attribute__((constructor(101))) static void xlat_self(void) {{
             raise SystemExit(f'ARM2X86_LINK_DYLIB: {_extra} does not exist')
         base.append(_extra)
         print(f'link dylib: {_extra} (install_name must exist on the target)')
-    #  10-10 A macOS 27 DEPENDENCY MAY NOT BE LINKABLE AT ALL. The system ships no on-disk stub for a cache-only
+    #  A macOS 27 DEPENDENCY MAY NOT BE LINKABLE AT ALL. The system ships no on-disk stub for a cache-only
     #    library and the SDK carries no .tbd for a private one, so `-lmis`, `-lCoreEntitlements`,
     #    `-lDetachedCertificates`, `-lMobileGestalt` (amfid) make ld fail outright. Those names are NOT needed at
     #    link time: every dependency is dlopened by path at start-up (kDylibs) and every import is bound through
     #    kSlots. So drop exactly the ones ld says it cannot find and link again — never drop one ld did not name.
     dropped = []
-    #  10-21 the cap WAS `range(8)` and findmydevice-user-agent dropped exactly eight
+    #  the cap WAS `range(8)` and findmydevice-user-agent dropped exactly eight
     #    frameworks before falling out of the loop — the budget expired while the link line
     #    was still shrinking. Every surviving iteration drops at least one name (an iteration
     #    that names none raises below), so bound it by how many names there are to drop.
     for _ in range(len(libs) + len(linkfw) + 8):
-        #  10-20 ARM2X86_EXTRA_DYLIBS: x86 dylibs every translated program must LOAD at launch (an LC_LOAD_DYLIB, which
+        #  ARM2X86_EXTRA_DYLIBS: x86 dylibs every translated program must LOAD at launch (an LC_LOAD_DYLIB, which
         #    dyld always honours — DYLD_INSERT_LIBRARIES is ignored for a binary with private entitlements like loginwindow).
         #    The Mac Pro uses it for libm27resolve.dylib: its /private is a symlink standing in for Apple's firmlink, and
         #    Setup Assistant's /.resolve/33/ lookups (no symlinks allowed) failed there, so 27 decided setup never ran.
@@ -2583,7 +2584,7 @@ __attribute__((constructor(101))) static void xlat_self(void) {{
                   | set(re.findall(r'library not found for -l([\w+.-]+)', r.stderr)))
         gone_f = (set(re.findall(r"framework ['\"]([\w+.-]+)['\"] not found", r.stderr))
                   | set(re.findall(r'framework not found ([\w+.-]+)', r.stderr))
-                  #  10-20 an allowable-clients list (SwiftUICore) refuses the link outright; like a missing
+                  #  an allowable-clients list (SwiftUICore) refuses the link outright; like a missing
                   #    stub, the framework is still dlopened by path at start-up, so drop it from the LINK only.
                   | set(re.findall(r"cannot link directly with '([\w+.-]+)' because product being built is not an "
                                    r"allowed client", r.stderr)))
@@ -2593,19 +2594,19 @@ __attribute__((constructor(101))) static void xlat_self(void) {{
         linkfw = [f for f in linkfw if f not in gone_f]
         dropped += [f'-l{l}' for l in sorted(gone_l)] + [f'-framework {f}' for f in sorted(gone_f)]
     else:
-        #  10-21 this used to print only `dropped` and swallow ld's own words, so the
+        #  this used to print only `dropped` and swallow ld's own words, so the
         #    log ended at a list of removals with no statement of what ld objected to.
         raise SystemExit(f'link still failing after dropping {dropped}\n{r.stderr[-2000:]}')
     if dropped:
         print(f'link: {len(dropped)} dependencies are not linkable on this system (no stub/.tbd) and are reached only '
               f'through the start-up dlopen: {", ".join(dropped)}')
     uni = os.path.join(out, os.path.basename(exe))
-    #  10-10 pair the translated x86_64 with the THIN arm64 slice, never with the original file: a macOS 27
+    #  pair the translated x86_64 with the THIN arm64 slice, never with the original file: a macOS 27
     #    system binary is often ALREADY fat (x86_64 + arm64e — ReportCrash, osanalyticshelper, opendirectoryd), and
     #    `lipo -create` refuses two x86_64 slices ("duplicate architecture"). main_thin is the arm64/arm64e slice the
     #    shim actually reads, so it is also the right one to carry.
     subprocess.run(['lipo', '-create', xe, main_thin, '-output', uni + '.tmp'], check=True); os.replace(uni + '.tmp', uni)
-    #  10-21 AN AD-HOC SIGNATURE DROPS THE ORIGINAL'S ENTITLEMENTS, AND WindowServer CHECKS THEM.
+    #  AN AD-HOC SIGNATURE DROPS THE ORIGINAL'S ENTITLEMENTS, AND WindowServer CHECKS THEM.
     #    Measured on the Dock: `CGSSetUniversalOwner(connection)` returned 1002 (kCGErrorInvalidConnection)
     #    and the Dock went straight to `exit(-1)` — it had none of the Dock's private windowserver
     #    entitlements, because `codesign -s -` writes a signature with no entitlement blob at all. Every
@@ -2621,7 +2622,7 @@ __attribute__((constructor(101))) static void xlat_self(void) {{
         print(f'entitlements: carried {ents.count("<key>")} keys from the original signature')
     else:
         print('entitlements: the original binary has none')
-    #  10-21 AND IT DROPS THE ORIGINAL'S IDENTIFIER. `codesign -s -` names the binary `<name>-<cdhash>`, and
+    #  AND IT DROPS THE ORIGINAL'S IDENTIFIER. `codesign -s -` names the binary `<name>-<cdhash>`, and
     #    the App Sandbox finds a process's container by that identifier: WallpaperAgent signed as
     #    `WallpaperAgent-5555…` died in libsystem_secinit right after `AppSandbox` with SIGILL (rc=132), and
     #    re-signed as `com.apple.wallpaper.agent` it ran on into its own code. Carry the identifier over too.

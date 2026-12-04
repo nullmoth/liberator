@@ -1,4 +1,4 @@
-"""oscdn reset the chunklist request on every try on three PCs (2.0.2 write logs 10-15, WinError 10054). A reset that
+"""oscdn reset the chunklist request on every try on three PCs (2.0.2 write logs, WinError 10054). A reset that
 already goes to the DNS-over-HTTPS edge (guarded here); the fix is that a final stop says what to change on the network."""
 import unittest
 import urllib.error

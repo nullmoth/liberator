@@ -7,7 +7,7 @@
  *    not host.c, which cannot be linked (it owns `main` and redefines __arm2x86_stack_args / _cbarg /
  *    _svc). The result: `Undefined symbols ... _a64_is_rf_callee, _a64_native_name,
  *    _a64_variadic_fixup`, so nothing translated linked, including every certifier ruler. Same shape as
- *    the sysreg_rt.c omission of 10-11: the definitions existed on disk and were in no link line.
+ *    the sysreg_rt.c omission: the definitions existed on disk and were in no link line.
  *
  * Both definitions are weak, so the generic host's richer ones win whenever host.c is what is being
  *    linked. Nothing here is a fallback that guesses: each answer comes from a fact this link owns.

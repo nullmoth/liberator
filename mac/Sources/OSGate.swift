@@ -127,6 +127,15 @@ enum GoldenGate {
         exists(kitPath + "/v3-kit.json") ? kitPath : ""
     }
 
+    /// The kit an install on macOS 27 is run with. A Mac that Golden Gate moved to macOS 27 has no kit on that macOS:
+    /// the kit was got on macOS 26, into that macOS's own /Library, and macOS 27 has a data volume of its own. So
+    /// when this build pins a kit ("absent": a pin, no kit installed) the kit's place is named anyway and setup gets
+    /// the kit there first, checked against the pin. A build with no pin names none, and the install stays refused.
+    static func installKit(major: Int, kit: String, kitState: String) -> String {
+        if !kit.isEmpty { return kit }
+        return major == OSGate.kitMajor && kitState == "absent" ? kitPath : ""
+    }
+
     /// Why this step may not run, or nil when it may. Cancel needs no kit (the way back must outlive the kit), but
     /// like every step it runs from macOS 15 or 26: macOS 27 cannot open the startup partition.
     static func refusal(step: String, major: Int, kit: String, kitState: String = "current") -> String? {

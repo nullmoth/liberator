@@ -72,7 +72,7 @@ def diagnose(logs, stopped="", report=None):
     def add(fid, title, cause, steps, rebuild=False):
         out.append({"id": fid, "title": title, "cause": cause, "steps": steps, "rebuild": rebuild})
 
-    # inside Apple's boot loader: no room in memory for the kernel (111 stick logs 10-23..10-26)
+    # inside Apple's boot loader: no room in memory for the kernel (111 stick logs)
     if re.search(r"EB\.MM\.AKM|STOP 0x16|Couldn't allocate runtime area", text):
         add("no-room-for-kernel", "macOS could not find room in memory to start (EB.MM.AKM)",
             "Apple's boot loader stopped before macOS started: the memory map this PC's firmware gives it has no room "
@@ -82,7 +82,7 @@ def diagnose(logs, stopped="", report=None):
              "the memory settings for this PC.",
              "Write the stick and start from it."], rebuild=True)
 
-    # firmware refused OpenCore's own drivers: Secure Boot is on (10 stick logs 10-23..10-26 end on this line)
+    # firmware refused OpenCore's own drivers: Secure Boot is on (10 stick logs end on this line)
     if re.search(r"OC: Driver \S+\.efi at \d+ cannot be loaded - Access Denied", text):
         add("secure-boot-on", "Secure Boot is on, so the PC refused OpenCore's drivers",
             "The firmware blocked the drivers OpenCore needs to read the macOS installer (Access Denied), so the "
@@ -118,6 +118,19 @@ def diagnose(logs, stopped="", report=None):
              "Turn Resizable BAR (Re-Size BAR) Support Off for the install.",
              "If it still stops there, open the stick's EFI/OC/config.plist and add npci=0x3000 to boot-args "
              "(NVRAM > Add > 7C436110-AB2A-4BBB-A880-FE41995C9F82 > boot-args)."] + BIOS_BASE)
+
+    # The installer in Recovery reached Apple's servers' download step and stopped (1401 issue #111, screenshot only).
+    # The stick log cannot show why: the reason is in the installer's own log inside Recovery, so the steps ask for it.
+    if re.search(r"pkdownloaderror|pkdownload", said):
+        add("installer-download-failed", "The macOS installer could not download macOS (PKDownloadError)",
+            "The installer on the stick downloads macOS from Apple while it installs, and that download stopped. "
+            "The reason is written in the installer's own log, not in the stick log.",
+            ["Before trying again, in the installer's menu bar open Window > Installer Log, choose Show All Logs, "
+             "and Save it to the 1401 stick. Send it with these logs.",
+             "Check the network: in Recovery, Wi-Fi often does not work on a PC, so plug in an Ethernet cable.",
+             "In the installer's menu bar open Utilities > Terminal and type date. If the date or year is wrong, "
+             "set the clock in the BIOS to today and start from the stick again.",
+             "Then start the install again from the stick."])
 
     if re.search(r"black.*cursor|cursor.*black|黑屏|blackscreen", said):
         add("black-screen-cursor", "A black screen with only a mouse cursor after the install",

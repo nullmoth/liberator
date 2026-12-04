@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A remove flag macOS cannot delete is cleared by OpenCore (user report 10-09: on a laptop whose firmware ignores
+"""A remove flag macOS cannot delete is cleared by OpenCore (user report: on a laptop whose firmware ignores
 deletes made from macOS, the driver was removed 2 seconds after every login, install after install).
 
 Runs the setup's real NVRAM Delete step against a stub nvram, in both directions: the flag present adds

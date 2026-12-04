@@ -66,7 +66,7 @@ namespace A1401
                     object fileMap;
                     if (value.TryGetValue("files", out fileMap) && fileMap is Dictionary<string, object>)
                         foreach (var item in (Dictionary<string, object>)fileMap)
-                            if (Regex.IsMatch(item.Key, @"\ANullMoth/(nullmoth-nvidia-\d+\.\d+\.\d+\.tar\.gz|1401-Mac-\d+\.\d+\.\d+\.zip)\z") &&
+                            if (Regex.IsMatch(item.Key, @"\ANullMoth/(nullmoth-nvidia-\d+\.\d+(\.\d+)?\.tar\.gz|1401-Mac-\d+\.\d+(\.\d+)?\.zip)\z") &&
                                 Regex.IsMatch("" + item.Value, @"\A[0-9a-f]{64}\z"))
                                 text.AppendLine("manifest declared companion pin " + Path.GetFileName(item.Key) + ": " + item.Value);
                 }

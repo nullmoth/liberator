@@ -39,6 +39,39 @@ namespace A1401
         readonly CheckBox armApps = new CheckBox();
         // Prepare for Golden Gate (macOS 26 -> 27): on the stick page, and only when a NullMoth v3 kit is on this PC.
         readonly Button goldenGate = new Button();
+        // the full macOS installer on a second partition (p1401/fullinstaller.py), and the user's own USB port map (p1401/utbmap.py)
+        readonly CheckBox fullInstaller = new CheckBox();
+        readonly Button utbPick = new Button(), recoveryPick = new Button();
+        string recoveryDir = "";
+        // storage the PC hides from macOS (Intel VMD / RAID): the build's plan, and the three Windows preparation steps
+        readonly Button storPrepare = new Button(), storFinish = new Button(), storUndo = new Button();
+        string storageKind = "";
+        static string StoragePrepState()
+        {
+            return Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA") ?? "", "NullMoth", "1401", "storage-prep.json");
+        }
+        // Prepare has run when its state file exists: that file is what Undo restores from, and Undo stays visible until it is gone
+        static bool StoragePrepared() { try { return File.Exists(StoragePrepState()); } catch (Exception) { return false; } }
+        bool StorageVmdPlan() { return storageKind == "vmd-off"; }
+        void StorageButtons()
+        {
+            storPrepare.Enabled = !StoragePrepared() && !busy;
+            storFinish.Enabled = StoragePrepared() && !busy;
+            storUndo.Enabled = StoragePrepared() && !busy;
+        }
+        async void RunStorage(string action, string confirm)
+        {
+            if (confirm != null && MessageBox.Show(this, confirm, "1401", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            busy = true; StorageButtons();
+            int rc = await Engine.Run("p1401 storage-prep " + action, Say);
+            busy = false;
+            if (rc != 0) Say(Loc.F("Storage step '{0}' did not finish; read the lines above. Undo puts every value back.", action));
+            else if (action == "undo") try { File.Delete(StoragePrepState()); } catch (Exception) { }
+            StorageButtons(); Go(page);
+        }
+        // build options of the engine that a user may choose (p1401 build --persistent-nvram-amd / --external-target)
+        readonly CheckBox persistNvram = new CheckBox(), externalTarget = new CheckBox(), newIdentity = new CheckBox();
+        string utbMapDir = "";
         readonly Button refresh = new Button();
         readonly WebBrowser guide = new WebBrowser();
         readonly LinkLabel ocLink = new LinkLabel();
@@ -49,7 +82,7 @@ namespace A1401
         readonly LinkLabel firmwareLink = new LinkLabel();
         readonly ListView facts = new ListView();
         bool busy, scanned, built, written, listing, showingPrerequisites;
-        // The newest 1401 when this one is older (startup check), else null. 10-12: 61% of a day's 170 failed writes came
+        // The newest 1401 when this one is older (startup check), else null. 61% of a day's 170 failed writes came
         // from versions whose bugs were already fixed (1.1.0 alone: 59), so an old 1401 updates before it builds anything.
         string mustUpdate;
         // Startup logs the last build read, and drive roots it must also read (the picked stick, which may not be Removable).
@@ -86,7 +119,7 @@ namespace A1401
             headTitle.BackColor = Color.Transparent; headTitle.AutoSize = true; headTitle.Location = new Point(16, 11);
             headTitle.Text = "1401 — " + Loc.T(Steps[0]);
             // placed from the bar's own width each time it changes: anchored before the bar was docked to full width,
-            // it sat off the right edge (CI drawing, 10-26)
+            // it sat off the right edge (CI drawing)
             var themeSwitch = new ThemeSwitch();
             head.Resize += (o, e) => themeSwitch.Location = new Point(head.ClientSize.Width - themeSwitch.Width - 16, (head.ClientSize.Height - themeSwitch.Height) / 2);
             themeSwitch.Toggled += (o, e) => { Glass.SetLight(this, !Glass.Light); nav.Invalidate(true); };
@@ -140,6 +173,9 @@ namespace A1401
             osPick.BackColor = Theme.Panel; osPick.ForeColor = Theme.Text; osPick.Font = Theme.Picker;
             osPick.Items.AddRange(new object[] { Loc.T("macOS 15 Sequoia"), Loc.T("macOS 26 Tahoe") }); osPick.SelectedIndex = 0;
             if (V3Kit() != "") osPick.Items.Add(Loc.T("macOS 27 (v3 kit, experimental)"));
+            // The older releases follow the two supported ones, each marked experimental: their startup files and driver
+            // kits were checked against Apple's files for that release and have not been run on a PC (p1401/legacy.py).
+            foreach (var older in OlderNames) osPick.Items.Add(Loc.T("Experimental: ") + older);
             // A different pick needs different startup files: drop the finished build so Build runs again.
             osPick.SelectedIndexChanged += (s, e) => { if (built && !busy) { built = false; summary = ""; Go(2); } };
             expDrivers.Text = Loc.T("Include experimental drivers (Wi-Fi, AMD RDNA 4 graphics, USB and power fixes)");
@@ -152,6 +188,50 @@ namespace A1401
             armApps.BackColor = Color.Transparent; armApps.ForeColor = Theme.Text; armApps.Font = Theme.Picker;
             goldenGate.Text = Loc.T("Prepare for Golden Gate"); goldenGate.Bounds = new Rectangle(40, 200, 260, 30); Theme.Style(goldenGate, false);
             goldenGate.Click += (s, e) => PrepareGoldenGate();
+            fullInstaller.Text = Loc.T("Also put Apple's full macOS installer on the stick (about 18 GB; needs a stick of 32 GB or more). Use it when the installer cannot download macOS inside Recovery: Recovery's memory disk is only about 5 GB.");
+            fullInstaller.AutoSize = true; fullInstaller.Checked = false;
+            fullInstaller.BackColor = Color.Transparent; fullInstaller.ForeColor = Theme.Text; fullInstaller.Font = Theme.Picker;
+            persistNvram.Text = Loc.T("AMD boards: keep iMessage and the startup-disk choice across restarts (emulated NVRAM). Off by default; not yet proven on a real AMD board.");
+            externalTarget.Text = Loc.T("Install macOS on an external drive (a USB SSD, or an SSD that is not behind Intel VMD or RAID). Tick this when the PC's own drives are hidden from macOS: the internal drive and Windows are not touched.");
+            newIdentity.Text = Loc.T("Make a new serial number for this Mac. Use it when macOS Setup says the Mac belongs to an organization, or Apple will not accept the serial for iMessage. A rebuild keeps the old one otherwise.");
+            foreach (var cb in new[] { persistNvram, externalTarget, newIdentity })
+            {
+                cb.AutoSize = true; cb.Checked = false;
+                cb.BackColor = Color.Transparent; cb.ForeColor = Theme.Text; cb.Font = Theme.Picker;
+                // either choice changes the startup files, so a finished build is no longer the right one
+                cb.CheckedChanged += (s, e) => { if (built && !busy) { built = false; summary = ""; Go(2); } };
+            }
+            utbPick.Text = Loc.T("Use my own USB port map (UTBMap.kext)...");
+            utbPick.AutoSize = true; utbPick.BackColor = Theme.Panel; utbPick.ForeColor = Theme.Text; utbPick.Font = Theme.Picker; utbPick.FlatStyle = FlatStyle.Flat;
+            utbPick.Click += (s, e) =>
+            {
+                if (utbMapDir.Length > 0) { utbMapDir = ""; utbPick.Text = Loc.T("Use my own USB port map (UTBMap.kext)..."); if (built && !busy) { built = false; summary = ""; Go(2); } return; }
+                using (var pick = new FolderBrowserDialog { Description = Loc.T("Select the UTBMap.kext folder made for this board. It replaces the default USB map; a folder that holds a program is refused.") })
+                {
+                    if (pick.ShowDialog(this) != DialogResult.OK) return;
+                    utbMapDir = pick.SelectedPath;
+                    utbPick.Text = Loc.F("USB port map: {0} (click to go back to the default)", Path.GetFileName(utbMapDir));
+                    if (built && !busy) { built = false; summary = ""; Go(2); }
+                }
+            };
+            recoveryPick.Text = Loc.T("Use a macOS recovery image I downloaded (a folder with BaseSystem.dmg and BaseSystem.chunklist)...");
+            recoveryPick.AutoSize = true; recoveryPick.BackColor = Theme.Panel; recoveryPick.ForeColor = Theme.Text; recoveryPick.Font = Theme.Picker; recoveryPick.FlatStyle = FlatStyle.Flat;
+            recoveryPick.Click += (s, e) =>
+            {
+                if (recoveryDir.Length > 0) { recoveryDir = ""; recoveryPick.Text = Loc.T("Use a macOS recovery image I downloaded (a folder with BaseSystem.dmg and BaseSystem.chunklist)..."); return; }
+                using (var pick = new FolderBrowserDialog { Description = Loc.T("Select the folder that holds BaseSystem.dmg and BaseSystem.chunklist. Every part of the image is checked against Apple's signed chunklist while it is copied, so no internet is needed for the image.") })
+                {
+                    if (pick.ShowDialog(this) != DialogResult.OK) return;
+                    recoveryDir = pick.SelectedPath;
+                    recoveryPick.Text = Loc.F("Recovery image from {0} (click to go back to downloading it)", Path.GetFileName(recoveryDir));
+                }
+            };
+            storPrepare.Text = Loc.T("Prepare Windows"); storFinish.Text = Loc.T("Finish (after the BIOS change)"); storUndo.Text = Loc.T("Undo the preparation");
+            foreach (var b in new[] { storPrepare, storFinish, storUndo })
+            { b.AutoSize = true; b.BackColor = Theme.Panel; b.ForeColor = Theme.Text; b.Font = Theme.Picker; b.FlatStyle = FlatStyle.Flat; }
+            storPrepare.Click += (s, e) => RunStorage("prepare", Loc.T("Prepare Windows to survive turning Intel VMD off?\r\n\r\nThis makes a restore point, pauses BitLocker, sets the standard AHCI and NVMe drivers to start at boot and arranges one Safe Mode start. Save your BitLocker recovery key first. Nothing is erased, and Undo puts every value back."));
+            storFinish.Click += (s, e) => RunStorage("finish", null);
+            storUndo.Click += (s, e) => RunStorage("undo", Loc.T("Put every value Prepare changed back?"));
             guide.ScriptErrorsSuppressed = true;
             ocLink.Text = Loc.T("OpenCore Install Guide (dortania.github.io/OpenCore-Install-Guide)"); ocLink.AutoSize = true;
             ocLink.LinkColor = Theme.Cyan; ocLink.Font = Theme.Link;
@@ -186,7 +266,7 @@ namespace A1401
                 if (busy || firmwareGuideFile == null || !File.Exists(firmwareGuideFile)) return;
                 prerequisiteReturnPage = page; showingPrerequisites = true; Go(3);
             };
-            body.Controls.AddRange(new Control[] { title, note, facts, bar, log, disks, refresh, osPick, expDrivers, guide, ocLink, logLink, coffeeLink, creditsLink, drvLink, appLink, doctorLink, firmwareLink, armApps, goldenGate });
+            body.Controls.AddRange(new Control[] { title, note, facts, bar, log, disks, refresh, osPick, expDrivers, persistNvram, externalTarget, newIdentity, utbPick, recoveryPick, storPrepare, storFinish, storUndo, guide, ocLink, logLink, coffeeLink, creditsLink, drvLink, appLink, doctorLink, firmwareLink, armApps, fullInstaller, goldenGate });
 
             Controls.Add(body); Controls.Add(nav); Controls.Add(foot); Controls.Add(head);
             // The stars drift: ten frames a second repaint the glass panels and the see-through text on them, never the
@@ -343,6 +423,31 @@ namespace A1401
                 cursor = goldenGate.Bottom + 12;
             }
 
+            {
+                int sx = left;
+                foreach (var b in new[] { storPrepare, storFinish, storUndo })
+                    if (b.Visible)
+                    {
+                        b.SetBounds(sx, cursor, b.PreferredSize.Width, Math.Max(30, b.PreferredSize.Height));
+                        sx = b.Right + 10;
+                    }
+                if (storPrepare.Visible || storFinish.Visible || storUndo.Visible) cursor = Math.Max(storPrepare.Bottom, Math.Max(storFinish.Bottom, storUndo.Bottom)) + 12;
+            }
+
+            if (recoveryPick.Visible)
+            {
+                recoveryPick.SetBounds(left, cursor, Math.Min(width, Math.Max(300, recoveryPick.PreferredSize.Width)), Math.Max(30, recoveryPick.PreferredSize.Height));
+                cursor = recoveryPick.Bottom + 12;
+            }
+
+            if (fullInstaller.Visible)
+            {
+                fullInstaller.AutoSize = false;
+                int fiHeight = Math.Max(24, fullInstaller.GetPreferredSize(new Size(width, 0)).Height);
+                fullInstaller.SetBounds(left, cursor, width, fiHeight);
+                cursor = fullInstaller.Bottom + 12;
+            }
+
             if (bar.Visible)
             {
                 bar.SetBounds(left, cursor, width, Math.Max(18, bar.Height));
@@ -361,6 +466,20 @@ namespace A1401
                 int boxHeight = Math.Max(24, expDrivers.GetPreferredSize(new Size(width, 0)).Height);
                 expDrivers.SetBounds(left, cursor, width, boxHeight);
                 cursor = expDrivers.Bottom + 12;
+            }
+
+            foreach (var opt in new[] { persistNvram, externalTarget, newIdentity })
+                if (opt.Visible)
+                {
+                    opt.AutoSize = false;
+                    opt.SetBounds(left, cursor, width, Math.Max(24, opt.GetPreferredSize(new Size(width, 0)).Height));
+                    cursor = opt.Bottom + 8;
+                }
+
+            if (utbPick.Visible)
+            {
+                utbPick.SetBounds(left, cursor, Math.Min(width, Math.Max(300, utbPick.PreferredSize.Width)), Math.Max(30, utbPick.PreferredSize.Height));
+                cursor = utbPick.Bottom + 12;
             }
 
             int linksReserve = LinkHeight(ocLink, width) + LinkRowHeight(width, logLink, coffeeLink, creditsLink) +
@@ -495,7 +614,7 @@ namespace A1401
 
         void Show(params Control[] on)
         {
-            foreach (Control c in new Control[] { facts, bar, log, disks, refresh, osPick, expDrivers, guide, ocLink, logLink, armApps, goldenGate }) c.Visible = on.Contains(c);
+            foreach (Control c in new Control[] { facts, bar, log, disks, refresh, osPick, expDrivers, persistNvram, externalTarget, newIdentity, utbPick, recoveryPick, storPrepare, storFinish, storUndo, guide, ocLink, logLink, armApps, fullInstaller, goldenGate }) c.Visible = on.Contains(c);
             drvLink.Visible = logLink.Visible;
             appLink.Visible = logLink.Visible;
             coffeeLink.Visible = logLink.Visible;
@@ -548,7 +667,11 @@ namespace A1401
                     next.Text = Loc.T(scanned ? "Continue >" : "Check this PC"); Show(facts, log); next.Enabled = true; break;
                 case 2:
                     note.Text = Loc.T(built ? summary.Split(new[] { "\r\n" }, StringSplitOptions.None)[0] : "Pick macOS 15 Sequoia or macOS 26 Tahoe below. 1401 builds the startup files (OpenCore EFI) for that version and checks them with OpenCore's own validator. Downloads OpenCore and drivers.");
-                    next.Text = Loc.T(built ? "Continue >" : "Build"); Show(facts, log, osPick, expDrivers); next.Enabled = scanned;
+                    next.Text = Loc.T(built ? "Continue >" : "Build"); var onPage = new List<Control> { facts, log, osPick, expDrivers, persistNvram, externalTarget, newIdentity, utbPick };
+                    // Prepare / Finish belong to a build whose plan is "turn VMD off"; Undo is there for as long as Prepare has run
+                    if (built && StorageVmdPlan()) { onPage.Add(storPrepare); onPage.Add(storFinish); }
+                    if (StoragePrepared()) { if (!onPage.Contains(storPrepare)) { onPage.Add(storPrepare); onPage.Add(storFinish); } onPage.Add(storUndo); }
+                    Show(onPage.ToArray()); StorageButtons(); next.Enabled = scanned;
                     if (built) { log.Text = summary; log.SelectionStart = 0; log.ScrollToCaret(); }
                     break;
                 case 3:
@@ -571,9 +694,9 @@ namespace A1401
                         "1401 downloads macOS from Apple onto it and adds the startup files") + Loc.T(summary.Contains("NVIDIA") ? " and the NullMoth NVIDIA driver." : ".");
                     next.Text = Loc.T(written ? "Continue >" : "Erase and create");
                     // the ARM apps request is acted on after the NVIDIA driver is set up, so only a stick that carries it offers it
-                    if (V3Kit() != "" && summary.Contains("NVIDIA")) Show(disks, refresh, armApps, goldenGate, bar, log); else
-                    if (summary.Contains("NVIDIA")) Show(disks, refresh, armApps, bar, log); else Show(disks, refresh, bar, log);
-                    armApps.Enabled = !written; next.Enabled = true; FillDisks(); break;
+                    if (V3Kit() != "" && summary.Contains("NVIDIA")) Show(disks, refresh, armApps, goldenGate, fullInstaller, recoveryPick, bar, log); else
+                    if (summary.Contains("NVIDIA")) Show(disks, refresh, armApps, fullInstaller, recoveryPick, bar, log); else Show(disks, refresh, fullInstaller, recoveryPick, bar, log);
+                    armApps.Enabled = !written; fullInstaller.Enabled = !written; next.Enabled = true; FillDisks(); break;
                 case 5:
                     note.Text = Loc.T("The macOS stick is ready.\r\n\r\n1. Restart and open your board's boot menu (the key is in your BIOS steps), then choose the stick.\r\n" +
                         "2. In the 1401 boot menu choose \"Install macOS\" and follow Apple's installer. The screen can stay still for up to two minutes while macOS is read from the stick: do not restart.\r\n" +
@@ -602,7 +725,7 @@ namespace A1401
         }
 
         // The companion file for this app's own version. A folder kept across updates holds every version, and the first
-        // by name was used: a 1.8 app passed the 1.7 driver (10-10), and "1.10.0" sorts before "1.9.0". This version's
+        // by name was used: a 1.8 app passed the 1.7 driver, and "1.10.0" sorts before "1.9.0". This version's
         // file first, then the highest version present.
         static string Companion(string prefix, string suffix)
         {
@@ -629,7 +752,7 @@ namespace A1401
                 try
                 {
                     // Send logs moves what it sent into NullMoth\sent-logs, so a build after sending found no log and the
-                    // fix for the failure it recorded never ran (10-10: Zen 4/5 sticks still stopping at EB.MM.AKM). Both
+                    // fix for the failure it recorded never ran (Zen 4/5 sticks still stopping at EB.MM.AKM). Both
                     // places count; OpenCore names its logs by date, so the newest name is the last start.
                     var dirs = new[] { root, Path.Combine(root, "NullMoth", "sent-logs") }.Where(Directory.Exists).ToList();
                     var newest = dirs.SelectMany(d => Directory.GetFiles(d, "opencore-*.txt"))
@@ -721,7 +844,7 @@ namespace A1401
                 var stoppedFile = Path.Combine(Engine.Work, "stopped-at.txt");
                 try { if (File.Exists(stoppedFile)) bootLogs += " --stopped-at " + Engine.Q(File.ReadAllText(stoppedFile).Trim()); } catch (Exception) { }
                 if (bootLogs.Length > 0) Say(Loc.T("Using the last startup log on the stick to adjust this build."));
-                int rc = await Engine.Run("p1401 build " + Engine.Q(rep) + " " + Engine.Q(acpi) + " " + Engine.Q(efiDir) + " --json --macos " + (osPick.SelectedIndex == 2 ? "27 --v3-kit " + Engine.Q(V3Kit()) : osPick.SelectedIndex == 1 ? "25" : "24") + (expDrivers.Checked ? " --experimental-drivers" : "") + bootLogs, l => { lines.Add(l); });
+                int rc = await Engine.Run("p1401 build " + Engine.Q(rep) + " " + Engine.Q(acpi) + " " + Engine.Q(efiDir) + " --json --macos " + PickedDarwin(osPick.SelectedIndex) + (IsMac27(osPick.SelectedIndex) ? " --v3-kit " + Engine.Q(V3Kit()) : "") + (osPick.SelectedIndex >= OlderStart() ? " --legacy" : "") + (expDrivers.Checked ? " --experimental-drivers" : "") + (utbMapDir.Length > 0 ? " --utbmap " + Engine.Q(utbMapDir) : "") + (persistNvram.Checked ? " --persistent-nvram-amd" : "") + (externalTarget.Checked ? " --external-target" : "") + (newIdentity.Checked ? " --new-identity" : "") + bootLogs, l => { lines.Add(l); });
                 ReportSaveStatus();
                 busy = false; next.Enabled = true;
                 var json = string.Join("\n", lines.SkipWhile(l => !l.TrimStart().StartsWith("{")));
@@ -744,6 +867,32 @@ namespace A1401
 // scan found. Only the sentence this app writes is localized.
                     summary = "macOS " + MacName(darwin) + Loc.T(" for this PC, as a ") + r["smbios"] + Loc.T(". The startup files passed OpenCore's own check.");
                     if (notices != null) foreach (var n in notices) if (IsSupportNotice("" + n)) summary += "\r\n" + n;
+                    // drives macOS cannot see (Intel VMD / RAID): the plan's steps and the BIOS path join the summary
+                    storageKind = "";
+                    object planObj;
+                    var plan = r.TryGetValue("storage_plan", out planObj) ? planObj as Dictionary<string, object> : null;
+                    if (plan != null && plan.ContainsKey("kind"))
+                    {
+                        storageKind = "" + plan["kind"];
+                        summary += "\r\n" + Loc.T(storageKind == "vmd-off"
+                            ? "This PC's drives are behind Intel VMD, which macOS cannot read. Plan:" : "Install macOS on a drive macOS can see. Plan:");
+                        var steps = plan.ContainsKey("steps") ? plan["steps"] as System.Collections.ArrayList : null;
+                        if (steps != null) { int n = 1; foreach (var st in steps) summary += "\r\n  " + (n++) + ". " + st; }
+                        if (storageKind == "vmd-off") summary += "\r\n" + Loc.T("BIOS: ") + plan["bios_path"] + "\r\n" + Loc.T("Or tick \"Install macOS on an external drive\" above and build again.");
+                    }
+                    // settings taken from boots of the same processor that got past the hand-off (known_machines.json), and the USB map
+                    var changes = r.ContainsKey("policy_changes") ? r["policy_changes"] as System.Collections.ArrayList : null;
+                    if (changes != null)
+                        foreach (var c in changes)
+                        {
+                            var rec = c as Dictionary<string, object>;
+                            object rule, after, why;
+                            if (rec == null || !rec.TryGetValue("rule", out rule)) continue;
+                            if ("" + rule == "known-machine" && rec.TryGetValue("after", out after) && rec.TryGetValue("why", out why))
+                                summary += "\r\n" + Loc.T("Setting known to work on this processor: ") + after + " (" + why + ")";
+                            else if ("" + rule == "usb-map-import" && rec.TryGetValue("why", out why) && rec.TryGetValue("after", out after))
+                                summary += "\r\n" + Loc.T("USB port map: ") + after + (("" + after) == "not used" ? " - " + why : "");
+                        }
                     built = true; showingPrerequisites = false;
                 }
                 catch (Exception e) { Say(Loc.F("Could not read the build result ({0}). The saved operation report includes the engine output.", e.GetType().Name)); foreach (var l in lines.Take(40)) Say(l); OfferOperationReport("build"); return; }
@@ -771,7 +920,37 @@ namespace A1401
                     Loc.T("1401 - erase this stick?"), MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
                 if (ok != DialogResult.Yes) return;
                 busy = true; next.Enabled = false; refresh.Enabled = false; log.Clear(); bar.Value = 0;
+                // the full macOS installer: fetched and verified BEFORE the stick is erased, so a failed download costs nothing
+                string fullPkg = null;
+                if (fullInstaller.Checked && fullInstaller.Visible)
+                {
+                    if (osPick.SelectedIndex >= OlderStart())
+                    {
+                        // Apple's full installer is fetched for macOS 15 and 26 only; an older release installs from its recovery image
+                        busy = false; next.Enabled = true; refresh.Enabled = true;
+                        MessageBox.Show(this, Loc.T("Apple's full installer is available here for macOS 15 and 26 only. Turn the option off to write an experimental older release."), "1401", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        return;
+                    }
+                    if (d.Size < 28000000000UL)   // a stick sold as 32 GB holds about 29.8 GiB (#173); same number as fullinstaller.MIN_STICK
+                    {
+                        busy = false; next.Enabled = true; refresh.Enabled = true;
+                        MessageBox.Show(this, Loc.T("The full macOS installer needs a stick of 32 GB or more. Pick a larger stick or turn the option off."), "1401", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        return;
+                    }
+                    var dir = Path.Combine(Engine.Work, "full-installer");
+                    Say(Loc.T("Downloading and checking Apple's full macOS installer first. The stick is not touched yet."));
+                    int frc = await Engine.Run("p1401.fullinstaller fetch " + darwin + " " + Engine.Q(dir), Say);
+                    fullPkg = Path.Combine(dir, "InstallAssistant.pkg");
+                    if (frc != 0 || !File.Exists(fullPkg))
+                    {
+                        busy = false; next.Enabled = true; refresh.Enabled = true;
+                        Say(Loc.T("The full macOS installer could not be downloaded and checked, so nothing was erased. Turn the option off to write the usual online installer."));
+                        return;
+                    }
+                }
                 var args = "p1401.usbwriter write " + d.Number + " " + Engine.Q(efiDir) + " " + darwin;
+                if (fullPkg != null) args += " --full-installer " + Engine.Q(fullPkg);
+                if (recoveryDir.Length > 0) args += " --recovery-dir " + Engine.Q(recoveryDir);
                 // the stick itself, not only its number: Windows can renumber it before or during the write
                 args += " --stick-id " + Engine.Q(d.UniqueId) + " --stick-size " + d.Size + " --stick-name " + Engine.Q(d.Name);
                 var pkg = Companion("nullmoth-nvidia-", ".tar.gz");
@@ -796,7 +975,7 @@ namespace A1401
                 }
                 ReportSaveStatus();
                 busy = false; next.Enabled = true; refresh.Enabled = true;
-                // Windows renumbers USB sticks; a stale number in this list made every retry fail the same way (10-15).
+                // Windows renumbers USB sticks; a stale number in this list made every retry fail the same way.
                 if (rc != 0 && writeLines.Any(l => l.Contains("1401-DISK-RENUMBERED"))) FillDisks();
                 // The startup files came from an earlier check of this PC. Write was the only button left and every retry
                 // stopped the same way: build again from the current check.
@@ -850,7 +1029,7 @@ namespace A1401
         }
 
         // WAS synchronous on the UI thread: Windows' storage WMI provider can take tens of seconds (card readers, sleeping
-        // drives), and the whole page froze with a busy cursor ("I can't do anything on that page", 10-07). It now runs on a
+        // drives), and the whole page froze with a busy cursor ("I can't do anything on that page"). It now runs on a
         // worker with a 30 s bound. It also hid every stick under 15 GB while the writer needs 2 GiB (1401 writes Apple's ~1 GB
         // recovery image, not the full installer), so 8 GB sticks read as "not detected". The floor now matches usbwriter.MIN_DISK.
         const ulong MinStick = 2UL * 1024 * 1024 * 1024;
@@ -922,20 +1101,35 @@ namespace A1401
 
         void OfferLog(string file, string kind)
         {
-            var ask = MessageBox.Show(this,
+            // the DSDT and SSDTs the build wrote next to the scan (p1401/acpi_bundle.py: size-capped, no licence or logo tables)
+            var evidence = ScanEvidence.Find(Engine.Work, scanRunId, false);
+            string acpiZip = evidence == null ? null : Path.Combine(Path.GetDirectoryName(evidence.Path), "acpi-bundle.zip");
+            if (acpiZip != null && !(File.Exists(acpiZip) && new FileInfo(acpiZip).Length <= 7 * 1024 * 1024)) acpiZip = null;
+            var text =
                 Loc.F("The {0} failed.\r\n\r\n1401 is sending this log to nullmothsystems.com so the bug can be found and fixed. " +
                 "It holds this scan's hardware list, bounded device/CPU observations and what the check or build printed. Windows capabilities do not establish macOS support. Your Windows user name and PC name are removed first. " +
-                "Nothing else on this PC is sent.\r\n\r\nClick OK to send it now, or Cancel to keep it only on this PC.", Loc.Op(kind)),
+                "Nothing else on this PC is sent.\r\n\r\nClick OK to send it now, or Cancel to keep it only on this PC.", Loc.Op(kind));
+            if (acpiZip != null)
+                // the firmware tables are named in the consent text whenever they will go with the log
+                text = Loc.F("The {0} failed.\r\n\r\n1401 is sending this log to nullmothsystems.com so the bug can be found and fixed. " +
+                "It holds this scan's hardware list, bounded device/CPU observations and what the check or build printed, and this PC's ACPI firmware tables " +
+                "(the DSDT and SSDTs, which describe how the board connects its devices; licence-key and logo tables are left out). Windows capabilities do not establish macOS support. Your Windows user name and PC name are removed first. " +
+                "Nothing else on this PC is sent.\r\n\r\nClick OK to send it now, or Cancel to keep it only on this PC.", Loc.Op(kind));
+            var ask = MessageBox.Show(this, text,
                 Loc.T("1401 - sending the log"), MessageBoxButtons.OKCancel, MessageBoxIcon.Information, MessageBoxDefaultButton.Button1);
             if (ask != DialogResult.OK) { Say(Loc.T("The log was not sent. It stays in ") + file + Loc.T(".")); return; }
             var ids = new List<string>();
             var batch = NewBatch();
             var id = Send(file, "1401-" + kind + "-log.txt", kind + " failed", batch);
             if (id != null) ids.Add(id);
-            var evidence = ScanEvidence.Find(Engine.Work, scanRunId, false);
             if (evidence != null) {
                 var receipt = Send(evidence.Path, "1401-scan-evidence.json.txt", kind + " failed; saved evidence from this scan run; macOS support not assessed", batch);
                 if (receipt != null) ids.Add(receipt);
+                if (acpiZip != null)   // only when the consent text above named the tables
+                {
+                    var acpiReceipt = Send(acpiZip, "1401-acpi-tables.zip", kind + " failed; firmware tables from this scan run", batch);
+                    if (acpiReceipt != null) ids.Add(acpiReceipt);
+                }
             }
             Say(ids.Count > 0 ? Loc.T("Logs sent. Report IDs ") + string.Join(", ", ids) + Loc.T(" - mention them in the NullMoth Discord if you ask for help.")
                              : Loc.F("Could not send the logs ({0}). They stay on this PC.", lastSendError));
@@ -1186,7 +1380,7 @@ namespace A1401
                     if (d.DriveType != DriveType.Removable || !d.IsReady) continue;
                     found.AddRange(Directory.GetFiles(d.RootDirectory.FullName, "panic-*.txt"));
                     found.AddRange(Directory.GetFiles(d.RootDirectory.FullName, "opencore-*.txt").OrderByDescending(f => f).Take(3));
-                    // 10-07: four stick logs ended at Apple's hand-off to the kernel and named no hardware
+                    // four stick logs ended at Apple's hand-off to the kernel and named no hardware
                     // or settings, so nothing in them could be fixed. The config that booted goes with them, serials removed.
                     var cfg = Path.Combine(d.RootDirectory.FullName, "EFI", "OC", "config.plist");
                     if (found.Any(f => Path.GetPathRoot(f) == d.RootDirectory.FullName) && File.Exists(cfg))
@@ -1196,6 +1390,8 @@ namespace A1401
                         configs.Add(safe);
                         var prov = StickProvenance(d.RootDirectory.FullName, cfg);
                         if (prov.Length > 0) provenance.Add(prov);
+                        var board = StickBoard(d.RootDirectory.FullName);
+                        if (board.Length > 0) provenance.Add(board);
                     }
                 }
                 catch (Exception) { }
@@ -1207,7 +1403,7 @@ namespace A1401
                 return;
             }
             found = found.Where(f => DurableReport.IsLocal(Engine.Work, f)).Concat(configs).Concat(found.Where(f => !DurableReport.IsLocal(Engine.Work, f))).Distinct().Take(6).ToList();   // the site takes 30 uploads per hour from one address
-            // 10-07: most sticks now reach the macOS kernel and then stop with nothing written (a hang leaves no panic
+            // most sticks now reach the macOS kernel and then stop with nothing written (a hang leaves no panic
             // file), so the line the screen stopped on is the one fact the logs cannot hold. Optional; same two clicks.
             string screen;
             var ask = AskSend(
@@ -1217,7 +1413,7 @@ namespace A1401
                 "An included scan receipt records saved Windows hardware observations, even if the check failed; it does not prove this PC or the attached stick has that hardware. Nothing else on this PC is sent.\r\n\r\nClick Send to send them now, or Cancel to keep them locally.",
                 found.Count, found.Count == 1 ? "" : Loc.T("s")),
                 out screen);
-            // 10-26: what to change comes first, sent or not, and before the logs are moved off the stick. p1401.diagnose reads
+            // what to change comes first, sent or not, and before the logs are moved off the stick. p1401.diagnose reads
             // the stick logs, the line typed above and this PC's scan, and names each failure class measured in the stick
             // logs with the steps that got those PCs past it (it replaced a dialog that knew only EB.MM.AKM).
             await ShowStickFixes(found, screen);
@@ -1274,7 +1470,7 @@ namespace A1401
         }
 
         // The Mac identity OpenCore gives this PC (serial, board serial, UUID, ROM) is the only personal part of a config.
-        // A stick log is only worth fixing when 1401 built the EFI that produced it. 10-10: a Ryzen 9 5900X stick hung at
+        // A stick log is only worth fixing when 1401 built the EFI that produced it. A Ryzen 9 5900X stick hung at
         // AppleACPICPU running a hand-made EFI whose AMD patches all stop at macOS 10.15. 1401 writes NullMoth\system-profile.json
         // with the SHA-256 of every EFI file it built, so a missing profile means "not 1401's" and a changed config hash
         // means "edited after 1401 built it".
@@ -1301,9 +1497,29 @@ namespace A1401
             catch (Exception) { return ""; }
         }
 
+        // A stick log that ends at EXITBS:START looks the same whether that boot froze or went on, and the upload names
+        // no board, so freezes could only be grouped by CPU (known_machines.json). The board and CPU the stick was built
+        // for come from the stick's own NullMoth/system-profile.json, so the per-board quirk table can be mined.
+        internal static string StickBoard(string root)
+        {
+            try
+            {
+                var profile = Path.Combine(root, "NullMoth", "system-profile.json");
+                if (!File.Exists(profile) || new FileInfo(profile).Length > 1 << 20) return "";
+                var value = new JavaScriptSerializer().DeserializeObject(File.ReadAllText(profile)) as Dictionary<string, object>;
+                if (value == null) return "";
+                Func<string, string> field = k => value.TryGetValue(k, out var v) && v is string s
+                    ? System.Text.RegularExpressions.Regex.Replace(s, @"[\x00-\x1f;]", " ").Trim() : "";
+                var board = field("board"); var cpu = field("cpu");
+                if (board.Length == 0 && cpu.Length == 0) return "";
+                return "stick built for board: " + (board.Length > 0 ? board : "?") + ", cpu: " + (cpu.Length > 0 ? cpu : "?");
+            }
+            catch (Exception) { return ""; }
+        }
+
         static string RedactConfig(string xml)
         {
-            // <data> must stay valid base64 or the uploaded config no longer parses as a plist (10-07: every 1.0.5 copy)
+            // <data> must stay valid base64 or the uploaded config no longer parses as a plist (every 1.0.5 copy)
             const string keys = @"(<key>(SystemSerialNumber|MLB|BoardSerialNumber|ChassisSerialNumber|SystemUUID|ROM|SerialNumber)</key>\s*";
             xml = System.Text.RegularExpressions.Regex.Replace(xml, keys + @"<string>)[^<]*(</string>)", "${1}REMOVED${3}");
             return System.Text.RegularExpressions.Regex.Replace(xml, keys + @"<data>)[^<]*(</data>)", "${1}AAAAAAAA${3}");
@@ -1347,9 +1563,28 @@ namespace A1401
             try { return dir != "" && File.Exists(Path.Combine(dir, "v3-kit.json")) ? dir : ""; } catch (Exception) { return ""; }
         }
 
+        // The experimental older releases in picker order (newest first), and the Darwin major of each.
+        static readonly string[] OlderNames = { "macOS 14 Sonoma", "macOS 13 Ventura", "macOS 12 Monterey", "macOS 11 Big Sur",
+            "macOS 10.15 Catalina", "macOS 10.14 Mojave", "macOS 10.13 High Sierra", "macOS 10.12 Sierra", "OS X 10.11 El Capitan",
+            "OS X 10.10 Yosemite", "OS X 10.9 Mavericks", "OS X 10.8 Mountain Lion", "Mac OS X 10.7 Lion" };
+        // Picker index -> Darwin major: 0 = macOS 15 (24), 1 = macOS 26 (25), then macOS 27 (27) when a v3 kit is on this PC,
+        // then the older releases 23 down to 11.
+        static int OlderStart() { return V3Kit() != "" ? 3 : 2; }
+        static bool IsMac27(int index) { return V3Kit() != "" && index == 2; }
+        internal static string PickedDarwin(int index)
+        {
+            if (index == 1) return "25";
+            if (IsMac27(index)) return "27";
+            int s = OlderStart();
+            if (index >= s && index < s + OlderNames.Length) return (23 - (index - s)).ToString();
+            return "24";
+        }
         static string MacName(string d)
         {
-            switch (d) { case "27": return "macOS 27"; case "25": return "Tahoe"; case "24": return "Sequoia"; case "23": return "Sonoma"; case "22": return "Ventura"; case "21": return "Monterey"; default: return d; }
+            switch (d) { case "27": return "macOS 27"; case "25": return "Tahoe"; case "24": return "Sequoia"; case "23": return "Sonoma"; case "22": return "Ventura"; case "21": return "Monterey";
+                case "20": return "Big Sur"; case "19": return "Catalina"; case "18": return "Mojave"; case "17": return "High Sierra"; case "16": return "Sierra";
+                case "15": return "El Capitan"; case "14": return "Yosemite"; case "13": return "Mavericks"; case "12": return "Mountain Lion"; case "11": return "Lion";
+                default: return d; }
         }
     }
 }

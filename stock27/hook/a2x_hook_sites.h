@@ -1,4 +1,5 @@
-/* * a2x_hook_sites.h - the measured patch site, pinned to ONE kernel.
+/*
+ * a2x_hook_sites.h - the measured patch site, pinned to ONE kernel.
  *
  *  UNTESTED. These numbers were read out of a kernel binary; nothing has
  * been patched with them.
@@ -87,7 +88,7 @@
 #define A2X_SITE_UUID_STR  "037E7B86-0AC8-3C67-AFB8-7C2C86435E9A"   /* 27.2 26B123 */
 #define A2X_SITE_KERNVERS   "xnu-13432.41.4~25/RELEASE_X86_64"
 
-/* The anchor: a real KPI symbol in the kernel's __text that the kext links
+/*  The anchor: a real KPI symbol in the kernel's __text that the kext links
  * against, so slide = (uintptr_t)&vn_rdwr - A2X_VMADDR_ANCHOR. Any kernel
  * __text address then rebases by the same slide, because a kernel collection
  * relocates the kernel image as a unit.  UNCONFIRMED that the booted
@@ -107,7 +108,8 @@
 /* The original rel32 at A2X_VMADDR_SITE_DISP. Unpatch restores this. */
 #define A2X_ORIG_DISP           0x000000b3
 
-/* * Expected bytes.  Every one of these is checked before any write and the
+/*
+ * Expected bytes.  Every one of these is checked before any write and the
  * kext REFUSES TO ARM on a single mismatch. A check that cannot run must
  * block, never report clean - so "could not read" is also a refusal.
  */
@@ -115,16 +117,17 @@
 	{ 0x83, 0xff, 0x07, 0x74, 0x3d, 0x81, 0xff, 0x07, 0x00, 0x00, 0x01, \
 	  0x0f, 0x85, 0xb3, 0x00, 0x00, 0x00 }                  /* 17 bytes */
 #define A2X_BYTES_SITE_JNE \
-	{ 0x0f, 0x85, 0xb3, 0x00, 0x00, 0x00 }                  /* 6 bytes */
+	{ 0x0f, 0x85, 0xb3, 0x00, 0x00, 0x00 }                  /*  6 bytes */
 #define A2X_BYTES_RESUME_BAD \
-	{ 0x41, 0xbc, 0x56, 0x00, 0x00, 0x00 }                  /* 6 bytes */
+	{ 0x41, 0xbc, 0x56, 0x00, 0x00, 0x00 }                  /*  6 bytes */
 #define A2X_BYTES_RESUME_OK \
-	{ 0x48, 0x8d, 0x05, 0x84, 0x80, 0x6c, 0x00 }            /* 7 bytes */
+	{ 0x48, 0x8d, 0x05, 0x84, 0x80, 0x6c, 0x00 }            /*  7 bytes */
 #define A2X_BYTES_THUNK \
 	{ 0x83, 0xff, 0x07, 0x74, 0x3c, 0x55, 0x48, 0x89, 0xe5, \
 	  0x81, 0xff, 0x07, 0x00, 0x00, 0x01, 0x75 }            /* 16 bytes */
 
-/* * The thunk we write over _grade_binary:
+/*
+ * The thunk we write over _grade_binary:
  *   50                      pushq %rax          ;  so the thunk clobbers
  *   48 b8 <imm64>           movabs $tramp,%rax  ;   nothing at all; the
  *   ff e0                   jmpq  *%rax         ;   trampoline pops it back
@@ -132,7 +135,8 @@
  */
 #define A2X_THUNK_LEN           13
 
-/* *  11-03 27.2: THE FAT PATH. _fatfile_getbestarch's inner loop (static, 0x...880940) drops a slice whose cputype
+/*
+ *  27.2: THE FAT PATH. _fatfile_getbestarch's inner loop (static, 0x...880940) drops a slice whose cputype
  * family is not the host's at this 11-byte filter, before grading. Replaced by a jmp to the second slab; see
  * a2x_fattramp in a2x_hook_tramp.s. Resume points are the three places the original code goes next.
  */

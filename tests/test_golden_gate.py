@@ -403,7 +403,8 @@ class Steps(Base):
         args26, args27 = a["NVRAM"]["Add"][nvk].pop("boot-args").split(), b["NVRAM"]["Add"][nvk].pop("boot-args").split()
         # the board ID never reaches boot-args (it goes to the system installer at finish time)
         self.assertFalse([x for x in args27 if "target" in x])
-        self.assertEqual([x for x in args27 if x not in v3_macos27.BOOT_ARGS_ALLOWED], [x for x in args26 if x not in v3_macos27.BOOT_ARGS_ALLOWED])
+        ours = v3_macos27.BOOT_ARGS_ALLOWED + v3_macos27.NEED27_ARGS
+        self.assertEqual([x for x in args27 if x not in ours], [x for x in args26 if x not in ours])
         self.assertTrue(set(args27) >= set(args26) | {"-v"})               # nothing of the PC's own is dropped
         own26 = {e["BundlePath"]: e for e in a["Kernel"].pop("Add")}
         own27 = {e["BundlePath"]: e for e in b["Kernel"].pop("Add")}
@@ -670,10 +671,10 @@ class WindowsButton(unittest.TestCase):
             self.form = fh.read()
 
     def test_the_button_is_shown_only_with_a_kit(self):
-        self.assertEqual(self.form.count("goldenGate, bar, log)"), 1)
-        self.assertIn('if (V3Kit() != "" && summary.Contains("NVIDIA")) Show(disks, refresh, armApps, goldenGate, bar, log); else',
+        self.assertEqual(self.form.count("goldenGate, fullInstaller, recoveryPick, bar, log)"), 1)
+        self.assertIn('if (V3Kit() != "" && summary.Contains("NVIDIA")) Show(disks, refresh, armApps, goldenGate, fullInstaller, recoveryPick, bar, log); else',
                       self.form)
-        self.assertIn("guide, ocLink, logLink, armApps, goldenGate }) c.Visible = on.Contains(c);", self.form)
+        self.assertIn("guide, ocLink, logLink, armApps, fullInstaller, goldenGate }) c.Visible = on.Contains(c);", self.form)
 
     def test_the_handler_does_nothing_without_a_kit_and_only_stages(self):
         at = self.form.index("async void PrepareGoldenGate()")

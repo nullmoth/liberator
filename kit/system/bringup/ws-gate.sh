@@ -266,7 +266,8 @@ arm_pipe() {
     say "level 1 did not take - starting WindowServer on the software compositor"
     return
   fi
-  sysctl_w debug.nvaccelfb 4; sleep 2
+  # the fixed 2 s that stood here is gone: await_link_controls below polls (bounded, 60 s) for the same condition
+  sysctl_w debug.nvaccelfb 4
   await_link_controls
   link_on
   sysctl_w debug.nvaccel_iop 1

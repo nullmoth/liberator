@@ -6,8 +6,8 @@
  * The kernel accepts the auxiliary collection ONLY in that first request of a boot: OSKext::loadFileSetKexts
  * (27.2 KDK 0xffffff8000989540) gates the AuxKCName branch on a flag that is cleared once the pageable collection
  * has been loaded, logs "KextLog: Ignoring AuxKC load from %s" and returns kOSKextReturnUnsupported (0xdc008009)
- * for any later request (measured on the box 11-06: a separate aux-only request returned exactly 0xdc008009).
- * Measured on the box 11-06 with the GPU up: "Loading FileSet KC(s)" -> "Loading Pageable KC from file
+ * for any later request (measured on the box: a separate aux-only request returned exactly 0xdc008009).
+ * Measured on the box with the GPU up: "Loading FileSet KC(s)" -> "Loading Pageable KC from file
  * …SystemKernelExtensions.kc" and never "Loading Aux KC from file …", so every kext in
  * /Library/KernelCollections/AuxiliaryKernelExtensions.kc stayed unloaded.
  *
@@ -65,7 +65,7 @@ static int __attribute__((unused)) kreq_aux_present(void)
 
 /* MissingAuxKCBundles — the kernel's own definition (xnu kext_request_keys.h): "kexts which have been removed from
  * disk, but still exist in the AuxKC"; OSKext::isLoadable refuses to match any ID on that list. An Intel
- * kernelmanagerd lists an ID only when its bundle is gone from /Library/Extensions. Measured 11-06 on the box: the
+ * kernelmanagerd lists an ID only when its bundle is gone from /Library/Extensions. Measured on the box: the
  * interpreted Apple-silicon kernelmanagerd sends this request (the string is in its 27.2 binary) and the four aux
  * NVIDIA kexts never auto-loaded, although their bundles are on disk and a direct LoadFromKC loaded each one. So an
  * ID whose bundle IS on disk is dropped from the list; an ID whose bundle is really gone stays listed. */
@@ -104,7 +104,7 @@ static char *kreq_filter_missing(const char *req, size_t len, kreq_on_disk_fn on
     return o;
 }
 
-/* EXPLICIT-LOAD KEXTS IN THE AUXILIARY COLLECTION (rev-auxmatch 11-06).
+/* EXPLICIT-LOAD KEXTS IN THE AUXILIARY COLLECTION (rev-auxmatch).
  * WHY: the aux collection loads (dmesg "Loading Aux KC from file", kern.auxiliaryfilesetuuid 6A2F45EA…) yet none
  * of its four kexts ever loads by matching, and the kernel log shows no attempt. Cause, read from the collection
  * and the 27.2 kernel, not guessed:
@@ -117,7 +117,7 @@ static char *kreq_filter_missing(const char *req, size_t len, kreq_on_disk_fn on
  *    sends nothing of ours to the IOCatalogue: nothing can match, so nothing is ever asked to load.
  *  - A "LoadFromKC" request goes OSKext::loadKextFromKC -> load() -> sendPersonalitiesToCatalog(true), which
  *    copies the kext's own personalities with no explicit-load filter: that is why a direct LoadFromKC loaded
- *    each kext and it then matched at once (measured on the box 11-06).
+ *    each kext and it then matched at once (measured on the box).
  * WHAT: the explicit load is the kernel's documented contract for such a kext, and "LoadFromKC" is the request
  * `kmutil load -b <id>` makes kernelmanagerd send. Right after the first loadfilesetkc (the one we add AuxKCName
  * to) succeeds, send one LoadFromKC per aux kext that carries OSBundleRequireExplicitLoad=true, read from the
@@ -219,7 +219,7 @@ static int kreq_should_load_explicit(int added_aux, kern_return_t kr, int have_o
 }
 
 /* Pure: is `id` one whole line of `list`? The bring-up skip list holds kexts that must stay unloaded for now
- * (11-06: NVAccel panics a restart until the getVRAMRange window fix is proven on a boot). Whole-line match only,
+ * (NVAccel panics a restart until the getVRAMRange window fix is proven on a boot). Whole-line match only,
  * so "com.nullmoth.NVRMFB" never skips "com.nullmoth.NVRMFBx" or the reverse. */
 static int kreq_id_skipped(const char *list, const char *id)
 {

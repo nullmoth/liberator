@@ -297,6 +297,26 @@
   "dir": "laydown",
   "installer": "lay-down-27.sh"
  },
+ "may_27": [
+  "VoodooPS2Controller.kext",
+  "VoodooI2C.kext",
+  "VoodooI2CHID.kext",
+  "VoodooI2CELAN.kext",
+  "VoodooI2CSynaptics.kext",
+  "VoodooI2CFTE.kext",
+  "VoodooI2CAtmelMXT.kext",
+  "NVMeFix.kext",
+  "AppleALC.kext",
+  "AppleALCU.kext",
+  "itlwm.kext",
+  "IntelBluetoothFirmware.kext",
+  "IntelBTPatcher.kext",
+  "BlueToolFixup.kext",
+  "BrcmPatchRAM2.kext",
+  "BrcmPatchRAM3.kext",
+  "BrcmFirmwareData.kext",
+  "AMDRyzenCPUPowerManagement.kext"
+ ],
  "only": {
   "macpro6": [
    "a2x_pcibus=0x10010fe",

@@ -122,7 +122,7 @@ with tempfile.TemporaryDirectory() as t:
 mainsrc = (root / 'Sources/main.swift').read_text()
 unpack = mainsrc.index('ditto", ["-x", "-k", zip.path')
 check('the update is verified against the release key before it is unpacked',
-      'ReleaseSignature.verifyBound(data: zipData, product: "1401-mac"' in mainsrc
+      'ReleaseSignature.verifyBound(data: zipData, product: "liberator-mac"' in mainsrc
       and mainsrc.index('ReleaseSignature.verifyBound(data: zipData') < unpack)
 
 # The signature binds product, version, and bytes. The probe signs with a throwaway key through the same message builder.

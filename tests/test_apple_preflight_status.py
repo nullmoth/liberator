@@ -1,7 +1,7 @@
 """Apple recovery download: the statuses Apple's servers actually answered, and proving Apple will serve the
 download before the stick is erased. No network.
 
-WHY THESE EXIST, measured 2026-11-02 over the raw write logs users sent on 10-31..11-02 (780 write logs):
+WHY THESE EXIST, measured over the raw write logs users sent (780 write logs):
 
   HTTP 406 from oscdn    328 logs    323 of them AFTER the stick was already erased
   HTTP 405 from osrecovery 11 logs
@@ -11,7 +11,7 @@ WHY THESE EXIST, measured 2026-11-02 over the raw write logs users sent on 10-31
   HTTP 400                  2 logs
   HTTP 408                  1 log
 
-333 of the 339 406/405 stops fell inside ONE UTC hour (2026-11-01 09:00-09:59), across six app versions
+333 of the 339 406/405 stops fell inside ONE UTC hour (09:00-09:59), across six app versions
 back to 1.10.0, with zero in the other 61 hours of the window: Apple's side, for an hour. 406, 405, 408
 and 429 were all outside _transient, so each got one request, no back-off, no reroute and no advice.
 """
@@ -21,6 +21,7 @@ import io
 import os
 import tempfile
 import unittest
+from pathlib import Path
 import urllib.error
 from unittest.mock import patch
 
@@ -272,7 +273,7 @@ class RangeRefusedForever(unittest.TestCase):
 
 
 class GaveUpAfterResumes(unittest.TestCase):
-    """Measured 11-02 over the 100 resume give-ups in the raw write logs of 10-31..11-02:
+    """Measured over the 100 resume give-ups in the raw write logs:
 
       stalled-in-a-row at give-up      20 on ALL 100 (the RESUMES_WINDOWED cap)
       total resumes at give-up         20 on 87, then 21..60
@@ -315,6 +316,16 @@ class GaveUpAfterResumes(unittest.TestCase):
         self.assertIn("was erased and is not a working installer", m)
         self.assertIn("Nothing else on this PC was changed", m)
 
+    def test_it_names_the_route_that_needs_no_download_here(self):
+        # 105 uploads stopped here; the Windows app has a button for an image fetched elsewhere, and the stop must name it
+        # exactly as the button reads (windows/App/MainForm.cs) and come after the network routes
+        m = self.message()
+        self.assertIn('"Use a macOS recovery image I downloaded"', m)
+        self.assertIn("BaseSystem.dmg and BaseSystem.chunklist", m)
+        self.assertLess(m.index("wait an hour"), m.index("recovery image I downloaded"))
+        form = (Path(__file__).resolve().parents[1] / "windows/App/MainForm.cs").read_text(encoding="utf-8")
+        self.assertIn('"Use a macOS recovery image I downloaded (', form)
+
     def test_NEGATIVE_CONTROL_the_thresholds_were_not_quietly_loosened(self):
         # All 100 give-ups stopped at 20, but all 100 are FAILURES and so cannot show how often 20 would
         # have recovered; the code's own history records a write that reached 8 MiB after 19 resumes.
@@ -350,7 +361,7 @@ class GaveUpAfterResumes(unittest.TestCase):
 
     def test_the_server_that_answered_a_working_connection_is_recorded(self):
         # No log, failed or successful, had ever recorded who answers a download that works - which is
-        # exactly why nginx-vs-Apple cannot be settled from the 10-31..11-02 logs.
+        # exactly why nginx-vs-Apple cannot be settled from the logs.
         r = Stream(IMAGE)
         r.headers["Server"] = "nginx"
         r.headers["Via"] = "1.1 something"

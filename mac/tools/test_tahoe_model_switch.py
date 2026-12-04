@@ -1,7 +1,7 @@
 """Tahoe preparation moves a desktop to MacPro7,1 in every PlatformInfo section that names the model.
 
 1.14.1 changed PlatformInfo.Generic alone. With PlatformInfo.Automatic off macOS reads the SMBIOS/DataHub sections, so the
-Mac stayed iMacPro1,1 and the macOS 26 installer still refused it (chat 10-12). Those sections also carry the board ID.
+Mac stayed iMacPro1,1 and the macOS 26 installer still refused it (chat). Those sections also carry the board ID.
 """
 import pathlib
 import plistlib

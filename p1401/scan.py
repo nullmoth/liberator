@@ -25,7 +25,7 @@ tls.install()   # downloads verify against the OS certificate store + certifi
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SNIFFER = os.path.join(REPO, "upstream", "Hardware-Sniffer")
 # ACPICA R2024_12_12 acpidump.exe, same URL the Sniffer uses. GitHub has no digest for this asset, so the hash is
-# from our own download (2026-09-24); the size matches the API's. ACPICA is Intel's, dual BSD/GPL.
+# from our own download; the size matches the API's. ACPICA is Intel's, dual BSD/GPL.
 ACPIDUMP = {"url": "https://github.com/acpica/acpica/releases/download/R2024_12_12/acpidump.exe",
             "sha256": "9f54227f9f7dccbf1fbc652f05d342e7525d5de0861905bfef05254064a07fd4", "size": 148480}
 CACHE = os.path.join(os.path.expanduser("~"), ".cache", "1401")
@@ -214,7 +214,7 @@ def windows_tables(acpi):
 def windows_dsdt(acpi):
     """Read the DSDT straight from Windows and write ACPI/DSDT.aml. Returns a note for the log.
 
-    10-07: a user's scan dumped 44 tables and no DSDT. Windows lists the tables the XSDT points to, but the DSDT hangs
+    a user's scan dumped 44 tables and no DSDT. Windows lists the tables the XSDT points to, but the DSDT hangs
     off the FADT instead, so acpidump fetches it on a separate path that can come back empty. GetSystemFirmwareTable
     hands the DSDT out directly: provider 'ACPI', table id 'DSDT' passed byte-reversed as the API documents."""
     import ctypes  # noqa: PLC0415 - Windows only

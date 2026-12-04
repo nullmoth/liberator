@@ -165,6 +165,16 @@ report_failed_start() {  # reads the marker of the earlier start
     echo "== window server output: driver and assertion lines"
     lines_since "$VARLOG/nullmoth-ws-stderr.log" "${perr:-0}" | grep -a -E 'nvrm:|nvk|Assertion failed|FATAL|a2x-stop: (signal|program)' | tail -n 80
     echo "== kernel collection loader"; tail -n 40 "$VARLOG/auxkcload.log" 2>/dev/null
+    # The records of programs the engine stopped, which the summary only counts: which program, which signal, where.
+    # Without them a start that reached loginwindow and then went white could not be told apart from any other.
+    echo "== interpreter stop records (newest 6)"
+    ls -t /private/var/tmp/a2x-reports 2>/dev/null | grep '\.log$' | head -n 6 | while IFS= read -r r; do
+      echo "-- $r"; grep -a -E 'a2x-stop: (build|program|signal|frame|reason)|^\[host\] (SIG|FATAL)|FATAL' "/private/var/tmp/a2x-reports/$r" 2>/dev/null | head -n 14
+    done
+    echo "== crash reports since that start"
+    for d in /Library/Logs/DiagnosticReports /Users/*/Library/Logs/DiagnosticReports; do
+      find "$d" -maxdepth 1 -type f -newermt "@${psec:-0}" \( -name '*.ips' -o -name '*.panic' \) 2>/dev/null
+    done | sed 's#.*/##' | sort | head -n 30
   } | tr -d '\000' | redact > "$out/start-failed-logs.txt"
   local notes="macOS 27 start did not reach the desktop; Liberator kit ${P_KIT:-unknown}"
   queue_add "$out/start-failed.txt" start-failed.txt "$notes"; queue_add "$out/start-failed.json" start-failed.json "$notes"

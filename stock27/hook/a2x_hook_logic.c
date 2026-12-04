@@ -1,4 +1,5 @@
-/* * a2x_hook_logic.c - turn a refused arm64 exec into the kernel's own
+/*
+ * a2x_hook_logic.c - turn a refused arm64 exec into the kernel's own
  * interpreter exec, pointed at the host.
  *
  *  UNTESTED ON A MACHINE. The selftest at the bottom is the only part of
@@ -59,7 +60,7 @@
 
 #include "a2x_hook_logic.h"
 
-volatile int a2x_hook_enabled = 0;      /* off until a sysctl says otherwise */
+volatile int a2x_hook_enabled = 0;      /*  off until a sysctl says otherwise */
 struct a2x_hook_stats a2x_hook_stats;
 
 /* Field accessors. Deliberately ugly so every access names its offset. */
@@ -94,7 +95,8 @@ a2x_strlen(const char *s)
 	return (unsigned long)(p - s);
 }
 
-/* * a2x_save_path - the body of exec_save_path() (kern_exec.c:513) for a
+/*
+ * a2x_save_path - the body of exec_save_path() (kern_exec.c:513) for a
  * kernel-space path, inlined here because that function is static and this
  * code cannot call it.
  *
@@ -118,7 +120,7 @@ a2x_save_path(void *imgp, const char *path)
 	unsigned long plen = a2x_strlen(path) + 1;      /* + NUL, as copystr */
 	unsigned long total = A2X_EXECUTABLE_KEY_LEN + plen;
 
-	/* ip_strings comes out of a cache; the original obliterates the old
+	/*  ip_strings comes out of a cache; the original obliterates the old
 	 * path first (kern_exec.c:521) or a longer previous path's tail
 	 * survives after ours. */
 	a2x_memset0(strings, A2X_EXECUTABLE_KEY_LEN + 1024 /* MAXPATHLEN */);
@@ -157,7 +159,7 @@ a2x_exec_decide(void *imgp)
 		return A2X_NOT_OURS;
 	}
 
-	/* Never redirect a redirect. exec_shell_imgact() guards itself the
+	/*  Never redirect a redirect. exec_shell_imgact() guards itself the
 	 * same way (kern_exec.c:616). Without this, a host that somehow graded
 	 * 0 itself would loop until EAI_ITERLIMIT and report EBADEXEC. */
 	if (IPI32(imgp, A2X_IP_FLAGS) & A2X_IMGPF_INTERPRET) {
@@ -165,7 +167,8 @@ a2x_exec_decide(void *imgp)
 		return A2X_NOT_OURS;
 	}
 
-	/* *  The guest path we hand the host is imgp->ip_user_fname, the path as
+	/*
+	 *  The guest path we hand the host is imgp->ip_user_fname, the path as
 	 * the caller passed it to execve/posix_spawn - that is what
 	 * exec_extract_strings() inserts as the interpreter's first argument.
 	 * If there is no such path (a spawn that only had a descriptor) we have
@@ -183,7 +186,7 @@ a2x_exec_decide(void *imgp)
 		return A2X_NOT_OURS;
 	}
 
-	/* ip_vdata already holds the first page of the image - and for a fat
+	/*  ip_vdata already holds the first page of the image - and for a fat
 	 * file, exec_fat_imgact() re-read it at the chosen slice's offset
 	 * (kern_exec.c:849). So the header below is the real header either way
 	 * and this costs no I/O. */
@@ -191,7 +194,7 @@ a2x_exec_decide(void *imgp)
 	cputype  = *(const int32_t  *)(const void *)(vdata + 4);
 	filetype = *(const uint32_t *)(const void *)(vdata + 12);
 
-	/* 64-bit, host-endian, MH_EXECUTE only. A byte-swapped header
+	/*  64-bit, host-endian, MH_EXECUTE only. A byte-swapped header
 	 * (MH_CIGAM_64) is refused by exec_mach_imgact with EBADARCH before the
 	 * grade gate and must stay refused; a dylib or bundle is not something
 	 * the host can be given as argv[1]. */
@@ -204,7 +207,7 @@ a2x_exec_decide(void *imgp)
 		return A2X_NOT_OURS;
 	}
 
-	/* CPU_TYPE_ARM64 only. arm64_32 and 32-bit arm are different
+	/*  CPU_TYPE_ARM64 only. arm64_32 and 32-bit arm are different
 	 * instruction sets and the host does not interpret them; claiming them
 	 * would turn a clean EBADARCH into a confusing host failure. arm64e
 	 * shares CPU_TYPE_ARM64 and is accepted here - whether the host can
@@ -240,7 +243,8 @@ a2x_exec_decide(void *imgp)
 	a2x_reset_save_path(imgp);
 	a2x_save_path(imgp, host);
 
-	/* *  THE TRAP THAT WOULD HAVE LOOKED LIKE "THE HOOK DOES NOTHING".
+	/*
+	 *  THE TRAP THAT WOULD HAVE LOOKED LIKE "THE HOOK DOES NOTHING".
 	 * exec_mach_imgact() set imgp->ip_origcputype to the arm64 header's
 	 * cputype on this pass (kern_exec.c:1371). On the NEXT pass - the host -
 	 * the very first thing it does with a non-zero ip_origcputype is
@@ -259,13 +263,76 @@ a2x_exec_decide(void *imgp)
 	IPU64(imgp, A2X_IP_ARCH_OFFSET) = 0;
 	IPU64(imgp, A2X_IP_ARCH_SIZE) = 0;
 
+	a2x_claim_note(imgp);
 	a2x_hook_stats.claimed++;
 	return A2X_CLAIMED;
 }
 
+/* ------------------------------------------------------------ claim table */
+struct a2x_bind_slot {
+	volatile uint32_t seq;          /* odd while a writer is inside */
+	int32_t           pid;          /* 0 = empty: pid 0 never execs through the hook */
+	const void       *vp;
+	uint32_t          vid;
+};
+static struct a2x_bind_slot a2x_bind_tab[A2X_BIND_SLOTS];
+
+int
+a2x_bind_note(int pid, const void *vp, uint32_t vid)
+{
+	struct a2x_bind_slot *b = &a2x_bind_tab[(uint32_t)pid % A2X_BIND_SLOTS];
+	uint32_t s = b->seq;
+
+	if (pid <= 0 || vp == 0 || (s & 1) || !__sync_bool_compare_and_swap(&b->seq, s, s + 1)) {
+		return 0;
+	}
+	b->pid = pid;
+	b->vp = vp;
+	b->vid = vid;
+	(void)__sync_fetch_and_add(&b->seq, 1);
+	return 1;
+}
+
+int
+a2x_bind_match(int pid, const void *vp, uint32_t vid, int consume)
+{
+	struct a2x_bind_slot *b = &a2x_bind_tab[(uint32_t)pid % A2X_BIND_SLOTS];
+
+	for (int tries = 0; tries < 8; tries++) {
+		uint32_t s = b->seq;
+		if (s & 1) {
+			continue;
+		}
+		int32_t rpid = b->pid;
+		const void *rvp = b->vp;
+		uint32_t rvid = b->vid;
+		if (b->seq != s) {
+			continue;               /* a writer came through: read again */
+		}
+		if (pid <= 0 || rpid != pid) {
+			return A2X_BIND_NO_CLAIM;
+		}
+		if (rvp != vp || rvid != vid) {
+			return A2X_BIND_OTHER_FILE;
+		}
+		if (consume) {
+			if (!__sync_bool_compare_and_swap(&b->seq, s, s + 1)) {
+				continue;       /* changed under us: judge the new contents */
+			}
+			b->pid = 0;
+			b->vp = 0;
+			b->vid = 0;
+			(void)__sync_fetch_and_add(&b->seq, 1);
+		}
+		return A2X_BIND_OK;
+	}
+	return A2X_BIND_BUSY;
+}
+
 /* ===================================================================== */
 #ifdef A2X_SELFTEST
-/* * Build (on a machine with a compiler - NOT run by anything in this
+/*
+ * Build (on a machine with a compiler - NOT run by anything in this
  * directory):
  *   cc -DA2X_SELFTEST -Wall -Wextra -o a2x_logic_selftest a2x_hook_logic.c
  *   ./a2x_logic_selftest --selftest
@@ -288,6 +355,15 @@ arm(const char *name, int ok)
 		fails++;
 	}
 	printf("%s %s\n", ok ? "ok  " : "FAIL", name);
+}
+
+/* The kernel side is not in this build: count the calls and note a fixed claim so the arms can see both. */
+static int a2x_selftest_notes;
+void
+a2x_claim_note(void *imgp)
+{
+	(void)imgp;
+	a2x_selftest_notes++;
 }
 
 struct fake {
@@ -367,7 +443,7 @@ main(int argc, char **argv)
 	r = a2x_exec_decide(f->imgp);
 	arm("X3 a widget extension goes to the launcher",
 	    r == A2X_CLAIMED && strcmp(IPFIELD(f->imgp, A2X_IP_INTERP_BUFFER), A2X_LAUNCH_PATH) == 0);
-	/* the trap: without these the host pass returns EBADARCH */
+	/*  the trap: without these the host pass returns EBADARCH */
 	arm("A9 ip_origcputype is zeroed, or the host pass returns EBADARCH",
 	    IPI32(f->imgp, A2X_IP_ORIGCPUTYPE) == 0 &&
 	    IPI32(f->imgp, A2X_IP_ORIGCPUSUBTYPE) == 0);
@@ -453,7 +529,7 @@ main(int argc, char **argv)
 	    a2x_exec_decide(f->imgp) == A2X_CLAIMED);
 	free(f);
 
-	/* Every call must land in exactly one counter. A path that returns
+	/*  Every call must land in exactly one counter. A path that returns
 	 * without counting is a path nobody can see from a sysctl, and the
 	 * negative arms in TEST.md are all read off these counters. */
 	arm("S1 every call is accounted for in exactly one counter",
@@ -463,6 +539,37 @@ main(int argc, char **argv)
 	    a2x_hook_stats.already + a2x_hook_stats.disabled);
 	arm("S2 the 17 decide() calls above were all seen",
 	    a2x_hook_stats.seen == 17);
+
+	/* The claim table. Every refusal arm must fire: B1 proves a match is possible at all. */
+	{
+		static int fileA, fileB;        /* two distinct addresses stand in for two vnodes */
+		arm("B0 each claimed exec above told the kernel side once, and no refused one did",
+		    (uint64_t)a2x_selftest_notes == a2x_hook_stats.claimed && a2x_selftest_notes > 0);
+		arm("B1 a process the hook started may adopt the file it was started with",
+		    a2x_bind_note(500, &fileA, 7) == 1 && a2x_bind_match(500, &fileA, 7, 0) == A2X_BIND_OK);
+		arm("B2 a process with no claim is refused",
+		    a2x_bind_match(501, &fileA, 7, 1) == A2X_BIND_NO_CLAIM);
+		arm("B3 naming another file than the one started is refused",
+		    a2x_bind_match(500, &fileB, 7, 1) == A2X_BIND_OTHER_FILE);
+		arm("B4 the same vnode address after it was recycled for another file is refused",
+		    a2x_bind_match(500, &fileA, 8, 1) == A2X_BIND_OTHER_FILE);
+		arm("B5 refusals above did not use the claim up: the right file still adopts, once",
+		    a2x_bind_match(500, &fileA, 7, 1) == A2X_BIND_OK);
+		arm("B6 a claim adopts once: the second try has no claim",
+		    a2x_bind_match(500, &fileA, 7, 1) == A2X_BIND_NO_CLAIM);
+		arm("B7 a later claim in the same slot replaces the earlier one, and the earlier process is "
+		    "refused rather than given the newer file",
+		    a2x_bind_note(600, &fileA, 1) == 1 && a2x_bind_note(600 + A2X_BIND_SLOTS, &fileB, 2) == 1 &&
+		    a2x_bind_match(600, &fileB, 2, 1) == A2X_BIND_NO_CLAIM &&
+		    a2x_bind_match(600 + A2X_BIND_SLOTS, &fileB, 2, 1) == A2X_BIND_OK);
+		arm("B8 pid 0, a negative pid and a null file are never noted",
+		    a2x_bind_note(0, &fileA, 1) == 0 && a2x_bind_note(-5, &fileA, 1) == 0 &&
+		    a2x_bind_note(700, 0, 1) == 0 && a2x_bind_match(0, 0, 0, 0) == A2X_BIND_NO_CLAIM);
+		arm("B9 a second exec by the same process replaces its own claim (the service a launcher execs)",
+		    a2x_bind_note(800, &fileA, 3) == 1 && a2x_bind_note(800, &fileB, 4) == 1 &&
+		    a2x_bind_match(800, &fileA, 3, 1) == A2X_BIND_OTHER_FILE &&
+		    a2x_bind_match(800, &fileB, 4, 1) == A2X_BIND_OK);
+	}
 
 	printf("\n%d arms, %d failed\n", arms, fails);
 	printf("seen=%llu claimed=%llu not_mach=%llu not_arm64=%llu "

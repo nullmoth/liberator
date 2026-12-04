@@ -1,4 +1,5 @@
-/* * a2x_hook_logic.h - the OS-level exec redirect decision, with no kernel
+/*
+ * a2x_hook_logic.h - the OS-level exec redirect decision, with no kernel
  * knowledge in it.
  *
  *  UNTESTED. Nothing in this directory has been built, loaded or run.
@@ -34,7 +35,7 @@
 
 #include <stdint.h>
 
-/* Offsets into struct image_params, x86_64 LP64. */
+/*  Offsets into struct image_params, x86_64 LP64. */
 #define A2X_IP_USER_FNAME       0x00    /* user_addr_t  */
 #define A2X_IP_SEG              0x18    /* int          */
 #define A2X_IP_ORIGCPUTYPE      0x38    /* cpu_type_t   */
@@ -54,7 +55,8 @@
 #define A2X_IMG_SHSIZE          512
 #define A2X_IMGPF_INTERPRET     0x00000001
 
-/* *  EXECUTABLE_KEY is kern_exec.c:476 - "executable_path=". exec_save_path()
+/*
+ *  EXECUTABLE_KEY is kern_exec.c:476 - "executable_path=". exec_save_path()
  * writes the key at imgp->ip_strings and the path at
  * ip_strings + strlen(key), and hands *that* address back to
  * exec_activate_image as `excpath`. The -3 relookup does
@@ -81,7 +83,8 @@
 #define A2X_CPU_TYPE_ARM        0x0000000c
 #define A2X_CPU_TYPE_X86_64     0x01000007
 
-/* * The host that does the interpreting.  ONE fixed x86_64 binary for every
+/*
+ * The host that does the interpreting.  ONE fixed x86_64 binary for every
  * app; this string is the whole "registration" the OS needs.
  *
  *  IT MUST BE A THIN x86_64 MACH-O, NOT A FAT ONE. Measured reason:
@@ -93,7 +96,8 @@
  * guest covers.
  */
 #define A2X_HOST_PATH           "/usr/libexec/a2x/a2xhost"
-/* * Two entry programs. xpcproxy is handed to the interpreter itself, which runs it without a second exec so the
+/*
+ * Two entry programs. xpcproxy is handed to the interpreter itself, which runs it without a second exec so the
  * service keeps the identity launchd gave it. Every other program is handed to the small launcher, which execs
  * the right interpreter within a millisecond: a process the system manages (a widget extension) is suspended a
  * few milliseconds after it starts unless it has already been replaced by then, and the interpreter's own
@@ -106,7 +110,8 @@
 #define A2X_NOT_OURS            0       /* leave the kernel's error alone */
 #define A2X_CLAIMED             1       /* imgp rewritten; caller returns -3 */
 
-/* * a2x_exec_decide - called from the patched grade gate with the live imgp.
+/*
+ * a2x_exec_decide - called from the patched grade gate with the live imgp.
  *
  * Returns A2X_CLAIMED after rewriting imgp into the kernel's interpreter
  * form, or A2X_NOT_OURS having touched nothing.
@@ -115,6 +120,29 @@
  * transition. It must not block, allocate, take a lock or touch a vnode.
  */
 int a2x_exec_decide(void *imgp);
+
+/*
+ * The claim table: which file the hook handed to the interpreter for which process. No kernel knowledge in it (a vnode
+ * is an opaque pointer here), so the selftest runs it in userspace.
+ *
+ * One slot per pid modulo the table size; a newer claim for a slot replaces the older one. Writers and readers never
+ * block: a slot is guarded by a sequence word (odd = being written), and a writer that finds the slot busy drops its
+ * note, which costs that one process its adoption and nothing else.
+ */
+#define A2X_BIND_SLOTS          8192    /* chosen here: two unadopted claims collide only 8192 pids apart; 192 KB */
+
+#define A2X_BIND_OK             0
+#define A2X_BIND_BUSY           1       /* slot was being written on every try */
+#define A2X_BIND_NO_CLAIM       2       /* the hook noted nothing for this pid */
+#define A2X_BIND_OTHER_FILE     3       /* the hook noted a different file (or the vnode was recycled since) */
+#define A2X_BIND_NAME           4       /* the kernel's process name is not the file's name */
+
+/* Note a claim. Returns 1 when noted, 0 when dropped. Safe in the exec path: no lock, no allocation, no blocking. */
+int a2x_bind_note(int pid, const void *vp, uint32_t vid);
+/* Does the note for pid name (vp, vid)? consume != 0 removes it on a match, so one claim adopts once. */
+int a2x_bind_match(int pid, const void *vp, uint32_t vid, int consume);
+/* The kernel side of the claim (a2x_adopt.c): reads the file and the process out of imgp and calls a2x_bind_note. */
+void a2x_claim_note(void *imgp);
 
 /* The kill switch the kext's sysctl drives. 0 = claim nothing. */
 extern volatile int a2x_hook_enabled;

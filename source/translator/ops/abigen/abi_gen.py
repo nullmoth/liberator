@@ -3,7 +3,7 @@
 
  WHY THIS EXISTS. sigdb is built from headers; anything it cannot classify it writes as `x`, and an import
    with any `x` falls to the GENERIC native adapter, which is correct ONLY for scalar arguments and an x0/v0
-   return. A struct by value is then passed or returned as garbage. Measured 10-20 across the seven translated
+   return. A struct by value is then passed or returned as garbage. Measured across the seven translated
    macOS 27 GUI binaries: 116 distinct imports in that state. One of them, CGRectGetWidth, is why the Dock read
    a screen with a correct origin and NO SIZE, aborted, and held the whole desktop at the login window.
 

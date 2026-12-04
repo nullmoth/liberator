@@ -1,5 +1,5 @@
 """AMD GPU family classification: every device ID below is a real card, and most are device IDs seen in the field
-uploads (support-cycle, 2026-10-14). The decision per family is what 1401 tells the user they will get. A card macOS
+uploads (support-cycle). The decision per family is what 1401 tells the user they will get. A card macOS
 drives natively must never be called basic display; a card with no Apple driver (RDNA 3/4, RDNA iGPUs) must never be
 called full acceleration. The negative controls prove a non-AMD GPU and an unknown AMD ID are handled, not misread."""
 import unittest

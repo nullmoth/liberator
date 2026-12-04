@@ -1,4 +1,5 @@
-/* * a2x_hook_kext.c - the one install that makes every arm64 binary on an
+/*
+ * a2x_hook_kext.c - the one install that makes every arm64 binary on an
  * Intel macOS 27 box reach the host, with no per-app anything.
  *
  *  UNTESTED. This has never been compiled, signed, staged or loaded. Every
@@ -32,7 +33,7 @@
  * after the redirect the process image is a2xhost, so the process's code
  * identity, entitlements and sandbox container are a2xhost's and NOT the
  * app's. Already measured in this project: of five Apple system apps given
- * x86_64 executables on 10-21, the two that died were the two with
+ * x86_64 executables, the two that died were the two with
  * com.apple.security.app-sandbox. The kernel route does not fix that, it
  * inherits it.
  */
@@ -42,7 +43,7 @@
 #include <sys/param.h>
 #include <sys/sysctl.h>
 #include <sys/vnode.h>          /* vn_rdwr - the slide anchor */
-#include <sys/imgact.h>         /* struct image_params, a public KPI header */
+#include <sys/imgact.h>         /*  struct image_params, a public KPI header */
 #include <libkern/libkern.h>
 #include <kern/thread_call.h>
 #include <kern/clock.h>
@@ -52,7 +53,8 @@
 #include "a2x_hook_logic.h"
 #include "a2x_hook_sites.h"
 
-/* *  THE OFFSETS IN a2x_hook_logic.h ARE CHECKED HERE, AT BUILD TIME,
+/*
+ *  THE OFFSETS IN a2x_hook_logic.h ARE CHECKED HERE, AT BUILD TIME,
  * AGAINST THE REAL SDK HEADER. The logic file uses raw offsets so it can be
  * tested in userspace; this is what stops those offsets from silently drifting
  * away from the struct the kernel actually compiled. A header change breaks
@@ -91,7 +93,7 @@ extern uintptr_t __stack_chk_guard;
 static uint64_t a2x_slide;              /* runtime - on-disk, kernel __text */
 static int      a2x_verified;           /* bytes matched; safe to arm */
 static int      a2x_armed;              /* branch is retargeted right now */
-/* fat path (11-03): the trampoline grades an arm64e slice only while this is 1; set with a2x_armed. */
+/*  fat path: the trampoline grades an arm64e slice only while this is 1; set with a2x_armed. */
 int             a2x_fat_gate;
 uint64_t        a2x_fat_graded_count;
 static int      a2x_fat_installed;
@@ -111,7 +113,8 @@ a2x_rt(uint64_t vmaddr)
 
 /* ------------------------------------------------------- text writing */
 
-/* *  Kernel __text is mapped read-only. On x86-64 a supervisor write to a
+/*
+ *  Kernel __text is mapped read-only. On x86-64 a supervisor write to a
  * read-only page is permitted while CR0.WP is clear, which is the only
  * mechanism available to a kext here - there is no exported interface for
  * remapping kernel text. Interrupts are off across the window so this CPU
@@ -155,7 +158,7 @@ a2x_write_disp32(volatile uint32_t *dst, uint32_t val)
 	__asm__ volatile ("movq %%cr0, %0" : "=r" (cr0));
 	__asm__ volatile ("movq %0, %%cr0" :: "r" (cr0 & ~(uint64_t)0x10000) : "memory");
 
-	*dst = val;             /* aligned, single store, atomic on x86-64 */
+	*dst = val;             /*  aligned, single store, atomic on x86-64 */
 	__asm__ volatile ("mfence" ::: "memory");
 
 	__asm__ volatile ("movq %0, %%cr0" :: "r" (cr0) : "memory");
@@ -208,7 +211,7 @@ a2x_verify(void)
 
 		for (size_t i = 0; i < checks[c].len; i++) {
 			if (got[i] != checks[c].want[i]) {
-				/* Fail loud and name the byte. A mismatch means
+				/*  Fail loud and name the byte. A mismatch means
 				 * this is not the kernel the sites were measured
 				 * from, and arming would retarget a branch into
 				 * the middle of an unknown instruction. */
@@ -240,7 +243,8 @@ a2x_verify(void)
 		A2X_LOG("verified resume epilogue and resolved stack cookie");
 	}
 
-	/* * Cross-check the branch we are about to retarget actually goes
+	/*
+	 * Cross-check the branch we are about to retarget actually goes
 	 * where the site table says it does. If the displacement means
 	 * something else, the register facts the trampoline relies on are not
 	 * this kernel's facts either.
@@ -284,12 +288,12 @@ a2x_arm(void)
 		return EPERM;
 	}
 
-	/* Step 1: tell the trampoline where to go back to. It jumps through
+	/*  Step 1: tell the trampoline where to go back to. It jumps through
 	 * these slots, so they must be non-zero BEFORE anything can reach it. */
 	a2x_resume_ok = (uint64_t)(uintptr_t)a2x_rt(A2X_VMADDR_RESUME_OK);
 	a2x_resume_bad = (uint64_t)(uintptr_t)a2x_rt(A2X_VMADDR_RESUME_BAD);
 
-	/* Step 2: write the far-jump thunk into the dead _grade_binary body.
+	/*  Step 2: write the far-jump thunk into the dead _grade_binary body.
 	 * Safe to write non-atomically because no branch targets it yet. */
 	thunk[0] = 0x50;                        /* pushq %rax */
 	thunk[1] = 0x48; thunk[2] = 0xb8;       /* movabs $tramp, %rax */
@@ -302,7 +306,7 @@ a2x_arm(void)
 	a2x_write_bytes((volatile uint8_t *)a2x_rt(A2X_VMADDR_THUNK),
 	    thunk, sizeof(thunk));
 
-	/* Step 3: retarget the branch. ONE aligned 32-bit store, and the
+	/*  Step 3: retarget the branch. ONE aligned 32-bit store, and the
 	 * instant it lands the hook is live on every CPU. */
 	disp = (int64_t)A2X_VMADDR_THUNK - (int64_t)(A2X_VMADDR_SITE_JNE + 6);
 	if (disp > 0x7fffffffLL || disp < -0x80000000LL) {
@@ -328,14 +332,14 @@ a2x_disarm(const char *why)
 {
 	static const uint8_t thunk[] = A2X_BYTES_THUNK;
 
-	a2x_fat_gate = 0;               /* first: fat arm64e slices stop being chosen */
+	a2x_fat_gate = 0;               /*  first: fat arm64e slices stop being chosen */
 	a2x_split_disarm();
 	if (!a2x_armed) {
 		a2x_hook_enabled = 0;
 		return;
 	}
 
-	/* Reverse order of arming: the branch first, so by the time the
+	/*  Reverse order of arming: the branch first, so by the time the
 	 * thunk bytes change nothing can be entering them. */
 	a2x_write_disp32((volatile uint32_t *)a2x_rt(A2X_VMADDR_SITE_DISP),
 	    A2X_ORIG_DISP);
@@ -350,7 +354,8 @@ a2x_disarm(const char *why)
 
 /* ------------------------------------------------------------ fat path */
 
-/* *  Installed once, at load, right after a2x_verify() passed: the slab and the 11-byte site cannot be written
+/*
+ *  Installed once, at load, right after a2x_verify() passed: the slab and the 11-byte site cannot be written
  * atomically, and at kext load no user exec exists, so nothing can be inside the fat loop. Until a2x_fat_gate is
  * set by arming, the trampoline does exactly what the 11 original bytes did.
  */
@@ -394,7 +399,8 @@ a2x_fat_install(void)
 
 /* ----------------------------------------------------------- dead-man */
 
-/* *  WHY THIS EXISTS: an exec hook that mis-grades can leave a machine
+/*
+ *  WHY THIS EXISTS: an exec hook that mis-grades can leave a machine
  * unable to launch anything at all - including the shell you would repair it
  * from. The guard is deliberately built so that the broken state cannot feed
  * it: disarming happens unless userspace keeps saying "I am still able to run
@@ -413,7 +419,7 @@ a2x_deadman_arm(void)
 	uint64_t deadline;
 
 	if (a2x_deadman_call == NULL) {
-		return;         /* allocation failed at load; see a2x_start */
+		return;         /*  allocation failed at load; see a2x_start */
 	}
 	clock_interval_to_deadline(a2x_deadman_secs, NSEC_PER_SEC, &deadline);
 	thread_call_enter_delayed(a2x_deadman_call, deadline);
@@ -452,12 +458,12 @@ a2x_sysctl_keepalive(struct sysctl_oid *oidp __unused, void *arg1 __unused,
 		return error;
 	}
 	if (a2x_armed) {
-		a2x_deadman_arm();      /* re-arm; this is the heartbeat */
+		a2x_deadman_arm();      /*  re-arm; this is the heartbeat */
 	}
 	return 0;
 }
 
-/* NO CTLFLAG_ANYBODY on either of these. Arming the exec path is a root
+/*  NO CTLFLAG_ANYBODY on either of these. Arming the exec path is a root
  * operation, and a keepalive any process could write would let an unprivileged
  * program hold the dead-man open. */
 SYSCTL_PROC(_a2x, OID_AUTO, exec_hook_enable,
@@ -500,7 +506,8 @@ static struct sysctl_oid *a2x_oids[] = {
 
 /* ---------------------------------------------------------- boot arm */
 
-/* * Arming from a daemon leaves a window: launchd runs its boot tasks (cc_fips_test and others) before any
+/*
+ * Arming from a daemon leaves a window: launchd runs its boot tasks (cc_fips_test and others) before any
  * LaunchDaemon starts, and with Apple's own arm64-only files in place those fail with "Bad CPU type" and
  * launchd panics on purpose. With boot-arg a2xbootarm=1 the hook arms itself as soon as the kernel's
  * code-signing policies are in place.
@@ -556,12 +563,13 @@ a2x_hook_start(kmod_info_t *ki __unused, void *d __unused)
 
 	a2x_deadman_call = thread_call_allocate(a2x_deadman_fire, NULL);
 	if (a2x_deadman_call == NULL) {
-		/* No dead-man means no arming. A guard that cannot run must
+		/*  No dead-man means no arming. A guard that cannot run must
 		 * block, not be skipped. */
 		A2X_LOG("dead-man allocation failed - the hook cannot be armed");
 	}
 
-	/* *  Verification only. NOTHING is patched here, so a machine that
+	/*
+	 *  Verification only. NOTHING is patched here, so a machine that
 	 * boots with this kext loaded boots exactly as it did without it, and a
 	 * reboot is always a complete recovery.
 	 */
@@ -587,7 +595,8 @@ a2x_hook_start(kmod_info_t *ki __unused, void *d __unused)
 kern_return_t
 a2x_hook_stop(kmod_info_t *ki __unused, void *d __unused)
 {
-	/* *  Refuse to unload while armed. Unloading would free the trampoline
+	/*
+	 *  Refuse to unload while armed. Unloading would free the trampoline
 	 * the kernel's own branch is pointing at, and the next arm64 exec
 	 * would jump into freed memory. Disarm first, then unload.
 	 */

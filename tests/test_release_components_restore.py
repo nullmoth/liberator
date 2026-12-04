@@ -1,6 +1,6 @@
 """A boot file that is not the verified release's is written back from the verified zip before the EFI check.
 
-A fresh build (NM-YZZJY5WJ) ended "EFI/OC/OpenCore.efi differs from the verified OpenCore release; rebuild the complete
+A fresh build ended "EFI/OC/OpenCore.efi differs from the verified OpenCore release; rebuild the complete
 EFI" with nothing to say what was there. The restore replaces the file and records its hash, size and whether it looked
 quarantined; a file that still differs after that is being rewritten on the PC, and the message now says what it is."""
 import hashlib

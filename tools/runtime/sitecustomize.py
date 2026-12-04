@@ -1,7 +1,7 @@
 import warnings
 warnings.filterwarnings("ignore", category=SyntaxWarning)
 
-# Report NM-AC6JR3W7: "DLL load failed while importing win32api: The specified procedure could not be found".
+# A report: "DLL load failed while importing win32api: The specified procedure could not be found".
 # Another pywin32 on the PC (a system-wide pywintypes DLL, or one on PATH) was loaded instead of ours. Load ours by
 # full path first: Windows then reuses the module already loaded under that name. The DLL names carry the Python
 # version (pywintypes313.dll), so they are built from the running interpreter, not written in.

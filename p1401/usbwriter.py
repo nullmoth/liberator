@@ -51,7 +51,7 @@ class UsbError(RuntimeError):
 
 
 def _system_tool(*parts):
-    """A Windows tool by its full path under System32. 1.7 log 10-10: "FileNotFoundError: [WinError 2]" starting plain
+    """A Windows tool by its full path under System32. 1.7 log: "FileNotFoundError: [WinError 2]" starting plain
     "powershell" on a PC whose PATH no longer listed it; the tool was there, the lookup was not."""
     root = os.environ.get("SystemRoot") or os.environ.get("windir") or r"C:\Windows"
     # A 32-bit 1401 on 64-bit Windows is redirected from System32 to the 32-bit tools, where the storage WMI provider
@@ -67,7 +67,7 @@ def _system_tool(*parts):
 
 def powershell():
     """Windows PowerShell where Windows keeps it, else any on PATH, else PowerShell 7 (pwsh), which has the same Get-Disk
-    and Format-Volume. 2.5.5 write logs (10-26, five runs on one PC): stripped-down Windows builds remove
+    and Format-Volume. 2.5.5 write logs (five runs on one PC): stripped-down Windows builds remove
     powershell.exe from System32 and the write stopped before it listed a single disk."""
     found = _system_tool("WindowsPowerShell", "v1.0", "powershell.exe")
     if os.path.isfile(found):
@@ -99,7 +99,7 @@ def _ps(script):
         try:
             p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=TIMEOUT)
         except PermissionError:
-            # 2.0.4 write logs (10-16, nine runs on one PC, same stick): PowerShell had just erased the stick, and Windows
+            # 2.0.4 write logs (nine runs on one PC, same stick): PowerShell had just erased the stick, and Windows
             # then refused to START it again ("[WinError 5] Access is denied" in CreateProcess) - security software
             # blocking a script host it had let run a moment before. One retry after a pause, then a STOP that says so
             # instead of a raw PermissionError.
@@ -118,11 +118,11 @@ def _ps(script):
                            "stick through it. Run 'sfc /scannow' in a Command Prompt opened as administrator to restore "
                            "it, restart, then write again") from None
     except subprocess.TimeoutExpired:
-        # 1.15 write log (10-13, a 500 GB hard disk in a USB case): Format-Volume ran past the limit and the raw
+        # 1.15 write log (a 500 GB hard disk in a USB case): Format-Volume ran past the limit and the raw
         # TimeoutExpired, PowerShell command line and all, was the STOP. It is a UsbError the format step can recover from.
         raise UsbError(f"Windows did not finish preparing the stick within {TIMEOUT} s") from None
     if p.returncode != 0:
-        # 1.15 write log (10-14, a "General UDisk"): PowerShell exited non-zero and printed nothing, and the STOP read
+        # 1.15 write log (a "General UDisk"): PowerShell exited non-zero and printed nothing, and the STOP read
         # just "UsbError:". The exit code is the only trace left, so it is named.
         raise UsbError((p.stderr or p.stdout).strip()[-1500:]
                        or f"Windows PowerShell stopped with exit code {p.returncode} (0x{p.returncode & 0xFFFFFFFF:08X}) "
@@ -290,14 +290,14 @@ def eligible(disk, allow_large=False):
     if disk.get("IsSystem"):
         why.append("this disk holds the system partition")
     if disk.get("IsOffline"):
-        # 2.6.5 write logs (6, two sticks, 10-31): the bare "the disk is offline" said neither why nor what to do.
+        # 2.6.5 write logs (6, two sticks): the bare "the disk is offline" said neither why nor what to do.
         # Windows keeps the reason in MSFT_Disk.OfflineReason.
         reason = OFFLINE_REASONS.get(disk.get("OfflineReason"), "")
         why.append("Windows has this stick offline" + (f" ({reason})" if reason else "") + ". Open Disk Management "
                    "(right-click Start), right-click the stick's disk and choose Online, or unplug it and plug it into "
                    "another USB port, then press Write again")
     if disk.get("IsReadOnly"):
-        # 2.6.5/2.6.6 write logs (22, 10-31..11-02): the bare "the disk is read-only (a lock switch, or a
+        # 2.6.5/2.6.6 write logs (22): the bare "the disk is read-only (a lock switch, or a
         # failing stick)" named the two causes and no action, and 15 of the 22 reported it together with
         # "offline" - which is the pair Windows shows for a stick whose controller has gone read-only to
         # protect its remaining cells. That stick will not come back; the lock switch will.
@@ -319,7 +319,7 @@ def _q(s):
 
 def same_stick_ps(disk):
     """PowerShell that sets $same when disk $d is still the stick the user picked. The serial decides, except for USB
-    controllers that report a new serial on every read (10-10: one SMI stick, 7 writes, 7 different serials, every write
+    controllers that report a new serial on every read (one SMI stick, 7 writes, 7 different serials, every write
     refused "not the USB stick you picked"). Then the stick still counts as the same one only when it is the ONLY USB disk
     with that exact size and model, it sits at the picked disk number, and no disk carries the picked serial."""
     n, size = int(disk["Number"]), int(disk["Size"])
@@ -433,7 +433,7 @@ def letters_on(n):
 
 def current_number(disk):
     """The stick's disk number now. Taking a stick offline and online (the write's own retry, release()) can give it a
-    new number: a 1.15 write log (10-13, ADATA USB Flash Drive) then sent diskpart "select disk 3" and got "The disk
+    new number: a 1.15 write log (ADATA USB Flash Drive) then sent diskpart "select disk 3" and got "The disk
     you specified is not valid". Found again by serial; by size and model when the serial does not identify exactly one
     disk (some controllers report a new serial on every read); the number the user picked when neither does."""
     n = int(disk["Number"])
@@ -471,7 +471,7 @@ def _copy_settled(src, dst, root, tries=6, sleep=time.sleep):
             return
         except (shutil.Error, OSError) as error:
             if attempt == tries - 1:
-                # 2.6.5 write logs NM-A7T6904A, NM-667B19WZ: the image was written and read back, then the stick's drive
+                # 2.6.5 write logs: the image was written and read back, then the stick's drive
                 # disappeared for the whole retry window and the stop was a bare "FileNotFoundError: ... 'E:\\'".
                 if getattr(error, "filename", None) == root and not os.path.isdir(root):
                     raise UsbError(f"the stick's drive {root} went away while the EFI was copied, after the macOS image "
@@ -479,7 +479,7 @@ def _copy_settled(src, dst, root, tries=6, sleep=time.sleep):
                                    "back of the PC (not a hub or front panel) and write again; if it happens again, use "
                                    "another stick") from error
                 # shutil.Error carries one (source, destination, reason) per file: the STOP was that whole list with
-                # the user's paths in it (1.15 write log 10-14, WinError 433 on every BlueToolFixup file). One line.
+                # the user's paths in it (1.15 write log, WinError 433 on every BlueToolFixup file). One line.
                 if isinstance(error, shutil.Error) and error.args and isinstance(error.args[0], list) and error.args[0]:
                     bad = error.args[0]
                     first = bad[0][2] if isinstance(bad[0], tuple) and len(bad[0]) == 3 else str(bad[0])
@@ -494,8 +494,8 @@ def _copy_settled(src, dst, root, tries=6, sleep=time.sleep):
 
 
 def _free_letter():
-    """A drive letter for the stick: Z: down to G: first, then F:, E: and D:. 2.6.5 write logs (one PC, 7 writes,
-    10-31) stopped "no free drive letter between G: and Z:" with nothing saying which letters were taken or by what,
+    """A drive letter for the stick: Z: down to G: first, then F:, E: and D:. 2.6.5 write logs (one PC, 7 writes)
+stopped "no free drive letter between G: and Z:" with nothing saying which letters were taken or by what,
     and D: to F: were never tried. The stop now lists the letters Windows reports in use."""
     import string  # noqa: PLC0415
     used = {d[0].upper() for d in (os.listdrives() if hasattr(os, "listdrives") else [])}
@@ -508,7 +508,7 @@ def _free_letter():
 
 
 # diskpart exits with the HRESULT of the command that failed. 0x80070005 is "access denied": seen on 1.13 (two
-# reports, 10-11) after all retries, where the bare number told the user nothing.
+# reports) after all retries, where the bare number told the user nothing.
 E_ACCESSDENIED = 0x80070005
 
 
@@ -555,7 +555,7 @@ def write(disk, efi_build_dir, recovery_info, allow_large=False, progress=None, 
     checked = validate.validate(efi_build_dir)
     if not checked.get('ok'):
         reasons = checked.get('invariants') or [checked.get('error') or 'The OpenCore configuration did not pass validation.']
-        raise UsbError('The EFI must be rebuilt before erasing the stick: ' + '; '.join(reasons))
+        raise UsbError('The EFI must be rebuilt before erasing the stick: ' + '; '.join(reasons) + gone_hint(reasons))
     if machine_profile is not None:
         from . import machine_handoff
         if machine_handoff.verified(efi_build_dir) != machine_profile:
@@ -580,7 +580,7 @@ def write(disk, efi_build_dir, recovery_info, allow_large=False, progress=None, 
             n = moved
             rawdisk.wipe_mbr_fat32(n, int(disk["Size"]), PART_CAP, say=lambda m: print(m, flush=True))
     except rawdisk.DiskError as e:
-        # Some sticks refuse raw sector writes outright (1.7 logs 10-10: Lexar, "Windows error 5" with nothing else
+        # Some sticks refuse raw sector writes outright (1.7 logs: Lexar, "Windows error 5" with nothing else
         # using them). Windows' own diskpart erase goes through the volume manager and works on them; it was the
         # writer's path before the raw erase, so it is kept as the fallback rather than ending the write. 2.5.4 logs (two
         # "Generic Flash Disk" sticks) refused them with error 1117, an I/O device error on the raw handle: the same
@@ -614,7 +614,7 @@ for ($i = 0; $i -lt 40 -and -not $p; $i++) {{
 if (-not $p) {{ throw '1401: the stick was erased but Windows did not show its new partition. Unplug the stick, plug it into another USB port (on the back of the PC) and write again.' }}
 # DriveLetter is the char NUL (not an empty string) when Windows has not assigned one, and NUL is not whitespace, so
 # the old -not $letter.Trim() test passed it on: Format-Volume "Invalid property" + format.com "Required parameter
-# missing" on 1.6/1.7 (5 sticks 10-10). A letter counts only when it is A-Z.
+# missing" on 1.6/1.7 (5 sticks). A letter counts only when it is A-Z.
 function Letter-Of($q) {{ $c = [string]$q.DriveLetter; if ($c -match '^[A-Za-z]$') {{ return $c }} return '' }}
 $letter = Letter-Of $p
 for ($i = 0; $i -lt 5 -and -not $letter; $i++) {{
@@ -652,9 +652,9 @@ Write-Output "LETTER=$letter"
     try:
         out = _ps(script)
     except UsbError as e:
-        # 1.8 log 10-10 (a "VendorCo ProductCode" stick): the raw erase succeeded but Windows never showed the new
+        # 1.8 log (a "VendorCo ProductCode" stick): the raw erase succeeded but Windows never showed the new
         # partition. Windows' own diskpart erase makes Windows re-read the stick, then the same find-and-format runs again.
-        # 1.15 logs 10-13 (General UDisk, SanDisk 3.2Gen1, TOSHIBA TransMemory): the raw erase left a lettered partition
+        # 1.15 logs (General UDisk, SanDisk 3.2Gen1, TOSHIBA TransMemory): the raw erase left a lettered partition
         # with no volume behind it - Format-Volume found no MSFT_Volume for the letter and format.com said "Invalid media
         # or Track 0 bad" / "Specified drive does not exist". diskpart's own clean + format rebuilds the volume through the
         # volume manager, the same rescue as for a partition Windows never showed.
@@ -663,13 +663,13 @@ Write-Output "LETTER=$letter"
             raise
         print("(Windows did not pick up the erased stick; erasing it with Windows' diskpart and looking again)" if unshown else
               "(Windows could not format the erased stick; erasing it with Windows' diskpart instead)", flush=True)
-        # 2.0.2 write logs 10-15 (3 x an "F8 T5" USB SSD): diskpart then failed "The request is not supported" and the log
+        # 2.0.2 write logs (3 x an "F8 T5" USB SSD): diskpart then failed "The request is not supported" and the log
         # never said why Format-Volume failed first, so nothing could be done about it. The first error rides along now.
         print(f"(the format error was: {str(e)[:400]})", flush=True)
         n = current_number(disk)
         release(n)
         _diskpart(diskpart_script({**disk, "Number": n}, letter))
-        # diskpart has already made, formatted and lettered the partition. Five 1.8/1.9 logs (10-10, all the same
+        # diskpart has already made, formatted and lettered the partition. Five 1.8/1.9 logs (all the same
         # "VendorCo ProductCode" stick) passed diskpart and then failed the second search, which looks the stick up by
         # bus type, size and serial that this stick does not report the same way twice. The letter diskpart assigned
         # is the answer; the search only runs again when that drive never appears.
@@ -742,8 +742,8 @@ def _write_payload(root, efi_build_dir, recovery_info, progress, machine_profile
         except (apple.AppleError, OSError, apple.http.client.HTTPException) as e:
             print(f"(writing them again failed: {type(e).__name__}: {str(e)[-160:]})", flush=True)
     if changed:
-        # Two different faults reach this line, and the counts tell them apart. Measured 11-02 over the raw
-        # write logs of 10-31..11-02: 32 readback stops, of which 16 had ONE to NINETEEN parts different (a
+        # Two different faults reach this line, and the counts tell them apart. Measured over the raw
+        # write logs: 32 readback stops, of which 16 had ONE to NINETEEN parts different (a
         # bad write, worth the one rewrite above, which then failed) and 16 had 37 to 82 of 85-92 parts
         # different - a stick that is not the size it claims, where a rewrite cannot help and is not tried.
         # 27 of the 32 named a generic controller ("General UDisk" x12, "VendorCo ProductCode" x10,
@@ -770,7 +770,11 @@ def _write_payload(root, efi_build_dir, recovery_info, progress, machine_profile
         from . import nullmoth  # noqa: PLC0415
         cache = os.path.join(efi_build_dir, ".cache")
         os.makedirs(cache, exist_ok=True)
-        driver = nullmoth.stage(root, cache, fetch=_fetch)
+        from . import legacy  # noqa: PLC0415
+        older = legacy.read_marker(efi_build_dir)
+        # an EFI built for an experimental older release carries that release's kit instead of the 15/26 package
+        driver = legacy.stage(root, cache, older, fetch=_fetch) if older else nullmoth.stage(root, cache, fetch=_fetch)
+        nullmoth.stage_firmware(root, cache, fetch=_fetch)
     if machine_profile is not None:
         machine_handoff.copy_to_installer(machine_profile, root, opt_in)
     copy_finish_setup(root)
@@ -802,7 +806,7 @@ def copy_finish_setup(root):
 
 def verify_efi_copy(source, destination, copy=None):
     """Read the written EFI files back before reporting a ready installer. A file that differs is copied once more and
-    checked again: a 1.15 write (10-13) stopped on OC/Kexts/itlwm.kext alone, the shape of an antivirus scan holding or
+    checked again: a 1.15 write stopped on OC/Kexts/itlwm.kext alone, the shape of an antivirus scan holding or
     changing one file, or one bad write. Still different after that, the write stops and says which files."""
     import hashlib
 
@@ -841,17 +845,19 @@ def verify_efi_copy(source, destination, copy=None):
                        + '. The stick is not ready. If an antivirus is running, let it allow the 1401 folder and write again.')
 
 def needs_nullmoth(efi_build_dir):
-    """True when the built config carries the NullMoth driver's boot-args (only nullmoth.apply writes nvaccel=1)."""
+    """True when the built config carries the NullMoth driver's boot-args (only nullmoth.apply writes nvaccel=1, and
+    for an experimental older release nvfb=1 alone)."""
     import plistlib  # noqa: PLC0415
     with open(os.path.join(efi_build_dir, "EFI", "OC", "config.plist"), "rb") as fh:
         cfg = plistlib.load(fh)
     nv = cfg.get("NVRAM", {}).get("Add", {}).get("7C436110-AB2A-4BBB-A880-FE41995C9F82", {})
-    return "nvaccel=1" in (nv.get("boot-args") or "").split()
+    args = (nv.get("boot-args") or "").split()
+    return "nvaccel=1" in args or "nvfb=1" in args
 
 
 def _pinned_package(path):
     """The driver package this build pins, from the folder the app passed. A folder kept across updates holds every
-    version, and the app took the first by name: a 1.8 app passed nullmoth-nvidia-1.7.0.tar.gz (10-10), so the stick
+    version, and the app took the first by name: a 1.8 app passed nullmoth-nvidia-1.7.0.tar.gz, so the stick
     went to the network for 1.8.0, and "1.10.0" sorts before "1.9.0". The pinned name wins when it is there."""
     from . import nullmoth  # noqa: PLC0415
     pinned = os.path.join(os.path.dirname(path), nullmoth.PACKAGE["name"])
@@ -861,7 +867,7 @@ def _pinned_package(path):
 def _fetch(url, path, tries=8, sleep=None):
     """Downloads url to path, resuming a dropped connection from the bytes already on disk (a Range request); a server
     that ignores the range starts the file over. WAS: three tries, each from byte 0 of a 371 MB package, and a body that
-    stayed short on every try returned as if done (1.15 write log 10-13: two drops, then "STOP RemoteDisconnected").
+    stayed short on every try returned as if done (1.15 write log: two drops, then "STOP RemoteDisconnected").
     The package's SHA-256 is still checked by the caller before anything reaches the stick."""
     import re as _re  # noqa: PLC0415
     import urllib.request  # noqa: PLC0415
@@ -967,13 +973,36 @@ STICK_ADVICE = (" - the USB stick stopped accepting writes. That is the stick or
                 "known brand), and press Next again.")
 
 
+ACCESS_ADVICE = (" - Windows refused 1401 permission to write to the USB stick (Access is denied). That is Windows security, "
+                 "not the stick: Controlled folder access (Windows Security > Virus & threat protection > Ransomware "
+                 "protection > Allow an app through Controlled folder access: add 1401), a company policy that blocks "
+                 "writing to removable drives, or antivirus software. Allow 1401 there, or pause it for the write, and "
+                 "press Next again.")
+
+
+GONE_ADVICE = (" - 1401 wrote these files itself a moment earlier, so something removed them since: almost always antivirus "
+               "quarantining a kext or EFI driver it does not recognise (26 uploads stopped here). Open your antivirus' "
+               "quarantine or protection history, restore the files 1401 wrote, add 1401's folder as an exclusion, then "
+               "press Build again. The stick was not erased.")
+
+
+def gone_hint(reasons):
+    """Advice when the validator found built files missing (F42): the build wrote them, so their absence means removal."""
+    return GONE_ADVICE if any(" missing on disk" in r or "executable missing" in r or "Info.plist missing" in r
+                              for r in reasons) else ""
+
+
 def stick_hint(e):
-    """Advice for a write that died because the stick did. 1.9.0 logs (10-10): format.com "Invalid media or Track 0 bad",
+    """Advice for a write that died because the stick did. 1.9.0 logs: format.com "Invalid media or Track 0 bad",
     EINVAL copying the driver package after a full download, PermissionError/OSError mid-image ("the stick's file could
     not be reopened"), and the disk vanishing all reached users as bare errors with nothing to do about them."""
     s = str(e)
+    # WinError 5 "Access is denied" (errno 13 in Python, so the errno test below never saw it): 15 uploads stopped here bare,
+    # writing com.apple.recovery.boot on the stick. The stick takes other writes; something refused this program.
+    if getattr(e, "winerror", None) == 5 or "[WinError 5]" in s:
+        return ACCESS_ADVICE
     # WinError 433 "a device which does not exist" / 1167 "the device is not connected": the stick dropped off the bus
-    # mid-copy (1.15 write logs 10-14). "read back different" = the bytes on the stick are not the bytes written.
+    # mid-copy (1.15 write logs). "read back different" = the bytes on the stick are not the bytes written.
     if isinstance(e, OSError) and getattr(e, "errno", None) in (5, 22) or "could not be reopened" in s \
             or "Track 0 bad" in s or "Invalid media" in s or "not attached any more" in s \
             or "WinError 433" in s or "WinError 1167" in s or "read back different from the stick" in s:
@@ -1007,6 +1036,13 @@ def cli_write(argv):
     The Windows app's write step. Every line printed is "STEP|OK|PROGRESS|STOP ..." so the window can show it."""
     from . import apple, nullmoth, netsupport  # noqa: PLC0415
     num, efi, darwin = int(argv[0]), argv[1], int(argv[2])
+    from . import legacy  # noqa: PLC0415
+    older = legacy.read_marker(efi)
+    if older and older != darwin:
+        # the EFI on the stick and the macOS image must be for the same release
+        print(f"STOP this EFI was built for {legacy.NAME[older]}; build again for the macOS you want to write, or write "
+              f"{legacy.NAME[older]}. Nothing was erased.", flush=True)
+        return 2
     def opt(n): return [argv[i + 1] for i, a in enumerate(argv) if a == n and i + 1 < len(argv)]
     disks = list_disks()
     disk = next((d for d in disks if int(d.get("Number", -1)) == num), None)
@@ -1020,7 +1056,7 @@ def cli_write(argv):
             num = int(found["Number"])
         disk = found
     if not disks:
-        # 2.4.3 write logs (10-19..21, 36 PCs): every "DISK-RENUMBERED" stop followed "Windows lists 0 disk(s)" - not even
+        # 2.4.3 write logs (36 PCs): every "DISK-RENUMBERED" stop followed "Windows lists 0 disk(s)" - not even
         # the disk Windows runs from - after Get-Disk, MSFT_Disk and the storage-provider repair all came back empty and
         # silent, while the window had just listed the stick through the same MSFT_Disk class in-process. The stick had
         # not moved; this PowerShell could not see any disk. Say that, and log what the PowerShell is, so the next log
@@ -1032,7 +1068,7 @@ def cli_write(argv):
     if not disk:
         # The number came from the window's list, and Windows hands USB sticks new numbers (after an earlier attempt, or a
         # re-plug). 2.0.2 blamed the stick here, before anything was written, and users retried the same stale number
-        # 3-4 times (11 write logs in two hours on 10-15). The window now reloads its list when it reads this.
+        # 3-4 times (11 write logs in two hours). The window now reloads its list when it reads this.
         # 2.0.3 logs from two PCs said only "disk 1 is gone": what Windows lists instead is printed first, so the next
         # log shows whether the stick came back under another number or was not listed at all.
         usb = [f"{d.get('Number')}: {d.get('FriendlyName') or '?'} {int(d.get('Size') or 0) / GiB:.1f} GiB"
@@ -1056,6 +1092,9 @@ def cli_write(argv):
     # networks on every session (HTTP 403 in 1.2.0 logs) and some PCs have no internet at all.
     rec = (opt("--recovery-dir") or [RECOVERY_DIR])[0]
     info = apple.local_image(rec)
+    if info and info.get("problem"):
+        print(f"NOTE {info['problem']}. It is not used; 1401 asks Apple for the recovery image instead.", flush=True)
+        info = None
     if netsupport.needs_local_image(efi):
         # The build found no network adapter the macOS installer can use: say what the install will need, then write.
         print("NOTE " + netsupport.OFFLINE_INSTALLER_MESSAGE, flush=True)
@@ -1074,7 +1113,7 @@ def cli_write(argv):
             raise
         print(f"OK {info['name']} ({info['product']})", flush=True)
         # Ask Apple for the signed chunklist and a small piece of the image BEFORE the stick is erased.
-        # Measured 11-02 over the raw write logs of 10-31..11-02: 323 of the 328 "HTTP Error 406" stops came
+        # Measured over the raw write logs: 323 of the 328 "HTTP Error 406" stops came
         # after "OK erased the stick", because the chunklist was the download's first request and the
         # download ran after the erase. A stop here costs the user nothing.
         print("STEP checking that Apple will serve the download (nothing is erased yet)", flush=True)
@@ -1091,6 +1130,20 @@ def cli_write(argv):
         pct = int(done * 100 / total) if total else 0
         if pct != last[0]:
             last[0] = pct; print(f"PROGRESS {pct} downloading macOS recovery from Apple", flush=True)
+    full_pkg = (opt("--full-installer") or [""])[0]
+    if full_pkg:
+        # the full installer rides on a second partition; the first one (OpenCore, drivers, recovery image) stays small.
+        # Checked before anything is erased.
+        from . import fullinstaller  # noqa: PLC0415
+        try:
+            fullinstaller.check_stick(int(disk.get("Size") or 0))
+            fullinstaller.verify_xar(full_pkg)
+        except (fullinstaller.FullInstallerError, OSError) as e:
+            print(f"STOP 1401-FULL-INSTALLER: {e}", flush=True)
+            print("OK your USB stick was not touched: nothing has been erased.", flush=True)
+            return 1
+        global PART_CAP
+        PART_CAP = fullinstaller.FIRST_PARTITION
     print(f"STEP erasing and writing disk {num} ({disk.get('FriendlyName')})", flush=True)
     opt_in = machine_handoff.opt_in(arm_apps="--arm-apps" in argv)
     res = write(disk, efi, info, allow_large="--allow-large" in argv, progress=progress, machine_profile=handoff,
@@ -1104,6 +1157,24 @@ def cli_write(argv):
         d = os.path.join(root, "NullMoth"); os.makedirs(d, exist_ok=True)
         shutil.copyfile(f, os.path.join(d, os.path.basename(f)))
         print(f"OK copied {os.path.basename(f)} to the stick", flush=True)
+    if full_pkg:
+        print("STEP making the second partition for the full macOS installer", flush=True)
+        letter2 = _free_letter()
+        try:
+            _diskpart(fullinstaller.diskpart_script(int(disk["Number"]), letter2, PART_CAP >> 20))
+            for _ in range(40):
+                if os.path.isdir(letter2 + ":\\"):
+                    break
+                time.sleep(1)
+            else:
+                raise fullinstaller.FullInstallerError(f"the second partition did not appear as {letter2}:")
+            fullinstaller.place(letter2 + ":\\", full_pkg, {"title": "macOS", "version": ""},
+                                progress=lambda d, t: print(f"PROGRESS {int(d * 100 / t) if t else 0} copying the full macOS installer to the stick", flush=True))
+        except (fullinstaller.FullInstallerError, UsbError, OSError) as e:
+            print(f"STOP 1401-FULL-INSTALLER: {e}", flush=True)
+            print(f"OK the first partition is a working online installer at {root}; only the full installer is missing", flush=True)
+            return 1
+        print(f"OK the full macOS installer is on the stick ({fullinstaller.LABEL}); see README.txt there", flush=True)
     print(f"OK the stick is ready at {root}" + (" (NVIDIA driver included)" if res.get("nullmoth") else ""), flush=True)
     return 0
 

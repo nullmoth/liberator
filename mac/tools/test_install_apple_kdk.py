@@ -54,6 +54,8 @@ def world(td):
               "Library/LaunchDaemons/com.nullmoth.netup.plist", "Library/LaunchAgents/com.nullmoth.audsel.plist"):
         touch(os.path.join(p, f))
     touch(os.path.join(pay, "MANIFEST"), "# no checked files in this stand-in\n")
+    # ggmacho stand-in: addlc copies the file, rebuild runs the test's dscx/rebuild.py stand-in
+    touch(os.path.join(pay, "ggmacho"), '#!/bin/sh\ncase "$1" in addlc) cp "$2" "$3";; rebuild) exec python3 "$(dirname "$0")/dscx/rebuild.py" "$2" "$3" "$4";; esac\n', 0o755)
     sysv, data = os.path.join(td, "sys"), os.path.join(td, "data")
     for f in ("System/Library/KernelCollections/BootKernelExtensions.kc", "System/Library/KernelCollections/SystemKernelExtensions.kc",
               "System/Library/Kernels/kernel"):
@@ -68,6 +70,12 @@ def world(td):
 if [ "$1" = create ]; then out=""; ids=""; repo=""
   while [ $# -gt 0 ]; do case "$1" in -A) out=$2; shift;; -b) ids="$ids $2"; shift;; --repository) repo=$2; shift;; esac; shift; done
   : > "$out"
+  for id in $ids; do for k in "$repo"/*.kext; do
+    [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$k/Contents/Info.plist" 2>/dev/null)" = "$id" ] || continue
+    for pl in "$k/Contents/Info.plist" "$k"/Contents/PlugIns/*.kext/Contents/Info.plist; do
+      [ -f "$pl" ] && grep -q "<key>TestUnresolved</key>" "$pl" &&
+        { echo "Unable to resolve dependencies: '$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$pl")'" >&2; rm -f "$out"; exit 1; }
+    done; done; done
   for id in $ids; do for k in "$repo"/*.kext; do
     [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$k/Contents/Info.plist" 2>/dev/null)" = "$id" ] || continue
     e=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$k/Contents/Info.plist" 2>/dev/null)
@@ -146,6 +154,10 @@ def main():
             kit(os.path.join(td_, "given"), program=os.path.join(td_, "notmacho"))
         rc, out, aux, _ = run(d(), "--apply", extra=("--kdk", os.path.join(td, str(n[0]), "given")), prep=given_noprog)
         arm("a kit driver with no Intel program is refused, nothing placed", rc == 1 and aux is None and "no Intel program" in out, out)
+        src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "kit", "driver_apple", "install-apple.sh")).read()
+        code = "\n".join(l for l in src.splitlines() if not l.lstrip().startswith("#"))
+        arm("the arch check uses no developer tool (lipo, otool) that a Mac without Apple's Command Line Tools lacks",
+            "lipo" not in code and "otool" not in code and "/usr/bin/file -b" in code, "")
 
         rc, out, aux, data = run(d(), "--apply", env_extra={"NET": "1"}, prep=lambda td_, inst, tree: kit(tree))
         arm("with no kit installed the image is downloaded, its Apple-signed package opened, and the driver links",
@@ -160,6 +172,68 @@ def main():
         arm("a dry run names the drivers without code and the download, and changes nothing",
             rc == 0 and aux is None and "keep their code only in Tahoe's kernel collection" in out and "will be downloaded" in out
             and not os.path.exists(os.path.join(data, "Library")), out)
+        HDA = "com.apple.driver.AppleHDA"
+
+        def hda_no_code(td, installed, tree):   # iMac19,1, Beta 6: AppleHDA code-less on Tahoe, absent from the kit
+            kit(os.path.join(installed, f"KDK_{VER}_{BUILD}.kdk"))
+            kext(os.path.join(td, "tahoe-ext"), "AppleHDA", HDA, exe="AppleHDA")
+        rc, out, aux, _ = run(d(), "--apply", ["--gfx-ids", f"{CFL} {HDA}"], prep=hda_no_code)
+        arm("a driver that is not graphics and has no code in the kit is left out by name, and the graphics still link",
+            rc == 0 and aux is not None and CFL in aux and HDA not in aux and f"left out (the Kernel Debug Kit has no AppleHDA.kext ({HDA})" in out, out)
+
+        def gfx_no_code(td, installed, tree):   # control: graphics missing from the kit still stops the install
+            os.makedirs(os.path.join(installed, f"KDK_{VER}_{BUILD}.kdk", "System", "Library", "Extensions"), exist_ok=True)
+        rc, out, aux, _ = run(d(), "--apply", prep=gfx_no_code)
+        arm("control: a graphics driver with no code in the kit still stops the install, nothing placed",
+            rc == 1 and aux is None and "has no AppleIntelCFLGraphicsFramebuffer" in out, out)
+
+        def hda_plugin_unresolved(td, installed, tree):   # MacBookPro13,3 / iMac18,2: DspFuncLib (inside AppleHDA) unresolved
+            kit(os.path.join(installed, f"KDK_{VER}_{BUILD}.kdk"))
+            ext = os.path.join(td, "tahoe-ext")
+            kext(ext, "AppleHDA", HDA, exe="ls", program="/bin/ls")
+            pc = os.path.join(ext, "AppleHDA.kext", "Contents", "PlugIns", "DspFuncLib.kext", "Contents")
+            os.makedirs(pc, exist_ok=True)
+            plistlib.dump({"CFBundleIdentifier": "com.apple.driver.DspFuncLib", "CFBundleVersion": "1", "TestUnresolved": True},
+                          open(os.path.join(pc, "Info.plist"), "wb"))
+        rc, out, aux, _ = run(d(), "--apply", ["--gfx-ids", f"{CFL} {HDA}"], prep=hda_plugin_unresolved)
+        arm("a plug-in that cannot resolve its dependencies leaves its parent out and the rest link (was: 'kmutil wrote no collection')",
+            rc == 0 and aux is not None and CFL in aux and HDA not in aux and f"left out (needs com.apple.driver.DspFuncLib): {HDA}" in out
+            and "wrote no collection" not in out, out)
+
+        # Graphics programs Tahoe keeps only in its shared cache are rebuilt from it and placed in macOS 27's copy.
+        MTL = "AppleIntelKBLGraphicsMTLDriver"
+        IP = f"/System/Library/Extensions/{MTL}.bundle/Contents/MacOS/{MTL}"
+        def cache_only(td_, inst, tree, rebuild_ok=True):
+            kit(os.path.join(inst, f"KDK_{VER}_{BUILD}.kdk"))
+            c = os.path.join(td_, "tahoe-ext", MTL + ".bundle", "Contents")
+            os.makedirs(c, exist_ok=True)
+            plistlib.dump({"CFBundleIdentifier": "com.apple.AppleIntelKBLGraphicsMTLDriver", "CFBundleExecutable": MTL},
+                          open(os.path.join(c, "Info.plist"), "wb"))
+            dd = os.path.join(td_, "dyld"); os.makedirs(dd, exist_ok=True)
+            touch(os.path.join(dd, "dyld_shared_cache_x86_64"), "cache")
+            touch(os.path.join(dd, "dyld_shared_cache_x86_64.map"), f"mapping  EX 1MB 0x1 -> 0x2\n\n{IP}\n  __TEXT 0x1 -> 0x2\n")
+            # rebuild.py stand-in: writes a signable program (a copy of /bin/ls), or fails like a real unplaced pointer
+            body = "import shutil,sys; shutil.copy('/bin/ls', sys.argv[3])" if rebuild_ok else "print('UNPLACED 1 pointer'); raise SystemExit(2)"
+            touch(os.path.join(td_, "pkg", "dscx", "rebuild.py"), body)
+        t = d()
+        rc, out, aux, _ = run(t, "--apply", env_extra={"GG_DSCDIRS": os.path.join(t, "dyld")}, prep=cache_only)
+        placed = os.path.join(t, "sys") + IP
+        arm("a graphics program only in Tahoe's cache is rebuilt from it and placed inside macOS 27's copy of the bundle",
+            rc == 0 and os.path.isfile(placed) and f"rebuilt {MTL}" in out and "1 graphics programs are only in" in out, out)
+        t = d()
+        rc, out, aux, _ = run(t, "--apply", env_extra={"GG_DSCDIRS": os.path.join(t, "dyld")},
+                              prep=lambda a_, b_, c_: cache_only(a_, b_, c_, rebuild_ok=False))
+        placed = os.path.join(t, "sys") + IP
+        arm("control: a program that cannot be rebuilt is left out by name, nothing half-written is placed, the install finishes",
+            rc == 0 and not os.path.exists(placed) and f"left out (could not rebuild: UNPLACED 1 pointer): {MTL}" in out, out)
+        t = d()
+        rc, out, aux, _ = run(t, "--apply", env_extra={"GG_DSCDIRS": os.path.join(t, "nothing-here")}, prep=cache_only)
+        arm("control: with no system cache found, the bundle is still copied and the missing program is named",
+            rc == 0 and f"note: {MTL}.bundle holds no program and no system cache was found" in out, out)
+        t = d()
+        rc, out, aux, _ = run(t, "--apply", prep=lambda a_, b_, c_: (cache_only(a_, b_, c_), os.remove(os.path.join(a_, "pkg", "ggmacho"))))
+        arm("control: a kit without its ggmacho stops before anything is changed",
+            rc != 0 and "ggmacho is missing" in out and not os.path.exists(os.path.join(t, "sys") + IP), out)
     print("all passed" if not FAILS else f"{len(FAILS)} failed")
     return 1 if FAILS else 0
 

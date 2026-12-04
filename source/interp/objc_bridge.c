@@ -55,7 +55,7 @@ static const char *parse_type(const char *t, ffi_type **out);
 static const char *skip_type(const char *t);
 static int hfa(ffi_type *t, int *isd);
 
-/* 10-20 UNIONS. /usr/bin/log on macOS 27 died at EVERY start: `union argument (not yet bridged) (?={?=CCSI}QAQ)16`,
+/* UNIONS. /usr/bin/log on macOS 27 died at EVERY start: `union argument (not yet bridged) (?={?=CCSI}QAQ)16`,
       thrown while add_methods registered the binary's OWN methods, before main. libffi has no union type, so a union
       becomes an FFI_TYPE_STRUCT that reproduces the three things either ABI looks at:
        size = the largest member rounded to the alignment, alignment = the largest member's;
@@ -112,11 +112,11 @@ static const char *enc_end(const char *t) {
     } while (d > 0);
     return t;
 }
-/* 10-20 A POINTEE IS SKIPPED, NEVER BUILT. skip_type WAS parse_type: every `^{...}` argument built (and cached) ffi
+/* A POINTEE IS SKIPPED, NEVER BUILT. skip_type WAS parse_type: every `^{...}` argument built (and cached) ffi
       types for a struct nobody passes by value, so /usr/bin/log — past the union — died `unknown type encoding b48b16`
       on a BITFIELD inside ^{firehose_tracepoint_s=...(?={?=b48b16}QAQ)[0C]}, a pointer. Only a by-value type needs a
       layout; a pointer's target only needs its end. */
-/* 10-20 A BLOCK PARAMETER CAN CARRY ITS OWN SIGNATURE: @?<v@?@"NSError">. macOS 27's mbsystemadministration
+/* A BLOCK PARAMETER CAN CARRY ITS OWN SIGNATURE: @?<v@?@"NSError">. macOS 27's mbsystemadministration
       registers methods typed that way and the bridge died on "unknown type encoding <v@?@"NSError">". The <...> part is
       the block's prototype, only metadata for us (the argument itself is still one pointer). It nests, and a quoted
       class name inside it can hold <Protocol> brackets of its own, so skip quotes while counting. */
@@ -137,10 +137,10 @@ static const char *skip_type(const char *t) {
     case '{': case '(': case '[': return enc_end(t);
     case '^': return skip_type(t + 1);
     case 'b': t++; while (*t >= '0' && *t <= '9') t++; return t;
-    /* 10-26 _Complex T is 'j' then T, and skip_type stepped over the 'j' as if it were the whole type,
+    /* _Complex T is 'j' then T, and skip_type stepped over the 'j' as if it were the whole type,
           leaving the base type to be read as the next member. */
     case 'j': return skip_type(t + 1);
-    /* 10-26 AN EMPTY TYPE CONSUMES NOTHING, AND THE OLD `default: return t + 1` ATE THE `]`. A vector
+    /* AN EMPTY TYPE CONSUMES NOTHING, AND THE OLD `default: return t + 1` ATE THE `]`. A vector
           encodes as no characters at all (see a2x_lane), so `[4]` is a count with no element: the cursor
           arrives on the `]`, which belongs to the array branch that called us. Stepping past it left that
           branch looking at `}` and the whole struct was mis-read from there on. */
@@ -151,7 +151,7 @@ static const char *skip_type(const char *t) {
     default: return t + 1;
     }
 }
-/* 10-26 A VECTOR TYPE ENCODES AS NOTHING AT ALL, AND THAT IS WHAT KILLED THREE APPS AT START-UP.
+/* A VECTOR TYPE ENCODES AS NOTHING AT ALL, AND THAT IS WHAT KILLED THREE APPS AT START-UP.
       clang writes NO characters for an ext_vector_type — every simd_ and vector_ type — so the vector is simply
       ABSENT from the encoding and the parse cursor stops on whatever byte follows it. MEASURED in the macOS 27
       binaries, read straight out of __TEXT,__objc_methtype:
@@ -198,14 +198,14 @@ static ffi_type *a2x_lane(void) {
     pthread_mutex_unlock(&gTm);
     return &a2x_lane_t;
 }
-/* 10-26 THE LANE WIDTH IS A MEASUREMENT, SO IT IS CHECKED WHERE THE MEASUREMENT LIVES. A wrong argument
+/* THE LANE WIDTH IS A MEASUREMENT, SO IT IS CHECKED WHERE THE MEASUREMENT LIVES. A wrong argument
       size does not fail by itself — it slides every LATER argument one place. That is the audit_token_t bug
       already recorded in this file, where a 32-byte token sized at 8 handed FSKit the token's bytes as a
       reply block. So compare the size we built against the gap the method's own offsets measure: a gap
       SMALLER than our type means we overlap the next argument, which is impossible, and a gap a whole lane
       larger means we are short by at least one lane. One lane of slack is allowed because the next argument's
       offset is rounded up to its own alignment, and 16 is the largest alignment anything here produces. */
-/* 10-27 A LANE IS NOT ALWAYS 16 BYTES, AND WHEN IT IS NOT THE WHOLE AGGREGATE IS STILL A KNOWN SIZE.
+/* A LANE IS NOT ALWAYS 16 BYTES, AND WHEN IT IS NOT THE WHOLE AGGREGATE IS STILL A KNOWN SIZE.
       Books -[... setVertexUniforms:] is typed {?={?=[4]}fff{?=[3]}fB[9][9f]} with a frame gap of 256; this bridge
       built it at 336 because the `[9]` array is simd_float2 (8-byte lanes), which clang writes no width for.
       Mixed lane widths inside one struct cannot be told from the encoding, but the offsets still give the
@@ -285,7 +285,7 @@ static const char *parse_union(const char *t, ffi_type **out) {
             const char *q = p + 1; cnt = 0;
             while (*q >= '0' && *q <= '9') cnt = cnt * 10 + (size_t)(*q++ - '0');
             q = parse_type(q, &et); if (*q == ']') q++; p = q;
-        } else { const char *was = p; p = parse_type(p, &et);   /* 10-26: see the struct member loop */
+        } else { const char *was = p; p = parse_type(p, &et);   /* see the struct member loop */
                  if (p == was) die2("a union member encoding that consumes nothing (corrupt) at", p); }
         lay(et); mt[nm] = et; mn[nm] = cnt; nm++;
     }
@@ -345,13 +345,13 @@ static const char *parse_type(const char *t, ffi_type **out) {
         const char *start = t, *p = t + 1;
         while (*p && *p != '=' && *p != '}') p++;
         if (*p == '=') p++;
-        /* 10-20 WAS a fixed el[128]: macOS 27's mds passes {MDCredential=Ii[16I]ii[1024c]} — 1,044 members once the
+        /* WAS a fixed el[128]: macOS 27's mds passes {MDCredential=Ii[16I]ii[1024c]} — 1,044 members once the
               inline arrays are expanded — and died "struct array member too large to bridge". The list grows. */
         int cap = 32, n = 0; ffi_type **el = malloc((size_t)cap * sizeof *el);
         if (!el) die2("out of memory parsing struct", start);
         while (*p && *p != '}') {
             if (n + 1 >= cap) { cap *= 2; el = realloc(el, (size_t)cap * sizeof *el); if (!el) die2("out of memory parsing struct", start); }
-            /* 10-20 AN ARRAY INSIDE A STRUCT IS INLINE BYTES, NOT A POINTER. audit_token_t is {?=[8I]}: parsed
+            /* AN ARRAY INSIDE A STRUCT IS INLINE BYTES, NOT A POINTER. audit_token_t is {?=[8I]}: parsed
                   as one pointer member it came out 8 bytes, so macOS 27's diskarbitrationd passed
                   -[FSClient installedExtensionsForUser:replyHandler:] its 32-byte token in a register and every later
                   argument slid one place: FSKit retained the token's bytes as the reply block (objc_retain, fault 0x20).
@@ -366,7 +366,7 @@ static const char *parse_type(const char *t, ffi_type **out) {
                 for (int k = 0; k < cnt; k++) el[n++] = et;
                 p = q; continue;
             }
-            /* 10-20 BITFIELDS INSIDE A BY-VALUE STRUCT. macOS 27's mds registers a method taking a struct whose
+            /* BITFIELDS INSIDE A BY-VALUE STRUCT. macOS 27's mds registers a method taking a struct whose
                   encoding ends ...b8b4b1b51}: the bridge refused ("layout unknowable") and mds aborted at start-up,
                   which kept loginwindow blocked on its mds.legacy port. The encoding gives widths, not the storage unit,
                   but the compiler packs a run of consecutive bitfields into integer units, so sum the run and lay it out
@@ -383,7 +383,7 @@ static const char *parse_type(const char *t, ffi_type **out) {
                 }
                 continue;
             }
-            /* 10-26 A MEMBER THAT CONSUMES NOTHING WOULD SPIN THIS LOOP FOR EVER and grow the
+            /* A MEMBER THAT CONSUMES NOTHING WOULD SPIN THIS LOOP FOR EVER and grow the
                   element list until the allocator gave up — a hang instead of a message. parse_type now
                   returns without consuming for an empty type, which is right for an array element and for
                   a whole argument but is NOT readable at a member position (a zero-length member in the
@@ -392,7 +392,7 @@ static const char *parse_type(const char *t, ffi_type **out) {
             { const char *was = p; p = parse_type(p, &el[n++]);
               if (p == was) die2("a struct member encoding that consumes nothing (corrupt) at", p); }
         }
-        /* 10-26 A BY-VALUE STRUCT WITH NO MEMBERS HOLDS A VECTOR. macOS 27 Music died
+        /* A BY-VALUE STRUCT WITH NO MEMBERS HOLDS A VECTOR. macOS 27 Music died
               "FATAL: objc_bridge: ffi_prep_cif (closure) setRenderColor:withAlpha:". That method is typed
               v36@0:8{vec3=}16f32, and {vec3=} parsed to a struct with zero elements whose size therefore
               stayed 0 — libffi's initialize_aggregate ends with `if (arg->size == 0) return FFI_BAD_TYPEDEF`,
@@ -423,7 +423,7 @@ static const char *parse_type(const char *t, ffi_type **out) {
         if (bits > 64) die2("bitfield run wider than 64 bits outside a struct", t);
         *out = bits > 32 ? &ffi_type_uint64 : bits > 16 ? &ffi_type_uint32 : bits > 8 ? &ffi_type_uint16 : &ffi_type_uint8;
         return t; }
-    /* 10-26 _Complex HAD NO CASE. macOS 27 Grapher died at start-up with "unknown type encoding
+    /* _Complex HAD NO CASE. macOS 27 Grapher died at start-up with "unknown type encoding
           jd)}16@0:8" — the cursor on the `j` of a _Complex double inside its own number type,
           {_NComplex=(?={?=dd}jd)}16@0:8. clang encodes _Complex T as 'j' followed by T.
         _Complex T IS A PAIR OF T TO BOTH ABIs, so it needs no new rule anywhere else: AAPCS64 makes it an
@@ -434,7 +434,7 @@ static const char *parse_type(const char *t, ffi_type **out) {
         t = parse_type(t + 1, &bt);
         *out = a2x_repeat(start, (size_t)(t - start), bt, 2);
         return t; }
-    /* 10-26 AN EMPTY TYPE IS A VECTOR (a2x_lane has the measurements). Exactly two positions can hold an
+    /* AN EMPTY TYPE IS A VECTOR (a2x_lane has the measurements). Exactly two positions can hold an
           empty type and still be unambiguous:
  the element of an array, where the cursor sits on the `]` closing a count that MUST have an
               element — Chess's {?=[4]}16@0:8;
@@ -476,7 +476,7 @@ static int hfa(ffi_type *t, int *isd) {
     int n = 0; for (ffi_type **e = t->elements; *e; e++) n += hfa(*e, isd);
     return n;
 }
-/* 10-20 AAPCS64's HFA is CAPPED AT 4 leaves, and hfa() returns the RAW leaf count — so a wider all-float struct came
+/* AAPCS64's HFA is CAPPED AT 4 leaves, and hfa() returns the RAW leaf count — so a wider all-float struct came
       back as 5, 6, 8 … and every caller's `nh >= 1 && nh <= 4` test sent it down a path meant for something else; make_imp
       simply died. Dock's `previewRect` returns {?={CGRect={CGPoint=dd}{CGSize=dd}}{CGPoint=dd}} = SIX doubles / 48 bytes
       and aborted the whole process at class registration, so macOS 27 came up with no Dock.
@@ -545,7 +545,7 @@ void *__arm2x86_blk(void *b0) {
     if (!b) return b0;
     unsigned long invoke = __atomic_load_n(&b->invoke, __ATOMIC_ACQUIRE);
     if (!in_text(invoke)) return b0;
-    /* 10-11 DIAGNOSTIC: the block we wrapped and the invoke we replaced. Compare against the a0 the door
+    /* DIAGNOSTIC: the block we wrapped and the invoke we replaced. Compare against the a0 the door
        reports (ARM2X86_TRACE_CB): if native code later invokes with a DIFFERENT pointer, it copied the block
        and the copy is what matters. */
     { static int tr = -1; if (tr < 0) tr = A2X_DBGENV("ARM2X86_TRACE_CB") ? 1 : 0;
@@ -617,7 +617,7 @@ void *_Block_copy(const void *block) {
     pthread_once(&a2x_block_runtime_once, a2x_resolve_block_runtime);
     return a2x_real_copy(__arm2x86_blk((void *)block));
 }
-/* 10-17 A BLOCK THAT CROSSES AS AN OBJECT IS STILL A BLOCK. Measured (slice/objc1.m): ARC turns
+/* A BLOCK THAT CROSSES AS AN OBJECT IS STILL A BLOCK. Measured (slice/objc1.m): ARC turns
       `void (^b)(int) = ^...` into objc_retainBlock, libobjc calls _Block_copy in libsystem_blocks directly, and a call
       between two system libraries never reaches the override above -- native code ran the arm64 copy helper
       (SIGBUS at ___copy_helper_block_e8_32r). So the wrap happens at OUR boundary: objc_retainBlock, and every '@'
@@ -656,7 +656,7 @@ unsigned long __arm2x86_mapcls(unsigned long a);
 /* categories on Swift classes that are reached through an ObjC class stub (__objc_catlist2); defined beside add_methods */
 static unsigned long gNSCopen;
 static int a2x_stubcat_poll(id rcv);
-/* 10-21 reverse of the twin map: which GUEST class address was this native twin built for, 0 if it is not
+/* reverse of the twin map: which GUEST class address was this native twin built for, 0 if it is not
       one of ours. Diagnostics need identity by twin, not by name — two classes can share a name. Defined with
       the twin table far below. */
 static unsigned long a2x_twin_guest_addr(Class c);
@@ -669,7 +669,7 @@ static unsigned long a2x_twin_guest_addr(Class c);
 #include "vtail.h"
 static void arm_va2(va_list ap) { ap[0].gp_offset = 48; ap[0].fp_offset = 176; ap[0].overflow_arg_area = (void *)__arm_sp; ap[0].reg_save_area = NULL; }
 static id msg(id r, const char *s) { return ((id (*)(id, SEL))objc_msgSend)(r, sel_registerName(s)); }
-/* 10-24 THE SELECTOR IS CHECKED BY POINTER, BEFORE ANYTHING ELSE. This function runs on every non-super
+/* THE SELECTOR IS CHECKED BY POINTER, BEFORE ANYTHING ELSE. This function runs on every non-super
       send, and it used to map the receiver's class, call sel_getName and then walk up to 13 strcmp — all to
       recognise 13 variadic selectors that a game sends rarely. A send costs ~65 ns in total (ops/objcbench),
       so that was a large part of the bridge for nothing. Selectors are interned, so a pointer compare is not an
@@ -774,7 +774,7 @@ __attribute__((noinline)) static int var_send(void) {
     RX(0) = (uint64_t)r; return 1;
 }
 
-/* 10-28 A NATIVE VARIADIC METHOD OUTSIDE THE TABLE ABOVE GETS ITS TAIL. Apple arm64 left every variadic argument
+/* A NATIVE VARIADIC METHOD OUTSIDE THE TABLE ABOVE GETS ITS TAIL. Apple arm64 left every variadic argument
       in 8-byte stack slots at __arm_sp; x86-64 SysV wants them in the integer registers after the fixed ones, then on
       the stack — which is exactly where a `...` call puts trailing arguments. Measured: revisiond's
       -[PQLConnection execute:@"... %@", x] reached -[PQLStatement translate:hasInjections:arguments:] with x3 = 0 and
@@ -808,7 +808,7 @@ static uint64_t a2x_vtail_call(void (*f)(void), const uint64_t *a, int na, uint6
     return 0;
 }
 
-/* 10-03 BRING-UP ONLY, OPT-IN: ARM2X86_GPU_AS_M4=1 answers -[MTLDevice supportsFamily:] the way the M4 did for this
+/* BRING-UP ONLY, OPT-IN: ARM2X86_GPU_AS_M4=1 answers -[MTLDevice supportsFamily:] the way the M4 did for this
       game (captured: Apple1-9, Common1-3, Mac2, Metal3, Metal4 YES; Apple10 NO), inside THIS process only. Nothing system-wide,
       nothing in the driver: it lets the game pass its GPU checks so the M4 diff shows which Metal features it USES next.
       The driver claims a family only when those features are implemented and proven (the north-star rule). */
@@ -820,12 +820,12 @@ static int gpu_as_m4(SEL sel, uint64_t fam, uint64_t *out) {
     *out = (fam >= 1001 && fam <= 1009) || fam == 2001 || fam == 2002 || (fam >= 3001 && fam <= 3003) || fam == 5001 || fam == 5002;
     return 1;
 }
-/* 10-20 THE LAST MESSAGES SENT, so a runaway can be read off instead of guessed at. A translated ObjC method that
+/* THE LAST MESSAGES SENT, so a runaway can be read off instead of guessed at. A translated ObjC method that
       re-enters itself through the bridge eats the stack and dies in whatever frame happened to be entering — the crash
       site names the victim, never the loop. (Chasing that cost a day: the repeating frames were msg_send, imp_handler
       and __arm2x86_call_rf, i.e. the bridge round-trip, which says a message recurses but not WHICH one.)
       A ring of the last 64 selectors costs two stores per message and names the cycle outright. */
-/* 10-20 NAMING A RECEIVER'S CLASS CAN ITSELF CRASH. A diagnostic that called class_getName() on whatever the
+/* NAMING A RECEIVER'S CLASS CAN ITSELF CRASH. A diagnostic that called class_getName() on whatever the
       guest passed died inside objc_class::demangledName on fault address 0x3 — the receiver was a TAGGED pointer
       (arm64 marks tagged in bit 63, x86_64 in bit 0), so object_getClass() handed back something that is not a class.
       A diagnostic must never be the thing that kills the process: refuse to dereference anything that is not a plain,
@@ -843,7 +843,7 @@ static const char *a2x_clsname(const void *p) {
     return a2x_cname(c);
 }
 #define A2X_MSGRING 64
-/* 10-24 POINTERS, not names: sel_getName + a2x_clsname + class_getName used to run on EVERY send to fill a
+/* POINTERS, not names: sel_getName + a2x_clsname + class_getName used to run on EVERY send to fill a
    ring that is only ever read at a crash (~65 ns a send in total, ops/objcbench). A SEL and a Class are permanent,
    so resolving them in the dump is both cheaper and safer than reading a receiver that may be gone by then. */
 static struct { SEL sel; Class rcls; Class start; const void *rcv; int super; } g_msgring[A2X_MSGRING];
@@ -865,8 +865,8 @@ void a2x_dump_msgring(void) {
                 start ? "  lookup starts at " : "", start ? start : "");
     }
 }
-/* 10-05 was `send`: <curl/curl.h> brings <sys/socket.h>, whose send(2) conflicted */
-/* 10-21 imp_handler's SRET VERDICT, CARRIED BACK TO msg_send. The 10-20 fix taught the NATIVE->GUEST
+/* was `send`: <curl/curl.h> brings <sys/socket.h>, whose send(2) conflicted */
+/* imp_handler's SRET VERDICT, CARRIED BACK TO msg_send. The fix taught the NATIVE->GUEST
       direction that a struct return of <= 16 bytes can still be a memory return (a C++ class with a copy
       constructor or a destructor is returned in memory at any size, and the type encoding cannot tell us:
       {Trivial=^v} and {NonTrivial=^v} encode identically). The GUEST->NATIVE direction still wrote every
@@ -885,7 +885,7 @@ unsigned long __arm2x86_objc_imp_target(unsigned long t);
 extern void __arm2x86_call_rf(unsigned long imp);
 
 /* ==== THE PER-(CLASS, SELECTOR) CALL PLAN ==================================================================================
- *  10-24 MEASURED on Cyberpunk 2077, 1080p, ray tracing off (29.1 fps; `sample` of the game's busiest thread, 93%
+ *  MEASURED on Cyberpunk 2077, 1080p, ray tracing off (29.1 fps; `sample` of the game's busiest thread, 93%
  *    running): msg_send's own work was 12.1% of that thread and libffi another 13%, because EVERY send re-derived what
  *    depends only on the receiver's class and the selector — class_getInstanceMethod, method_getTypeEncoding, a copy of
  *    the encoding, the argument parse, and a full ffi_prep_cif (examine_argument and classify_argument were leaves in the
@@ -902,7 +902,7 @@ struct a2x_plan {
     Class cls; SEL sel;
     char *types;                       /* owned copy: aenc[] points into it */
     ffi_type *rt; int na; int simple;
-    int vtail;                         /* 10-28 the native IMP is variadic (vtail.h): pass the arm stack tail */
+    int vtail;                         /* the native IMP is variadic (vtail.h): pass the arm stack tail */
 /* HOW MANY ARGUMENTS ONE OBJC SEND CAN CARRY.  WAS A BARE 24 IN NINE PLACES, and macOS 27 apps
       exceed it: Books aborts on -initWithItemType:identifier:... and Freeform on
       -initWithValueType:format:..., both "> 24 args", after their class graphs register cleanly.
@@ -947,7 +947,7 @@ static int a2x_int_class(ffi_type *t) {
     }
 }
 
-/* 10-30 ONE classification for every plan, cached or direct: simple (integer-only), per-argument widths and
+/* ONE classification for every plan, cached or direct: simple (integer-only), per-argument widths and
       transforms, and whether the native IMP is variadic. A direct IMP plan (a2x_record_native_imp) used to skip this
       and so never saw vtail: a guest that cached the IMP of -[IMLogger logFile:lineNumber:format:] called it through
       ffi with five fixed arguments, and the first tail slot (r9) held a stale host return address. */
@@ -1011,7 +1011,7 @@ static struct a2x_plan *a2x_plan_add(Class cls, SEL sel, const char *types) {
 static int is_arm(unsigned long a);
 /* a class name that cannot fault: a raw guest class (an object allocated without going through the twin map keeps the
    guest isa) has an arm64 class_ro_t that x86 libobjc misreads (App Store, name pointer 0x228000000 in demangledName) */
-/* 10-30 b32h still died here: rcls was neither tagged nor an arm64 address, yet class_getName faulted in demangledName
+/* b32h still died here: rcls was neither tagged nor an arm64 address, yet class_getName faulted in demangledName
    (name pointer 0x228000000, an arm64-layout class_ro_t read by x86 libobjc). The only test that never dereferences the
    suspect is membership in the registered class list. Diagnostic paths only: it is O(classes). */
 static int a2x_cls_registered(Class c) {
@@ -1051,7 +1051,7 @@ static void msg_send(int super, struct a2x_plan *direct_plan, unsigned long dire
                  sup_copy.receiver = (id)__arm2x86_mapcls((unsigned long)sp->receiver);
                  sup_copy.super_class = (Class)__arm2x86_mapcls((unsigned long)sp->super_class);
                  RX(0) = (uint64_t)&sup_copy;
-                 /* 10-20 a NIL super_class is not dispatchable: libobjc would restart the lookup at the receiver and
+                 /* a NIL super_class is not dispatchable: libobjc would restart the lookup at the receiver and
                        find the very method that sent `super`, which is an unbounded recursion that ends as a stack
                        overflow in whatever frame happens to be next (Dock's SystemAppearanceMonitor init). It is also
                        what crashed objc_lookUpImpOrForward here, because class_getInstanceMethod(nil, …) faults.
@@ -1059,9 +1059,9 @@ static void msg_send(int super, struct a2x_plan *direct_plan, unsigned long dire
                  if (!sup_copy.super_class) die2("super send with a NULL super_class (its __objc_superrefs slot was "
                                                  "never filled) — super would restart at the receiver", sel_getName(sel));
                  cls = class_getSuperclass(sup_copy.super_class);
-                 /* 10-20 a class that is ITS OWN superclass makes `super` an infinite loop. Name it once: this is
+                 /* a class that is ITS OWN superclass makes `super` an infinite loop. Name it once: this is
                        cheap and the failure it catches costs the whole stack and names the wrong function. */
-                 /* 10-20 ROOT CAUSE, MEASURED: a Swift `super.init` does NOT read __objc_superrefs. It calls
+                 /* ROOT CAUSE, MEASURED: a Swift `super.init` does NOT read __objc_superrefs. It calls
                        swift_getObjectType(self) and puts the RESULT in objc_super.super_class (arm64:
                        `bl _swift_getObjectType; mov x19,x0; ... stp x20,x19,[sp]; bl _objc_msgSendSuper2`).
                        swift_getObjectType returns real Swift metadata only when the class carries the "is Swift
@@ -1090,7 +1090,7 @@ static void msg_send(int super, struct a2x_plan *direct_plan, unsigned long dire
                          m = cls ? class_getInstanceMethod(cls, sel) : 0;
                      }
                  }
-                 /* 10-20 THE __objc_superrefs SLOT CANNOT BE TRUSTED, AND A BAD ONE IS AN INFINITE LOOP.
+                 /* THE __objc_superrefs SLOT CANNOT BE TRUSTED, AND A BAD ONE IS AN INFINITE LOOP.
                        Measured on Dock: the slot for `[super init]` in DockCore.SystemAppearanceMonitor held
                        0x7ff84383e758 = libswiftCore's `_ZL21InitialAllocationPool+0x2360` — not a class at all.
                        objc_msgSendSuper2 starts at class_getSuperclass(super_class), so from that value it landed back
@@ -1102,12 +1102,12 @@ static void msg_send(int super, struct a2x_plan *direct_plan, unsigned long dire
                        is always better than looping. Say so every time; this is a bind defect, not something to absorb. */
                  {
                      Class rcls = sup_copy.receiver ? object_getClass((id)sup_copy.receiver) : Nil;
-                     /* 10-30 the receiver isa can be the raw GUEST class; its twin is what the chain walk, the
+                     /* the receiver isa can be the raw GUEST class; its twin is what the chain walk, the
                         reachability test and every name below must see */
                      if (rcls) rcls = (Class)__arm2x86_mapcls((unsigned long)rcls);
                      /* reachability is the test that needs no dereference of the suspect value: a legitimate Super2
                         super_class is always the receiver's class or one of its ancestors. */
-                     /* 10-21 COMPARE BY TWIN IDENTITY, NOT BY POINTER — ONE GUEST CLASS HAS TWO
+                     /* COMPARE BY TWIN IDENTITY, NOT BY POINTER — ONE GUEST CLASS HAS TWO
                           REPRESENTATIONS. Measured in pkd: the superrefs slot was RIGHT (the PKDServer twin
                           0x6000019e8d20, twin_of_guest=0x200033a88) while the RECEIVER's isa was the raw GUEST
                           class 0x200033a88, never mapped — the class of objects allocated through a path that
@@ -1132,7 +1132,7 @@ static void msg_send(int super, struct a2x_plan *direct_plan, unsigned long dire
                                      sel_getName(sel), (void *)sup_copy.super_class, a2x_cname(rcls));
                              a2x_dump_words("receiver", (void *)sup_copy.receiver);
                              a2x_dump_words("rcls    ", (void *)rcls);
-                             /* 10-21 WHAT IS ACTUALLY IN THAT SLOT. Measured from the arm64 image: PKDServer is
+                             /* WHAT IS ACTUALLY IN THAT SLOT. Measured from the arm64 image: PKDServer is
                                   instanceStart 8 / instanceSize 64 while PKDatabase is instanceSize 88, so PKDServer
                                   CANNOT be a PKDatabase subclass — yet this fallback resolved its `super` to
                                   PKDatabase. Either a twin was built with the wrong superclass, or two twins exist
@@ -1156,12 +1156,12 @@ static void msg_send(int super, struct a2x_plan *direct_plan, unsigned long dire
                                          (void *)k, a2x_cname(k), (unsigned long)(a2x_cls_registered(k) ? class_getInstanceSize(k) : 0),
                                          a2x_twin_guest_addr(k), k == sl ? "   <== THE SLOT" : "");
                          }
-                         /* 10-21 DO NOT GUESS WHEN THE SLOT IS A LEGITIMATE TWIN. Substituting the
+                         /* DO NOT GUESS WHEN THE SLOT IS A LEGITIMATE TWIN. Substituting the
                               RECEIVER's class is wrong whenever the receiver is a subclass of the class whose
                               method is executing: `[super init]` must start at the SENDING class's superclass,
                               and starting at the receiver's instead runs a different class's init, which lays
                               ivars out at different offsets. The fallback exists only for a slot that is not a
-                              class at all (the Dock's libswiftCore garbage, 10-20) — so it is now limited to
+                              class at all (the Dock's libswiftCore garbage) — so it is now limited to
                               that case and says so, instead of silently papering over a correct slot. */
                          if (a2x_twin_guest_addr(sup_copy.super_class)) {
                              fprintf(a2x_errf(), "  -> KEEPING the slot: it is our twin of guest class 0x%lx, so the "
@@ -1208,7 +1208,7 @@ static void msg_send(int super, struct a2x_plan *direct_plan, unsigned long dire
         if (rcv_s && a2x_stubcat_poll(rcv_s) && !m && cls) m = class_getInstanceMethod(cls, sel);
     }
     } /* direct calls already carry the saved authoritative type plan */
-    /* 10-24 ONE thread-local resolve for the whole send. RX() and RV() each expand to __arm2x86_rf, and on
+    /* ONE thread-local resolve for the whole send. RX() and RV() each expand to __arm2x86_rf, and on
        Darwin every textual use of a __thread variable is a call to _tlv_get_addr — 4.7% of the game's busiest
        thread, because the marshalling loop below touches a register per argument and clang cannot hoist the
        resolve across the calls inside that loop. The macros are restored right after this function. */
@@ -1218,7 +1218,7 @@ static void msg_send(int super, struct a2x_plan *direct_plan, unsigned long dire
 #undef RV
 #define RX(i) (a2x_rfx[i])
 #define RV(j) (a2x_rfv + 16 * (j))
-    /* 10-21 WAS `char types[512]` and a die2 past it: the macOS 27 Dock aborted
+    /* WAS `char types[512]` and a die2 past it: the macOS 27 Dock aborted
           "method encoding exceeds bridge capacity dragEnter:" on the first click of a tile (a drag-capable mouse-down),
           crash-looping the Dock. Encodings that embed structs by value run past 512 bytes. Sized per call with alloca,
           like the argument arena below: no cap, and a nested send through a callback gets its own buffer. */
@@ -1236,7 +1236,7 @@ static void msg_send(int super, struct a2x_plan *direct_plan, unsigned long dire
             memcpy(types, te, tl + 1);
         }
     }
-    /* 10-21 Finder crash-looped "no method / type encoding for selector validateNewFinderWindow:": its
+    /* Finder crash-looped "no method / type encoding for selector validateNewFinderWindow:": its
           TApplicationController answers respondsToSelector: YES for window selectors and hands them on through
           forwardingTargetForSelector: (to TGlobalWindowController), so the receiver has no Method AND no
           methodSignatureForSelector: answer. That is the runtime's FIRST forwarding step, and it runs before the
@@ -1304,7 +1304,7 @@ static void msg_send(int super, struct a2x_plan *direct_plan, unsigned long dire
         }
     }
     if (!types[0]) {
-        /* 10-27 SAY WHO WAS ASKED. A guest class whose method list never registered is
+        /* SAY WHO WAS ASKED. A guest class whose method list never registered is
               indistinguishable from a native class that genuinely does not implement the selector
               unless the receiver, its metaclass bit and its twin mapping are printed. */
         id rcv_d = super ? sup_copy.receiver : (id)x0;
@@ -1341,7 +1341,7 @@ static void msg_send(int super, struct a2x_plan *direct_plan, unsigned long dire
     }
     if (pl) { rt = pl->rt; na = pl->na; at = pl->at; aenc = pl->aenc; cif = &pl->cif; sig = pl->types; }
 
-    /* 10-24 AN INTEGER-ONLY SEND NEVER BUILDS THE ARGUMENT ARENA. Every argument is one 64-bit general
+    /* AN INTEGER-ONLY SEND NEVER BUILDS THE ARGUMENT ARENA. Every argument is one 64-bit general
        register or stack slot and the return is void or an integer/pointer, all of which the plan already
        decided — so the size loop, the alloca, the memset, the store[]/av[] pass, the per-argument type
        branching and the return buffer below are all skipped. Measured on the shapes a Metal setter uses
@@ -1402,7 +1402,7 @@ static void msg_send(int super, struct a2x_plan *direct_plan, unsigned long dire
         return;
     }
     /* arguments, taken from where AAPCS64 (Apple) put them.
-        10-20 WAS `store[24][64]` and `ret[64]`: avmediainfo died `return larger than 64 bytes` on a 96-byte pair of
+        WAS `store[24][64]` and `ret[64]`: avmediainfo died `return larger than 64 bytes` on a 96-byte pair of
           CMTimeRanges. Each argument gets its own 16-aligned slot of its real size (>= 8: ffi reads a full register) in one
           per-call alloca, plus 32 bytes for a rebuilt va_list; a total over 64 KiB is refused by name, never truncated. */
     size_t need = 0;
@@ -1439,7 +1439,7 @@ static void msg_send(int super, struct a2x_plan *direct_plan, unsigned long dire
             if (aenc[i][0] == '@' && aenc[i][1] == '?') v = (uint64_t)__arm2x86_blk((void *)v);   /* a block native will call */
             else if (aenc[i][0] == '@' && a2x_is_block(v)) v = (uint64_t)__arm2x86_blk((void *)v);  /* [blk copy], a block in a collection */
             else if (i >= 2 && (aenc[i][0] == '@' || aenc[i][0] == '#')) v = __arm2x86_mapcls(v);
-            /* 10-20 A va_list PARAMETER OF A NATIVE METHOD. qlmanage -h and mcxquery faulted at 0x0 in
+            /* A va_list PARAMETER OF A NATIVE METHOD. qlmanage -h and mcxquery faulted at 0x0 in
                   __CFStringAppendFormatCore under -[NSPlaceholderString initWithFormat:locale:arguments:]: the arm64
                   caller's va_list (Apple arm64: a char * to 8-byte stack slots) went in as if it were x86's 24-byte
                   {gp_offset, fp_offset, overflow_arg_area, reg_save_area}, so CF read the slots' contents as offsets and
@@ -1458,7 +1458,7 @@ static void msg_send(int super, struct a2x_plan *direct_plan, unsigned long dire
             memcpy(store[i], &v, sz);
         }
     }
-    /* 10-30 A WEAK REFERENCE CANNOT BE MEMCPY'D. A guest method that returns a small C++ struct holding a
+    /* A WEAK REFERENCE CANNOT BE MEMCPY'D. A guest method that returns a small C++ struct holding a
           __weak (Finder's TNSWeakPtr<T>, returned through x8 at any size because it is not trivially copyable) was
           run by imp_handler with x8 = a scratch buffer on imp_handler's x86 stack. The callee's objc_initWeak
           registered THAT address in the referent's weak table; the bytes were then copied to the caller's buffer,
@@ -1493,7 +1493,7 @@ static void msg_send(int super, struct a2x_plan *direct_plan, unsigned long dire
     if (rsz > 65536) die2("return larger than 64 KiB", sig);
     unsigned char *ret = (unsigned char *)(((uintptr_t)__builtin_alloca(rsz + 15) + 15) & ~(uintptr_t)15);
     memset(ret, 0, rsz);
-    a2x_sret_via_x8 = 0;   /* 10-21 only a callee that writes through x8 sets this (see the note above) */
+    a2x_sret_via_x8 = 0;   /* only a callee that writes through x8 sets this (see the note above) */
     uint64_t caller_x8 = RX(8);
     /* the integer-only path returned long before here (see the simple path above), so every send that
        reaches this line needs libffi to place its arguments: a float, a struct, an HFA, a va_list, more
@@ -1508,7 +1508,7 @@ static void msg_send(int super, struct a2x_plan *direct_plan, unsigned long dire
         for (int j = 0; j < nh; j++) { memset(RV(j), 0, 16); memcpy(RV(j), leaf[j], isd ? 8 : 4); }
     } else if (rt->type == FFI_TYPE_STRUCT && rt->size > 16) memcpy((void *)RX(8), ret, rt->size);
     else if (rt->type == FFI_TYPE_STRUCT && a2x_sret_via_x8) {
-        /* 10-21 the callee returned this through x8, so the arm64 caller reads its own buffer, not x0/x1.
+        /* the callee returned this through x8, so the arm64 caller reads its own buffer, not x0/x1.
            x0/x1 are set as well: they are call-clobbered, so a caller that ignores them is unharmed, and at -O0
            AAPCS64's "the result block's address is returned in x0" still holds. */
         if (!caller_x8 || (caller_x8 & 7)) {
@@ -1548,7 +1548,7 @@ void __arm2x86_objc_msgSendSuper2(void) { msg_send(1, NULL, 0); }
  *  The lifter's internal ABI returns x0 and v0 only (abi_ret): a translated METHOD returning a 16-byte struct (x0+x1) or
  *    an HFA wider than one register (v0..v3) is refused by name at registration, never returned half-filled.
  *  The class's ivar OFFSET VARIABLES (what arm64 code reads) are rewritten to the native layout after registration. */
-/* 10-03 THE FOUR NATIVE IMPORTS WHOSE C SIGNATURE THE TWO ABIs PASS DIFFERENTLY (measured over all 17 struct/enum-typed
+/* THE FOUR NATIVE IMPORTS WHOSE C SIGNATURE THE TWO ABIs PASS DIFFERENTLY (measured over all 17 struct/enum-typed
       imports of Cyberpunk; the other 13 are register-identical). Full-register handlers: arm64 registers (and the arm64 stack
       at __arm_sp) in, the C call with real types (clang lays out x86), the result written back the arm64 way.
        CFStringGetBytes: the by-value CFRange takes x1+x2, so the 8th argument is on the ARM64 STACK — the generic adapter
@@ -1559,7 +1559,7 @@ void __arm2x86_objc_msgSendSuper2(void) { msg_send(1, NULL, 0); }
 typedef struct { double x, y; } a2x_p2; typedef struct { double x, y, w, h; } a2x_r4;
 typedef struct { float lo, hi, pref; } a2x_f3; typedef struct { long loc, len; } a2x_cfr;
 #define A2X_RX(i) (((uint64_t *)__arm2x86_rf)[i])
-/* 10-20 AN OFF-CONTRACT CALLEE RETURNS x1 AND v1-v3 THROUGH @__arm_xr, not through the register file —
+/* AN OFF-CONTRACT CALLEE RETURNS x1 AND v1-v3 THROUGH @__arm_xr, not through the register file —
    that is the same channel the ObjC bridge uses to carry an HFA back. These handlers only ever wrote the
    register file, so a CGRect came back with its origin intact and its SIZE ZERO: measured on the Dock, the
    handler wrote v0..v3 = 1234 5678 11 22 and the program read 1234 5678 0 0, logged
@@ -1595,7 +1595,7 @@ void __arm2x86_abi_CGDisplayBounds(void) {
     a2x_r4 r = f((uint32_t)A2X_RX(0)); memset(__arm2x86_rf + 80, 0, 64);
     A2X_VD(0) = r.x; A2X_VD(1) = r.y; A2X_VD(2) = r.w; A2X_VD(3) = r.h;
     A2X_XRV(1) = r.y; A2X_XRV(2) = r.w; A2X_XRV(3) = r.h;
-    /* 10-20 Dock printed `CGDisplayBounds(0xb41a2f3) returned 0 0 0 0` while a NATIVE probe in the same
+    /* Dock printed `CGDisplayBounds(0xb41a2f3) returned 0 0 0 0` while a NATIVE probe in the same
        session got 1920x1080 for that display, so say what this handler was handed and what it hands back:
        a zero HERE means CoreGraphics really returned nothing, a correct rect here means the caller never
        read v0-v3 and the fault is the call site, not the ABI. */
@@ -1603,7 +1603,7 @@ void __arm2x86_abi_CGDisplayBounds(void) {
         fprintf(a2x_errf(), "[abi] CGDisplayBounds(0x%x) -> %g %g %g %g  x8=0x%llx caller=%p\n",
                 (uint32_t)A2X_RX(0), r.x, r.y, r.w, r.h, (unsigned long long)A2X_RX(8), __builtin_return_address(0));
 }
-/* 10-20 SkyLight's display/window ITERATOR getters return a CGRect BY VALUE, and they are private SPI
+/* SkyLight's display/window ITERATOR getters return a CGRect BY VALUE, and they are private SPI
    with no header, so sigdb has NO entry for them at all and they fell to the generic adapter, which carries
    x0/v0 only. The Dock's `Displays init:` therefore read 0,0,0,0 for a 1920x1080 screen, logged
    "CGDisplayBounds(0xb41a2f3) returned 0.000000 ..." and aborted — that abort is what held macOS 27 at the
@@ -1623,13 +1623,13 @@ void __arm2x86_abi_##name(void) {                                               
     A2X_VD(0) = r.x; A2X_VD(1) = r.y; A2X_VD(2) = r.w; A2X_VD(3) = r.h;         \
     A2X_XRV(1) = r.y; A2X_XRV(2) = r.w; A2X_XRV(3) = r.h;                       \
 }
-/* 10-20 CFUUIDBytes is 16 BYTES BY VALUE, which AAPCS64 and SysV both pass/return in two INTEGER
+/* CFUUIDBytes is 16 BYTES BY VALUE, which AAPCS64 and SysV both pass/return in two INTEGER
    registers (arm64 x0+x1, x86-64 rax+rdx) — but sigdb marks it `x` (untypeable), so these two went through
    the generic adapter, which carries x0 only. Half of every display UUID was therefore garbage: the Dock
    logged "uuid: %{uuid_t}.16P" as a compose failure and could not resolve a display, which is the abort in
    `Displays init:` that kept macOS 27 at the login spinner. {uint64,uint64} has the identical layout and
    register class, so clang places it exactly as the real CFUUIDBytes. */
-/* 10-21 THE objc_opt_* FAMILY WAS HANDED A GUEST CLASS. A non-generic Swift class's metadata
+/* THE objc_opt_* FAMILY WAS HANDED A GUEST CLASS. A non-generic Swift class's metadata
       accessor is `adrp x0, <class> ; bl objc_opt_self ; mov x1, #0 ; ret`, so objc_opt_self's RESULT *is*
       the type metadata. The record it names -- 0x1004058a0 in the Dock -- is one of the image's 341
       __objc_classlist entries, i.e. a TEMPLATE this bridge rebuilt with objc_allocateClassPair, never a
@@ -1647,7 +1647,7 @@ void __arm2x86_abi_##name(void) {                                               
 A2X_OPT1(objc_opt_self)
 A2X_OPT1(objc_opt_class)
 A2X_OPT1(objc_opt_new)
-/* 10-21 THE objc_alloc FAMILY IS THE SAME HOLE, AND IT OUTLIVES THE CALL. A plain ObjC guest class is
+/* THE objc_alloc FAMILY IS THE SAME HOLE, AND IT OUTLIVES THE CALL. A plain ObjC guest class is
       registered here through objc_allocateClassPair(), which builds a TWIN at a different address — so, unlike
       a Swift guest class (realized IN PLACE, where the guest pointer IS a valid Class), the guest record is not
       dispatchable natively. Bound straight through, native objc_alloc(guest) allocates a real heap object and
@@ -1694,7 +1694,7 @@ A2X_RECT_OF_PTR(SLSWindowIteratorGetScreenRect)
 A2X_RECT_OF_PTR(SLSWindowIteratorGetFrameBounds)
 A2X_RECT_OF_PTR(SLSWindowIteratorGetLastNonEmptyFrameBounds)
 
-/* 10-20 THE CGRect ACCESSORS TAKE THE RECTANGLE BY VALUE, and sigdb types that argument `x`
+/* THE CGRect ACCESSORS TAKE THE RECTANGLE BY VALUE, and sigdb types that argument `x`
    (untypeable), so they went through the generic adapter, which passes scalars only. AAPCS64 hands a
    CGRect to a callee in v0-v3; SysV puts those 32 bytes on the STACK. The callee therefore read garbage
    and returned 0.
@@ -1791,12 +1791,12 @@ void __arm2x86_abi_CGGetDisplaysWithPoint(void) {
     A2X_RX(0) = (uint64_t)(uint32_t)f(p, (uint32_t)A2X_RX(0), (uint32_t *)A2X_RX(1), (uint32_t *)A2X_RX(2));
 }
 
-/* 10-20 the rest of the by-value struct class, GENERATED from sigdb by ops/abigen/abi_gen.py:
+/* the rest of the by-value struct class, GENERATED from sigdb by ops/abigen/abi_gen.py:
    116 such imports across the seven translated macOS 27 GUI binaries, of which these are the ones
    whose C type is known.  Hand-written handlers above win — the generator never re-emits a name
    that already has one. */
 #define A2X_XRX1(v) (__arm_xr[1] = (unsigned long)(v))
-/* 10-20 swift_once IS NOT IN SIGDB, AND ITS SECOND ARGUMENT IS A FUNCTION POINTER INTO TRANSLATED CODE.
+/* swift_once IS NOT IN SIGDB, AND ITS SECOND ARGUMENT IS A FUNCTION POINTER INTO TRANSLATED CODE.
    Untyped, the generic adapter hands libswiftCore the raw arm64 address; libswiftCore CALLS it and the CPU
    executes the arm64 image, which is mapped read-only — the kernel logged
       "Data/Stack execution not permitted: Dock[...] at virtual address 0x1001d5000, protections were read-only"
@@ -1812,14 +1812,14 @@ void __arm2x86_abi_swift_once(void) {
     f((long *)A2X_RX(0), (void (*)(void *))__arm2x86_cb(A2X_RX(1)), (void *)A2X_RX(2));
 }
 #include "abi_structs_gen.c"
-#include "abi_audit.c"   /* audit_token_t by value outside sigdb (10-29, the menu bar) */
-#include "abi_sls.c"     /* transforms by value into SkyLight SPI (11-09, the window drag) */
+#include "abi_audit.c"   /* audit_token_t by value outside sigdb (the menu bar) */
+#include "abi_sls.c"     /* transforms by value into SkyLight SPI (the window drag) */
 #include "abi_hfa_gen.c" /* results of three or four doubles, layouts measured on both architectures */
 #include "abi_sbx.c"    /* sandbox_check: a daemon asking whether it entered its own sandbox */
 #include "abi_rect2.c"  /* structure results of calls that take pointers or large structures, read from the x86 code */
 #include "abi_cfdate.c"  /* Gregorian dates: an integer and a floating half in one 16-byte value */
 #include "abi_swiftrepl.c" /* a function address compared by the Swift runtime must arrive unchanged */
-#include "abi_spi.c"     /* the rest of the stack-argument sweep (11-09) */
+#include "abi_spi.c"     /* the rest of the stack-argument sweep */
 
 void __arm2x86_abi_NSPointInRect(void) {
     static signed char (*f)(a2x_p2, a2x_r4); if (!f) f = a2x_need("NSPointInRect");
@@ -1831,7 +1831,7 @@ void __arm2x86_abi_CAFrameRateRangeMake(void) {
     a2x_f3 r = f(A2X_VF(0), A2X_VF(1), A2X_VF(2)); memset(__arm2x86_rf + 80, 0, 48);
     A2X_VF(0) = r.lo; A2X_VF(1) = r.hi; A2X_VF(2) = r.pref;
 }
-/* 10-05 SSLCipherSuite is uint16_t on arm64 and uint32_t on x86-64 (measured: ops structsz, every pointer arg of every
+/* SSLCipherSuite is uint16_t on arm64 and uint32_t on x86-64 (measured: ops structsz, every pointer arg of every
    import sized on both targets — these three are the only cipher-array imports, all called by Galaxy's curl/SecureTransport).
    Bound natively, SSLGetSupportedCiphers wrote count*4 bytes into curl's count*2 buffer: a HEAP OVERFLOW on every TLS
    connect (curl_global_init_mem routes curl's malloc to the game). SSLSetEnabledCiphers read pairs of suites as one;
@@ -1857,10 +1857,10 @@ void __arm2x86_abi_SSLGetNegotiatedCipher(void) {
     uint16_t *out = (uint16_t *)A2X_RX(1); uint32_t w = 0;
     int st = f((void *)A2X_RX(0), out ? &w : 0); if (out) *out = (uint16_t)w; A2X_RX(0) = (uint64_t)(int64_t)st;
 }
-/* 10-05 curl_easy_setopt / curl_easy_getinfo are VARIADIC, and Apple arm64 passes EVERY variadic argument on the STACK
+/* curl_easy_setopt / curl_easy_getinfo are VARIADIC, and Apple arm64 passes EVERY variadic argument on the STACK
    (measured: all 26 setopt sites in Cyberpunk do `str <value>, [sp]` and never set x2). sigdb has no curl, so both went
    through the untyped x0-x7 adapter and native libcurl took x2 — whatever the previous call left — as CURLOPT_URL,
-   CURLOPT_WRITEDATA and CURLOPT_WRITEFUNCTION (ops/boundary: the variadic-through-adapter census, 10-05). Every option
+   CURLOPT_WRITEDATA and CURLOPT_WRITEFUNCTION (ops/boundary: the variadic-through-adapter census). Every option
    value is one 8-byte slot (long, pointer, curl_off_t, function); function options are arm64 code and are adapted. */
 #include <curl/curl.h>
 void __arm2x86_abi_curl_easy_setopt(void) {
@@ -1873,15 +1873,15 @@ void __arm2x86_abi_curl_easy_getinfo(void) {
     static CURLcode (*f)(CURL *, CURLINFO, ...); if (!f) f = a2x_need("curl_easy_getinfo");
     A2X_RX(0) = (uint64_t)(uint32_t)f((CURL *)A2X_RX(0), (CURLINFO)(int32_t)A2X_RX(1), *(void **)__arm_sp);
 }
-/* 10-05 _availability_version_check returns bool, and x86 libsystem leaves the VERSION in %eax's upper bytes
-   (`movl 12(%rsi),%eax; cmpl ..; setbe %al; retq`, disassembled on the mini). It reaches the untyped adapter (no sigdb
+/* _availability_version_check returns bool, and x86 libsystem leaves the VERSION in %eax's upper bytes
+   (`movl 12(%rsi),%eax; cmpl ..; setbe %al; retq`, disassembled on an M4). It reaches the untyped adapter (no sigdb
    entry), and the arm64 caller tests the whole register (`cbz w0` after __isPlatformVersionAtLeast): every @available
    check read TRUE. The answer is narrowed to 0/1, the way an arm64 callee hands back a bool. */
 void __arm2x86_abi_availability_version_check(void) {
     static _Bool (*f)(uint32_t, const void *); if (!f) f = a2x_need("_availability_version_check");
     A2X_RX(0) = f((uint32_t)A2X_RX(0), (const void *)A2X_RX(1)) ? 1 : 0;
 }
-/* 10-20 avmediainfo on macOS 27 printed a track's `Duration: nan seconds` (native 0.768) and a `Movie matrix` line
+/* avmediainfo on macOS 27 printed a track's `Duration: nan seconds` (native 0.768) and a `Movie matrix` line
       native never prints. Not the message send — the asset's own CMTime came back through msg_send's _stret path intact
       (`0.768 seconds (36887/48000)`). Both come from C imports sigdb marks 'x' (a struct by value), which reached the
       untyped adapter: AAPCS64 passes a > 16-byte struct as a POINTER in x0/x1, x86-64 passes the bytes ON THE STACK, so
@@ -1953,7 +1953,7 @@ static void imp_handler(ffi_cif *cif, void *ret, void **args, void *ud) {
         if (ns > sizeof stk - 64) die2("more than 448 bytes of stack arguments", c->types);
     }
     if (ns) { unsigned long sp = (sp0 - ns) & ~15UL; memcpy((void *)sp, stk, ns); __arm_sp = sp; }
-    /* 10-20 A SMALL STRUCT RETURN CAN STILL BE A MEMORY RETURN, AND x8 ARRIVED AS 0. The rule here was
+    /* A SMALL STRUCT RETURN CAN STILL BE A MEMORY RETURN, AND x8 ARRIVED AS 0. The rule here was
           "struct larger than 16 bytes -> x8", which is only half of AAPCS64: a Composite Type that is NOT
           trivially copyable (a C++ class with a copy constructor or a destructor) is returned in memory at
           ANY size. Finder's -[TRunAfterHelper postFunctor:delayInSec:onMainThread:] is encoded
@@ -1998,7 +1998,7 @@ static void imp_handler(ffi_cif *cif, void *ret, void **args, void *ud) {
                 a2x_sret_via_x8 = 1;
             } else if (sret == 2 && (memcmp(sbuf, A2X_SRET_POISON, rt->size) != 0 || RX(0) == (uint64_t)sbuf)) {
                 memcpy(ret, sbuf, rt->size);   /* not trivially copyable: it came back through x8 */
-                a2x_sret_via_x8 = 1;           /* 10-21 and tell msg_send, so the CALLER's x8 gets it too */
+                a2x_sret_via_x8 = 1;           /* and tell msg_send, so the CALLER's x8 gets it too */
             } else {   /* <= 16 bytes: x0 then x1 */
                 a2x_sret_via_x8 = 0;
                 memcpy(ret, &RX(0), rt->size > 8 ? 8 : rt->size);
@@ -2009,7 +2009,7 @@ static void imp_handler(ffi_cif *cif, void *ret, void **args, void *ud) {
     memcpy(__arm2x86_rf, saved, sizeof saved);
 }
 
-/* 10-28 A NATIVE CALLER ENTERING A RAW GUEST IMP WITH A MEMORY (sret) RETURN SHIFTED EVERY ARGUMENT BY ONE.
+/* A NATIVE CALLER ENTERING A RAW GUEST IMP WITH A MEMORY (sret) RETURN SHIFTED EVERY ARGUMENT BY ONE.
       A guest class that libobjc realized in place keeps the guest's own IMPs, so AppKit's objc_msgSend_stret lands on
       guest code through the universal trampoline (host.c recover_guest_call), which mapped rdi->x0 blindly. For a
       method returning a struct > 16 bytes (NSRect from -splitView:effectiveRect:forDrawnRect:ofDividerAtIndex:) rdi is
@@ -2018,12 +2018,12 @@ static void imp_handler(ffi_cif *cif, void *ret, void **args, void *ud) {
     No signature at the fault, so the IMP itself is the key: a table filled at registration from the guest class's
       own method lists (see below). info: [0] 1 memory / 2 HFA-in-memory,
       [1] size, [2] ffi_type*. Anything unproven returns 0 and the old register mapping stands. */
-/* 10-28 23:4x THE FIRST PROBE ASKED THE RUNTIME (object_getClass + class_getInstanceMethod) FROM INSIDE A
+/* 23:4x THE FIRST PROBE ASKED THE RUNTIME (object_getClass + class_getInstanceMethod) FROM INSIDE A
       NATIVE->GUEST ENTRY, and a native caller can be libobjc itself mid-lookup: Terminal and Console died in
       objc_lookUpImpOrForward (A/B: without the probe ALIVE 2/2, with it rc=139 2/2). The answer is now read once,
       at registration, off the guest class's own method lists, and the probe is a table lookup that calls nothing.
     Only in-place classes keep raw guest IMPs (twins get make_imp wrappers), so they are the ones scanned. */
-/* 11-05 r14i: A NATIVE CALLER PASSING A STRUCT WIDER THAN 16 BYTES BY VALUE TO A RAW GUEST IMP. x86-64 puts it in memory on the
+/* r14i: A NATIVE CALLER PASSING A STRUCT WIDER THAN 16 BYTES BY VALUE TO A RAW GUEST IMP. x86-64 puts it in memory on the
       stack; arm64 puts an all-float struct of up to 4 leaves in v registers and anything else behind a pointer. The trampoline
       copied xmm0-7 to v0-7, so the guest read stale registers. Measured: MenuBarCore.DisplayItemAppKitWindow
       -constrainFrameRect:toScreen: was asked for {0,1050,1920,30} and AppKit received {0,1920,0,0}, then {1920,nan}: uncaught
@@ -2156,7 +2156,7 @@ static int is_arm(unsigned long a);
 static void a2x_sret_put(unsigned long imp, const char *ty) {
     a2x_bv_put(imp, ty);
     ffi_type *rt = 0;
-    /* 10-29 parse_type leaves a plain struct UNLAID (size 0; libffi lays it at prep time), so `size <= 16` refused
+    /* parse_type leaves a plain struct UNLAID (size 0; libffi lays it at prep time), so `size <= 16` refused
           EVERY struct and the table stayed empty: measured 0 entries in Shortcuts with 9 struct returns in its lists. */
     if (!imp || !ty || !*ty || !parse_type(ty, &rt) || !rt || rt->type != FFI_TYPE_STRUCT) return;
     lay(rt);
@@ -2199,7 +2199,7 @@ static void a2x_sret_scan_list(unsigned long ml) {
         else a2x_sret_put(*(unsigned long *)(e + 16), *(const char **)(e + 8));
     }
 }
-/* 10-30 EVERY class_ro_t THE IMAGE OWNS, NOT ONLY THE CLASSES THE REGISTRATION PATHS HAPPEN TO TOUCH.
+/* EVERY class_ro_t THE IMAGE OWNS, NOT ONLY THE CLASSES THE REGISTRATION PATHS HAPPEN TO TOUCH.
       App Store ShelfPagingControlsView: ro 0x1005bbcf8 (flags 0x184, name _TtC9App_Store23ShelfPagingControlsView)
       sits in __DATA,__objc_data beside its metadata, the class is NOT in __objc_classlist, no swift_updateClassMetadata
       ran for it, and its baseMethods list (0x1005bbba0, 14 entries, entsize 24) holds the -frame IMP 0x100017514
@@ -2270,7 +2270,7 @@ void a2x_tramp_sret_store(const unsigned long *info, void *buf, const unsigned c
     for (int j = 0; j < nh && j < k; j++) memcpy(leaf[j], vs + 16 * j, isd ? 8 : 4);
 }
 
-/* rung 6 (10-03 review): __cxa_atexit WITHOUT the callback pool. Cyberpunk makes 109,941 static-destructor registrations
+/* rung 6 (review): __cxa_atexit WITHOUT the callback pool. Cyberpunk makes 109,941 static-destructor registrations
  *    through at least 3,294 distinct functions (measured off its disassembly); the 2,048-slot trampoline pool would abort
  *    before the first frame. Each registration becomes a heap record {fn, obj} under ONE native handler, which runs the
  *    arm64 destructor through the register-file door. dso passes through untouched (libSystem groups by it, __cxa_finalize). */
@@ -2293,10 +2293,10 @@ int __arm2x86_cxa_atexit(unsigned long fn, unsigned long obj, unsigned long dso)
     return __cxa_atexit(atx_run, r, (void *)dso);
 }
 
-/* 10-20 libffi's own ffi_closure_alloc asks for an anonymous W+X mapping, and macOS 27 refuses it in some
+/* libffi's own ffi_closure_alloc asks for an anonymous W+X mapping, and macOS 27 refuses it in some
       processes: the translated mbsystemadministration (Setup Assistant's daemon) died registering its first method
       ("FATAL: objc_bridge: ffi closure isInClamshellMode"), the springboard waited on it forever, and loginwindow never
-      got past 60%. 10-13 fixed the same refusal for loginwindow/WindowServer alone with libffj.dylib's MAP_JIT
+      got past 60%. fixed the same refusal for loginwindow/WindowServer alone with libffj.dylib's MAP_JIT
       allocator; this is that allocator inside the bridge, so every translated program has it. On x86_64 a MAP_JIT
       region is plainly RWX (the write-protect toggle is an arm64 rule), which is exactly what ffi_prep_closure_loc
       needs: it writes the trampoline through the same pointer the trampoline is called at. Closures are never freed
@@ -2335,7 +2335,7 @@ static ffi_closure *a2x_closure_alloc(void **code) {
     return c;
 }
 
-/* 10-20 A TRANSLATED INDIRECT CALL CAN LAND ON ONE OF OUR OWN IMP CLOSURES. SystemUIServer does
+/* A TRANSLATED INDIRECT CALL CAN LAND ON ONE OF OUR OWN IMP CLOSURES. SystemUIServer does
       `IMP imp = [obj methodForSelector:sel]; imp(obj, sel);` — in the genuine arm64 binary that is
       fn_10000b2f8's `bl _objc_msgSend` / `mov x8, x0` / `blraaz x8` — so the real ObjC runtime hands
       the translated program back the closure make_imp() registered for that method, and the translated
@@ -2364,10 +2364,10 @@ unsigned long __arm2x86_objc_imp_target(unsigned long t) {
 
 static IMP make_imp(unsigned long armimp, const char *types, const char *selname) {
     struct imp_ctx *c = calloc(1, sizeof *c); c->imp = armimp;
-    /* 10-20 WAS strncpy into char[256]: a longer encoding was cut mid-type and parsed as a different signature */
+    /* WAS strncpy into char[256]: a longer encoding was cut mid-type and parsed as a different signature */
     c->types = strdup(types);
     const char *t = parse_type(c->types, &c->rt);
-    /* 10-26 THE FRAME SIZE IS READ, NOT SKIPPED. With the per-argument offsets below it is the only thing
+    /* THE FRAME SIZE IS READ, NOT SKIPPED. With the per-argument offsets below it is the only thing
           in a method encoding that measures a type clang wrote no width for, and a2x_lane's 16 bytes is a
           measurement that has to be checkable. The last argument is measured against this. */
     unsigned long frame = 0;
@@ -2389,10 +2389,10 @@ static IMP make_imp(unsigned long armimp, const char *types, const char *selname
     }
     /* a lane in the LAST argument is measured against the frame size, which is where the frame ends */
     if (lane_sz && frame > lane_off) { ffi_type *fx = a2x_lane_check(selname, c->types, lane_arg, lane_sz, frame - lane_off); if (fx) c->at[lane_arg] = fx; }
-    /* 10-03 every AAPCS64 struct return is carried now (@__arm_xr brings x1 and v1-v3 back, takes x8 in):
+    /* every AAPCS64 struct return is carried now (@__arm_xr brings x1 and v1-v3 back, takes x8 in):
        HFA of 1-4 in v0-v3, any other struct of <= 16 bytes in x0:x1, a larger one through the x8 buffer.
         WAS: only nh == 1 or <= 8 bytes — Cyberpunk's -windowResolution (a size) stopped the first launch.
-        10-20 a `nh > 4` die2 stood here and killed Dock on `previewRect` (6 doubles). hfa4() now calls that
+        a `nh > 4` die2 stood here and killed Dock on `previewRect` (6 doubles). hfa4() now calls that
           NOT an HFA, which is what AAPCS64 says, and the x8 path above already carries it — nothing left to refuse. */
     if (ffi_prep_cif(&c->cif, FFI_DEFAULT_ABI, (unsigned)c->na, c->rt, c->at) != FFI_OK) die2("ffi_prep_cif (closure)", selname);
     void *code = NULL; ffi_closure *cl = a2x_closure_alloc(&code);
@@ -2400,7 +2400,7 @@ static IMP make_imp(unsigned long armimp, const char *types, const char *selname
     return (IMP)code;
 }
 
-/* 10-20 THE C++ IVARS OF A TRANSLATED CLASS WERE NEVER CONSTRUCTED. 996 of Finder's 1,742 classes
+/* THE C++ IVARS OF A TRANSLATED CLASS WERE NEVER CONSTRUCTED. 996 of Finder's 1,742 classes
       carry RO_HAS_CXX_STRUCTORS, and the runtime decides whether to run .cxx_construct from THAT flag in
       the class_ro_t — not from the method list. objc_allocateClassPair() builds a fresh class_ro_t without
       it and no API can set it, so for every class this bridge rebuilds, the runtime installed our
@@ -2464,7 +2464,7 @@ static void a2x_cxx_construct_chain(id obj, Class c) {
     IMP f = ctor_get(c);
     if (f) ((id (*)(id, SEL))f)(obj, sel_registerName(".cxx_construct"));
 }
-/* 10-20 THIS MUST NOT ALLOCATE THE OBJECT ITSELF. It did (class_createInstance), and a guard was then
+/* THIS MUST NOT ALLOCATE THE OBJECT ITSELF. It did (class_createInstance), and a guard was then
       added that refused to install the override wherever the inherited +allocWithZone: was not NSObject's —
       which took 4 REAL Finder classes out (TBrowserWindow, TCA3PartLayer, TShrinkToFitTextView,
       TShrinkToFitWindow) and left their C++ ivars zeroed again, because NSWindow, CALayer and NSTextView all
@@ -2543,7 +2543,7 @@ static void add_methods(Class cls, unsigned long ml, int replace, IMP *cxx_ctor_
             sel = sel_registerName(*(const char **)e); types = *(const char **)(e + 8); imp = *(unsigned long *)(e + 16);
         }
         const char *sn = sel_getName(sel);
-        /* 10-26 THIS GUARD SKIPPED EVERY METHOD THAT TAKES OR RETURNS A VECTOR, AND ITS REASONING WAS
+        /* THIS GUARD SKIPPED EVERY METHOD THAT TAKES OR RETURNS A VECTOR, AND ITS REASONING WAS
               WRONG. It refused any encoding starting with a digit or a closing bracket on the grounds that
               "the types pointer lands inside a longer string". It does not: the pointer is correct, and so
               is the relative-method-list reader above. What those strings are is a PARSE CURSOR — Chess's
@@ -2674,11 +2674,11 @@ static int a2x_stubcat_poll(id rcv) {
     return hit;
 }
 static struct armcls *gCls; static unsigned long gNCls;
-/* 10-26 classes whose superclass has not arrived yet, carried from one image's registration call to the
+/* classes whose superclass has not arrived yet, carried from one image's registration call to the
       next. See __arm2x86_objc_register: waiting inside a single call cannot work, because the superclass may
       live in an image that is registered later. */
 static unsigned long *gOwed; static unsigned long gNOwed;
-/* 10-21 REALIZE A SWIFT CLASS LATE, NOT AT REGISTRATION — THE ORDER IS THE WHOLE BUG.
+/* REALIZE A SWIFT CLASS LATE, NOT AT REGISTRATION — THE ORDER IS THE WHOLE BUG.
       `_swift_updateClassMetadataImpl` finds a class's ivars with libobjc's own fast-data trick:
           movabsq $0x7FFFFFFFFFF8, %rcx ; andq 32(%rax), %rcx   ; rcx = self->bits & FAST_DATA_MASK
           movq 48(%rcx), %r14                                   ; r14 = ro->ivars   (class_ro_t + 0x30)
@@ -2716,7 +2716,7 @@ static void a2x_realize_now(struct armcls *e) {
     rfs(e->n, 0);
     busy = 0;
 }
-/* 10-27 A CATEGORY ON A SWIFT CLASS THE IMAGE NEVER LISTED IS PARKED, NOT DROPPED. Such a class (Reminders'
+/* A CATEGORY ON A SWIFT CLASS THE IMAGE NEVER LISTED IS PARKED, NOT DROPPED. Such a class (Reminders'
       TTRMTemplatesListCellView, Shortcuts, FindMy) is absent from __objc_classlist and its static record is a metadata
       TEMPLATE — superclass word 0, no bind — which the Swift runtime completes IN PLACE the first time a metadata
       accessor runs (swift_updateClassMetadata{,2}). Calling class_replaceMethod on the template died in libobjc's
@@ -2774,7 +2774,7 @@ static void a2x_pc_poll(unsigned long a) {
     }
     gPCbusy = 0;
 }
-/* 10-21 THE NAME HAS TO BE IN libobjc's TABLE WHEN NATIVE CODE ASKS FOR IT, AND REALIZATION IS WHAT PUBLISHES IT.
+/* THE NAME HAS TO BE IN libobjc's TABLE WHEN NATIVE CODE ASKS FOR IT, AND REALIZATION IS WHAT PUBLISHES IT.
       Lazy realization (above) kept Swift happy and hid every Swift class from `NSClassFromString`: native AppKit's
       NSApplicationMain looks up the NSPrincipalClass BY NAME before any guest code touches the class, got nil, and
       exited ("Unable to find class: Application"). A guest-side hook cannot help — the caller is native.
@@ -2830,7 +2830,7 @@ static unsigned long a2x_twin_guest_addr(Class c) {
 /* the guest class record a registered class stands for, for callers outside this file (host.c: bundleForClass:) */
 unsigned long __arm2x86_twin_guest_addr(void *cls) { return a2x_twin_guest_addr((Class)cls); }
 
-/* 10-21 ONE CLASS, TWO IDENTITIES — `Could not cast value of type 'Application' (0x60000070de00)
+/* ONE CLASS, TWO IDENTITIES — `Could not cast value of type 'Application' (0x60000070de00)
       to 'Application' (0x7ff8496e4658)`, then swift_dynamicCastFailure -> abort. That is ControlCenter's SIGABRT,
       19 times in ten minutes of a live session.
       WHY: `swift_getObjCClassMetadata(cls)` returns `cls` itself when `cls->isTypeMetadata()` — a real Swift
@@ -2861,14 +2861,14 @@ void __arm2x86_abi_swift_getObjCClassMetadata(void) {
 }
 /* the matched pair: with the above, metadata for one of our Swift classes IS the class, so hand it straight
       back rather than letting the native unwrapper assert on a class without the stable-ABI bit. */
-/* 10-21 BOTH PRODUCERS OF A TYPE MUST AGREE, OR THE FIX BECOMES THE BUG. `swift_getObjCClassMetadata`
+/* BOTH PRODUCERS OF A TYPE MUST AGREE, OR THE FIX BECOMES THE BUG. `swift_getObjCClassMetadata`
       and `swift_getObjectType` are two doors to the same answer; ControlCenter calls the first 31 times and the
       SECOND 355 times, 8 of those feeding objc_msgSendSuper2 directly. Overriding only the first would leave
       `swift_getObjectType(anInstance)` still handing back the ObjCClassWrapper, so `type(of: x) == T.self` and
       `swift_dynamicCast` (which takes BOTH source and target metadata) would mismatch — the same defect inverted.
       With the guest record realized, native would answer correctly on its own; this keeps the two doors in step
       on the fallback path too, where the class was rebuilt and carries no stable-ABI bit. */
-/* 10-21 DIAGNOSTIC: swift_updateClassMetadata faults identically in the Dock AND WindowManager —
+/* DIAGNOSTIC: swift_updateClassMetadata faults identically in the Dock AND WindowManager —
       `_swift_updateClassMetadataImpl+0x1a7`, fault address 0x80080008, r14 = 0x80080000, i.e. it read [r14+8]
       with r14 a field TYPE LAYOUT pointer of 0x80080000. That path only exists now that realization made our
       guest classes genuine Swift classes, so the runtime completes them and asks for their field layouts.
@@ -2888,7 +2888,7 @@ static int a2x_readable(const void *p) {
 static void a2x_ucm(const char *nm, void *fp) {
     unsigned long self_ = A2X_RX(0), fl = A2X_RX(1), n = A2X_RX(2), fts = A2X_RX(3), fos = A2X_RX(4);
     static int said;
-    /* C2 11-06 this dump prints n+3 fieldTypes on purpose ("PAST THE END") on EVERY hosted Swift program, and the
+    /* C2 this dump prints n+3 fieldTypes on purpose ("PAST THE END") on EVERY hosted Swift program, and the
           kmutil report on the 27.2 box was read as a crash because of it. It is a diagnostic: ask for it. */
     static int want = -1;
     if (want < 0) want = A2X_DBGENV("ARM2X86_TRACE_UCM") ? 1 : 0;
@@ -2966,7 +2966,7 @@ void __arm2x86_abi_swift_getObjCClassFromMetadata(void) {
 }
 #define RO(c) ((*(unsigned long *)((c) + 32)) & 0x00007ffffffffff8UL)
 
-/* 10-22 GUEST PROTOCOLS WERE NEVER GIVEN TO THE RUNTIME. libobjc fixes up a loaded image's protocols itself (sets the isa,
+/* GUEST PROTOCOLS WERE NEVER GIVEN TO THE RUNTIME. libobjc fixes up a loaded image's protocols itself (sets the isa,
       folds a duplicate into the canonical copy, rewrites __objc_protorefs); a guest image is mapped by the shim, so its
       protocol_t records kept isa 0 and every `@protocol(X)` handed native code a guest struct. MenuBarAgent: BoardServices
       `+[BSObjCProtocol protocolForProtocol:]` got 0x10043b120 (isa 0) and objc_retain faulted at 0x20. Map each one to the
@@ -3006,7 +3006,7 @@ static Protocol *a2x_map_protocol(unsigned long p, int depth) {
     a2x_proto_methods(pr, *(unsigned long *)(p + 40), NO, YES);
     a2x_proto_methods(pr, *(unsigned long *)(p + 48), NO, NO);
     objc_registerProtocol(pr);
-    /* 10-27 THE RUNTIME API CANNOT EXPRESS _extendedMethodTypes, SO THE REBUILT PROTOCOL HAD NONE.
+    /* THE RUNTIME API CANNOT EXPRESS _extendedMethodTypes, SO THE REBUILT PROTOCOL HAD NONE.
           Maps died on `+[NSXPCInterface interfaceWithProtocol:]`: NSInvalidArgumentException, "Unable to get
           extended method signature from Protocol data (MapsConnectionBrokerEndpointConsumer /
           listenerEndpointDidChange:forInterface:)". Foundation needs the EXTENDED encoding (the one that
@@ -3061,11 +3061,11 @@ void __arm2x86_objc_protocols(unsigned long pl, unsigned long npl, unsigned long
 }
 void __arm2x86_objc_register(unsigned long cl, unsigned long ncl, unsigned long cat, unsigned long ncat,
                              unsigned long refs, unsigned long nrefs, unsigned long srefs, unsigned long nsrefs) {
-    /* 10-03: WAS an unconditional calloc — called once per IMAGE, it dropped the earlier images' classes while gNCls kept
+    /* WAS an unconditional calloc — called once per IMAGE, it dropped the earlier images' classes while gNCls kept
           counting, so the next image wrote past the new array. Allocate once; the realloc after each add grows it. */
     if (!gCls) gCls = calloc(2, sizeof *gCls);
     const unsigned long first = gNCls;   /* this image's classes start here */
-    /* 10-30 THE MEMORY-RETURN (sret) TABLE WAS FILLED ONLY ON TWO REGISTRATION PATHS, AND NEVER FOR CATEGORIES.
+    /* THE MEMORY-RETURN (sret) TABLE WAS FILLED ONLY ON TWO REGISTRATION PATHS, AND NEVER FOR CATEGORIES.
           App Store: a native caller (objc_msgSend_stret from AppKit) entered a guest -frame override, rdi was the
           NSRect result buffer, recover_guest_call did not shift (the IMP was not in a2x_sret_tab) and [super frame]
           ran with self = a native stack address. The table is keyed by IMP and is read by the trampoline, so it must
@@ -3083,7 +3083,7 @@ void __arm2x86_objc_register(unsigned long cl, unsigned long ncl, unsigned long 
         a2x_sret_scan_list(*(unsigned long *)(ct + 24));
     }
     if (A2X_DBGENV("ARM2X86_TRACE_SRET")) fprintf(stderr, "[sret] image scan done: %u memory-return IMPs in the table\n", a2x_sret_n);
-    /* 10-26 A SUPERCLASS IN ANOTHER GUEST IMAGE STALLED THIS LOOP, AND THE ABORT BLAMED THE WRONG THING.
+    /* A SUPERCLASS IN ANOTHER GUEST IMAGE STALLED THIS LOOP, AND THE ABORT BLAMED THE WRONG THING.
           Registration runs once per IMAGE (host.c walks g_img and calls this for each one), and the wait below
           — "its superclass is ours and not built yet" — can only ever be satisfied from the SAME call's list.
           So a class whose superclass lives in a different guest image never became built, no pass made
@@ -3110,13 +3110,13 @@ void __arm2x86_objc_register(unsigned long cl, unsigned long ncl, unsigned long 
             unsigned long c = work[i]; int seen = 0;
             if (!c) continue;                        /* settled on an earlier pass of this call */
             for (unsigned long k = 0; k < gNCls; k++) if (gCls[k].a == c) seen = 1;
-            /* 10-26 A CLASS ALREADY REGISTERED IS SETTLED, NOT PENDING. `done` counted REGISTRATIONS, so
+            /* A CLASS ALREADY REGISTERED IS SETTLED, NOT PENDING. `done` counted REGISTRATIONS, so
                   a class some earlier call had already built — which the owed list above hands straight back,
                   and which two images listing the same record also produces — left done < ncl for ever and
                   the loop died on its own success. */
             if (seen) { work[i] = 0; done++; progress = 1; continue; }
             unsigned long sup = *(unsigned long *)(c + 8);
-            /* 10-21 ASK THE MAP, NOT mapcls()'s FALLBACK. mapcls() returns (Class)a when it holds no entry,
+            /* ASK THE MAP, NOT mapcls()'s FALLBACK. mapcls() returns (Class)a when it holds no entry,
                   so `mapcls(sup) == sup` used to mean "ours and not built yet". A REALIZED Swift class maps to its OWN
                   guest record, so that test now means BOTH "not built" and "built" — the loop skipped every class on
                   every pass, made no progress, and died with FATAL "a class's superclass never resolved" (Dock, 5/5
@@ -3128,7 +3128,7 @@ void __arm2x86_objc_register(unsigned long cl, unsigned long ncl, unsigned long 
             }
             unsigned long ro = RO(c), mro = RO(*(unsigned long *)c);
             const char *name = *(const char **)(ro + 24);
-            /* 10-20 A ZERO SUPERCLASS SLOT IS ALMOST NEVER A ROOT CLASS. In the image the slot reads 0 and carries a
+            /* A ZERO SUPERCLASS SLOT IS ALMOST NEVER A ROOT CLASS. In the image the slot reads 0 and carries a
                   BIND to a native class (Dock's DockCore.SystemAppearanceMonitor: `superclass 0x0 _OBJC_CLASS_$_NSObject`),
                   so if the superclass bind has not landed before this runs we hand allocateClassPair Nil and silently
                   create a ROOT class. Its `super` then resolves nowhere — and -[SystemAppearanceMonitor init] was
@@ -3137,21 +3137,21 @@ void __arm2x86_objc_register(unsigned long cl, unsigned long ncl, unsigned long 
             if (A2X_DBGENV("ARM2X86_TRACE_REGCLS")) { fprintf(a2x_errf(), "[regcls] %s rec=%#lx sup=%#lx supmap=%p\n", name, c, sup, sup ? (void *)mapcls(sup) : 0); fflush(a2x_errf()); }
             if (!sup) fprintf(a2x_errf(), "objc_bridge: %s has a NULL superclass slot — registering it as a ROOT class. If it"
                               " is not genuinely a root class, its superclass bind had not been applied yet.\n", name);
-            /* 10-20 A SWIFT CLASS IS WIDER THAN AN ObjC ONE, AND THE EXTRA WORDS ARE LOAD-BEARING.
+            /* A SWIFT CLASS IS WIDER THAN AN ObjC ONE, AND THE EXTRA WORDS ARE LOAD-BEARING.
                   objc's class object ends at 0x28 (isa, superclass, cache, bits); a Swift class metadata continues
                   with flags, instance/class sizes and — at +0x40 — its CONTEXT DESCRIPTOR. Rebuilt with
                   objc_allocateClassPair(…, 0) those words do not exist, so the descriptor reads 0.
                 Measured: swift::TargetMetadata::isCanonicalStaticallySpecializedGenericMetadata does
                      movq 0x40(%rdi), %rax ; testb $-0x80, (%rax)
                   with NO null check, so instantiating ANY generic over such a class faults at 0. A five-line repro
-                  (`struct Box<T> { var v: T?; let id: Int }`) died 10/10, and that is what kept the Dock — and with
+                  (`struct Box<T> { var v: T?; let id: Int }`) died, and that is what kept the Dock — and with
                   it every AppKit app, because they all register with the Dock — off the macOS 27 desktop.
                 So ask for the guest class's own tail as extraBytes and copy it below, after registration. */
             uint32_t gclsz = 0;
             {   unsigned long dataw = *(unsigned long *)(c + 0x20);     /* bits 0/1 = is-Swift (legacy/stable) */
                 if (dataw & 3) { uint32_t sz = *(uint32_t *)(c + 0x38); /* classSize */
                     if (sz > 0x28 && sz < 0x4000) gclsz = sz; } }
-            /* 10-21 A SWIFT CLASS IS ITS OWN METADATA — REALIZE THE GUEST RECORD, DO NOT REBUILD IT.
+            /* A SWIFT CLASS IS ITS OWN METADATA — REALIZE THE GUEST RECORD, DO NOT REBUILD IT.
                   Rebuilding with objc_allocateClassPair cannot reproduce two things the Swift runtime requires, and
                   both cost a desktop app tonight:
                   • the FULL-METADATA PREFIX at cls-8. `Metadata::getTypeLayout()` is
@@ -3202,7 +3202,7 @@ void __arm2x86_objc_register(unsigned long cl, unsigned long ncl, unsigned long 
                                 "rebuilt instead, so their metadata prefix and stable-ABI bit are missing\n"); }
                 }
             }
-            /* 10-21 AN EXPORTED CLASS MUST BE REGISTERED AT ITS GUEST ADDRESS, OR NATIVE CONSUMERS GET AN
+            /* AN EXPORTED CLASS MUST BE REGISTERED AT ITS GUEST ADDRESS, OR NATIVE CONSUMERS GET AN
                   UNREGISTERED STRUCT. xlat2 emits every data export as an ABSOLUTE symbol equal to the guest
                   address (`_OBJC_CLASS_$_X = 0x2000xxxxx`, xlat2.py ~1609), so a native binary that links this
                   dylib binds `_OBJC_CLASS_$_X` to the guest class record. Build a twin elsewhere and that symbol
@@ -3254,7 +3254,7 @@ void __arm2x86_objc_register(unsigned long cl, unsigned long ncl, unsigned long 
             }
             if (!realized) {
             ns = objc_allocateClassPair(sup ? mapcls(sup) : Nil, name, gclsz ? gclsz - 0x28 : 0);
-            /* 10-20 A CLASS NAME A NATIVE FRAMEWORK ALREADY REGISTERED. macOS 27's SetupAssistantSpringboard defines
+            /* A CLASS NAME A NATIVE FRAMEWORK ALREADY REGISTERED. macOS 27's SetupAssistantSpringboard defines
                   SAFacelessConfiguration, which the native SetupAssistant framework also defines; allocateClassPair refused
                   the duplicate, the bridge died, the springboard aborted, and loginwindow waited forever at 60% for its
                   macbuddy.ready signal — the black screen. Apple's runtime keeps BOTH ("Class X is implemented in both"):
@@ -3282,7 +3282,7 @@ void __arm2x86_objc_register(unsigned long cl, unsigned long ncl, unsigned long 
             unsigned long pl = *(unsigned long *)(ro + 40);
             if (pl) { unsigned long n = *(unsigned long *)pl;
                 for (unsigned long k = 0; k < n; k++) { unsigned long p = ((unsigned long *)(pl + 8))[k];
-                    /* 10-20 a null entry in the protocol list read through null; the list is image data, never trusted */
+                    /* a null entry in the protocol list read through null; the list is image data, never trusted */
                     if (!p) continue;
                     const char *pn = *(const char **)(p + 8);
                     Protocol *pr = pn ? objc_getProtocol(pn) : 0; if (pr) class_addProtocol(ns, pr); } }
@@ -3304,7 +3304,7 @@ void __arm2x86_objc_register(unsigned long cl, unsigned long ncl, unsigned long 
                the ivar destroyer. Copied verbatim from the guest class, which already holds the right values; objc
                itself never reads past 0x28, so these bytes are ours. */
             if (gclsz) memcpy((char *)ns + 0x28, (const char *)(c + 0x28), gclsz - 0x28);
-            /* 10-20 A NULL DEREF AT ADDRESS 0 KILLED FINDER HERE, three frames from main. class_addIvar() above is
+            /* A NULL DEREF AT ADDRESS 0 KILLED FINDER HERE, three frames from main. class_addIvar() above is
                   allowed to FAIL (the runtime refuses a duplicate name, and refuses everything once the pair is
                   registered), and this loop then called ivar_getOffset(NULL), which reads through null. The ivar's
                   offset variable can also be absent, and *off = … then WRITES to null. Neither case said anything.
@@ -3341,7 +3341,7 @@ void __arm2x86_objc_register(unsigned long cl, unsigned long ncl, unsigned long 
             work[i] = 0; done++; progress = 1;
         }
     }
-    /* 10-26 OWED, NOT FATAL — and it says WHICH class and WHICH superclass, which the empty die2 never
+    /* OWED, NOT FATAL — and it says WHICH class and WHICH superclass, which the empty die2 never
           did. A class still unsettled here is waiting on a guest image that has not registered yet, and the
           next call retries the whole list. The cost of the trade is explicit: if no later image ever supplies
           the superclass, the program runs with those classes unregistered instead of aborting, and these
@@ -3366,13 +3366,13 @@ void __arm2x86_objc_register(unsigned long cl, unsigned long ncl, unsigned long 
     free(work);
     for (unsigned long i = 0; i < ncat; i++) {   /* categories: cat_t {name, cls, instanceMethods, classMethods, protocols ...} */
         unsigned long ct = ((unsigned long *)cat)[i]; Class tc = mapcls(*(unsigned long *)(ct + 8));
-        /* 10-27 THIS SKIP WAS SILENT, and it is the only place a category on a class whose
+        /* THIS SKIP WAS SILENT, and it is the only place a category on a class whose
               _OBJC_CLASS_$_ import never resolved could ever have been reported. Photos sends a category
               CLASS method to the NATIVE AVPlayer metaclass and the runtime has never heard of it
               ("NO ENCODING px_enableAutomaticContentAwareAudioRouting: class=AVPlayer meta=1 guestTwin=0x0
               respondsTo=0"), which is indistinguishable from a bad receiver until this line says which
               category it dropped and what it could not resolve. */
-        /* 10-27 A CATEGORY ON A SWIFT CLASS THE IMAGE NEVER LISTED CRASHED libobjc (pc 0, fault 0x20, in
+        /* A CATEGORY ON A SWIFT CLASS THE IMAGE NEVER LISTED CRASHED libobjc (pc 0, fault 0x20, in
               prepareMethodLists — Reminders `Reminders` on TTRMTemplatesListCellView 0x1005926f0; Shortcuts the same shape).
               That class is not in __objc_classlist (Swift registers it lazily through its metadata accessor), so nothing here
               ever built it and mapcls() fell back to the raw GUEST record — which class_replaceMethod then walked as if it
@@ -3428,7 +3428,7 @@ void __arm2x86_objc_register(unsigned long cl, unsigned long ncl, unsigned long 
                     cnm ? cnm : "(unnamed)", *(unsigned long *)(ct + 8));
             continue;
         }
-        /* 10-25 A CATEGORY ON A PENDING (UNREALIZED) SWIFT CLASS CRASHED libobjc. macOS 27 Shortcuts has a category
+        /* A CATEGORY ON A PENDING (UNREALIZED) SWIFT CLASS CRASHED libobjc. macOS 27 Shortcuts has a category
               `Shortcuts` on its own Swift class 0x100137c48; class_replaceMethod(windowShouldClose:) on the unrealized
               class died in prepareMethodLists (fault 0x20). Realize it at the moment something needs it to be a class,
               the same just-in-time rule as the by-name hook — eager realization for everything stays off. */
@@ -3461,7 +3461,7 @@ void __arm2x86_objc_register(unsigned long cl, unsigned long ncl, unsigned long 
     }
     for (unsigned long i = 0; i < nrefs; i++) { unsigned long *r = (unsigned long *)refs + i;
         if (is_arm(*r)) { make_writable(r, 8); *r = (unsigned long)mapcls(*r); } }
-    /* 10-20 A ZERO __objc_superrefs SLOT IS A SILENT INFINITE RECURSION. objc_msgSendSuper2 starts its lookup at
+    /* A ZERO __objc_superrefs SLOT IS A SILENT INFINITE RECURSION. objc_msgSendSuper2 starts its lookup at
           class_getSuperclass(super_class); hand it nil and libobjc restarts from the RECEIVER, so `super init` finds the
           class's own init and the object initialises itself until the stack is gone — measured on Dock's
           DockCore.SystemAppearanceMonitor, which looped init -> NSUserDefaults -> init through 60 MB of stack.
@@ -3472,7 +3472,7 @@ void __arm2x86_objc_register(unsigned long cl, unsigned long ncl, unsigned long 
           if (is_arm(*r)) { make_writable(r, 8); *r = (unsigned long)mapcls(*r); } }
       if (zero) fprintf(a2x_errf(), "objc_bridge: %lu of %lu __objc_superrefs slots are NULL — every `super` send through one"
                         " of them restarts at the receiver and recurses forever\n", zero, nsrefs); }
-    /* 10-21 ONE GUEST CLASS, HOW MANY LIVE CLASSES? There are two registration paths — a Swift class is
+    /* ONE GUEST CLASS, HOW MANY LIVE CLASSES? There are two registration paths — a Swift class is
           realized IN PLACE (`ns = (Class)c`, so the guest address itself becomes a valid Class) and a plain
           ObjC class gets an `objc_allocateClassPair` TWIN at a different address. If both ever happen for one
           guest class the program holds two live classes with the same name: `objc_getClass(name)` returns one
@@ -3521,7 +3521,7 @@ void __arm2x86_objc_register(unsigned long cl, unsigned long ncl, unsigned long 
                 "**%lu DUPLICATE** (twin AND guest address both registered)\n", tot, inplace, inplace_cls, inplace_reg, inplace_meta, twinned, dup);
         free(all);
     }
-    /* 10-23 OPT-IN EAGER REALIZATION — OFF BY DEFAULT, a diagnostic for one measured failure.
+    /* OPT-IN EAGER REALIZATION — OFF BY DEFAULT, a diagnostic for one measured failure.
           ControlCenter's Swift exclusivity trap fires two callback levels deep inside
           swift::MetadataCacheEntryBase<SingletonMetadataCacheEntry>::doInitialization: metadata for a guest
           class is being completed in the middle of unrelated work (a block copy helper, via
@@ -3533,7 +3533,7 @@ void __arm2x86_objc_register(unsigned long cl, unsigned long ncl, unsigned long 
     if (A2X_DBGENV("ARM2X86_EAGER_REALIZE"))
         for (unsigned long i = first; i < gNCls; i++)
             if (gCls[i].pending) a2x_realize_now(&gCls[i]);
-    /* 10-03: WAS from 0 — once per IMAGE, every earlier image's +load ran again. Only this image's classes. */
+    /* WAS from 0 — once per IMAGE, every earlier image's +load ran again. Only this image's classes. */
     for (unsigned long i = first; i < gNCls; i += 2) {   /* +load, as the runtime would for an image it loaded */
         Class c = gCls[i].n; unsigned int n = 0; Method *ms = class_copyMethodList(object_getClass((id)c), &n);
         for (unsigned int k = 0; k < n; k++) if (method_getName(ms[k]) == sel_registerName("load")) {
@@ -3582,7 +3582,7 @@ static void a2x_record_native_imp(IMP imp, SEL sel, const char *types) {
     if (p->na < 2 || ffi_prep_cif(&p->cif, FFI_DEFAULT_ABI, p->na, p->rt, p->at) != FFI_OK)
         die2("native IMP signature", types);
     /* Keep the existing generic marshaller; no receiver lookup and no objc_msgSend dispatch.
-        10-30 EXCEPT for a variadic IMP: only then is the plan classified, so it takes the simple path with the arm
+        EXCEPT for a variadic IMP: only then is the plan classified, so it takes the simple path with the arm
        stack tail (vtail). Every other direct IMP keeps exactly the ffi path it had. */
     { a2x_plan_classify(p, (const void *)imp); if (!p->vtail) { p->simple = 0; p->vtail = 0; } }
     e->target = (unsigned long)imp; e->sel = sel; e->plan = p; e->next = a2x_native_imps[bucket];

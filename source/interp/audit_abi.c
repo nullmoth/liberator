@@ -2,7 +2,7 @@
    reuses: host.c a2x_late_wrapper (the name -> host function table every bind consults first; gss_abi.c answers its
      misses first, this file answers what gss leaves); vararg.c's VFIX table moves the variadic tail of
      sandbox_check_by_audit_token off the arm stack into x3..x5 before the C door calls the wrapper below.
-   new-because: 11-01 offline ruler (studio, probe sbp.c): native x86 sandbox_check_by_audit_token("mach-lookup", 2|3)
+   new-because: offline ruler (an x86 PC, probe sbp.c): native x86 sandbox_check_by_audit_token("mach-lookup", 2|3)
      = 0 and audit_token_to_pid = our pid; the same arm64e probe under host 1101ai = -1, -1 and pid 0. audit_token_t is
      32 bytes: Apple arm64 passes a >16-byte struct as a POINTER in an x register, x86_64 passes it as 32 bytes on the
      stack. The generic adapter handed native code the pointer in rdi, so native read the token from the arm stack.
@@ -17,7 +17,7 @@
     NOT covered — named so nobody assumes they are: sandbox_extension_issue_*_to_process* and any other private API
       taking audit_token_t by value; add them here with a ruler line when an import list shows one.
    ARM2X86_NO_AUDITABI=1 turns the layer off (binds go native exactly as before); ARM2X86_TRACE_AUDIT=1 traces it.
-   Selftest (studio, real x86 libraries): clang -arch x86_64 -DAUDIT_ABI_SELFTEST audit_abi.c -o aut && ./aut
+   Selftest (an x86 Mac, real x86 libraries): clang -arch x86_64 -DAUDIT_ABI_SELFTEST audit_abi.c -o aut && ./aut
 */
 #include <dlfcn.h>
 #include <errno.h>
@@ -88,15 +88,15 @@ static void w_audit_token_to_au32(const a_tok *t, void *auid, void *euid, void *
     if (atr()) fprintf(stderr, "[host] audit_abi: audit_token_to_au32(pid %u)\n", t->v[5]);
 }
 
-/* 11-01 THE BY-VALUE TOKEN CLASS, measured, not guessed. A name is here only when BOTH halves agree:
-      x86_64 (studio, lldb): the non-variadic function reads its CALLER'S stack at 0x10..0x2f(%rbp) — a 32-byte
+/* THE BY-VALUE TOKEN CLASS, measured, not guessed. A name is here only when BOTH halves agree:
+      x86_64 (lldb): the non-variadic function reads its CALLER'S stack at 0x10..0x2f(%rbp) — a 32-byte
         MEMORY-class argument (pid at 0x24, pidversion at 0x2c);
       arm64e (laptop = real 27, lldb): incoming x<k> is dereferenced at token offsets (+0x14/+0x1c) — the pointer
         Apple arm64 passes for a >16-byte struct.
    k = the token's argument index(es). Every other argument keeps its order and goes to the x86 integer registers;
    the token(s) go to the stack, in order. Controls: audit_token_to_* (known by value) and SecTaskCreateWithAuditToken
    (abi_gen's header-typed wrapper, k=1) were classified the same way by the same scan.
-    sandbox_check_network killed launchd on the 11-01 proof boot (native read guest x3 as the sockaddr).
+    sandbox_check_network killed launchd on the proof boot (native read guest x3 as the sockaddr).
     NOT here: names already wrapped above (sandbox_check_by_audit_token is variadic, VFIX owns its tail),
       SecTaskCreateWithAuditToken (rf_table binds it first), and anything taking `const audit_token_t *`
       (csops_audittoken, proc_*_audittoken, SecCodeCreateWithAuditToken: x86 reads them from a register). */
@@ -223,7 +223,7 @@ int main(void) {
         snprintf(b, sizeof b, "type %d: wrapper %d, native %d", ty, w, nv);
         arm(sbn && w == nv && w == 0, " sandbox_check_by_audit_token wrapper == native == 0 (unsandboxed)", b);
     }
-    /* 11-01 the by-value table, against native called BY VALUE through its real x86 prototype */
+    /* the by-value table, against native called BY VALUE through its real x86 prototype */
     {
         int pid = getpid();
         long (*gp)(const a_tok *) = a2x_audit_wrapper("container_audit_token_get_pid");
@@ -238,7 +238,7 @@ int main(void) {
         errno = 0; long w = nw ? (int)nw(&t, 0, "network-outbound", 0, &sa) : -9; int we = errno;
         errno = 0; long v = nn ? (int)nn(t, 0, "network-outbound", 0, &sa) : -9; int ve = errno;
         snprintf(b, sizeof b, "wrapper %ld/errno %d, native-by-value %ld/errno %d", w, we, v, ve);
-        arm(nw && nn && w == v && we == ve, " sandbox_check_network (launchd's crash, 11-01) wrapper == native, same errno", b);
+        arm(nw && nn && w == v && we == ve, " sandbox_check_network (launchd's crash) wrapper == native, same errno", b);
         long (*st)(const a_tok *, int, const a_tok *) = a2x_audit_wrapper("sandbox_check_process_signal_target");
         long (*sn)(a_tok, int, a_tok) = dlsym(RTLD_DEFAULT, "sandbox_check_process_signal_target");
         long w2 = st ? st(&t, 15, &t) : -9, v2 = sn ? sn(t, 15, t) : -9;

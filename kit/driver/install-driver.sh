@@ -165,6 +165,9 @@ echo "== 1b. the kernel collections"
 KC_OLD_BOOT=4a49bffb32594d0d9287de38540dec71b6f679dbd3c3a06fb315077b624f9873; KC_NEW_BOOT=e8aadd4736a06f34b403ee256e419d673ba8d8b412e44c0fdb7df7f87acd55ca
 KC_OLD_SYS=a1b532710fd64a90cb1a505f3b594f02fab9070c2a36274e98a051bb375a8301; KC_NEW_SYS=262c64047e9058e923a2a62e9d2361667a310ad3d7ca220595ad76269ad76434
 KC_NEW_BOOTID=5CEE5ECFB3A482133CF6FA40BD3384EB; TARGET_BOOTID=""
+# The pair an earlier beta left on a PC it set up. It gets this kit's pair too, through its own two deltas; without
+# that the newer NVIDIA auxiliary collection below is never placed, and the drivers that load stay the old ones.
+KC_B3_BOOT=de7681c1b13678bbc128db07b421f80be0a31d759bce33d9e8d79639a9457f0d; KC_B3_SYS=03dff057af0406eb98fb3ab5605afdfe92256491ee15fcebc85f1560bbf8c73e
 sha256() { /usr/bin/shasum -a 256 "$1" 2>/dev/null | awk '{print $1}'; }
 if [ -z "$SYS" ]; then
   G=$(diskutil info / 2>/dev/null | awk -F': *' '/APFS Volume Group/{print $2}')
@@ -172,13 +175,31 @@ if [ -z "$SYS" ]; then
   if [ -n "$G" ] && [ -f "$PBK/BootKernelExtensions.kc" ]; then
     cb=$(sha256 "$PBK/BootKernelExtensions.kc"); cs=$(sha256 "$PBK/SystemKernelExtensions.kc")
     if [ "$cb" = "$KC_NEW_BOOT" ]; then TARGET_BOOTID=$KC_NEW_BOOTID; say "kernel collections: already this kit's"
-    elif [ "$cb" = "$KC_OLD_BOOT" ] && [ "$cs" = "$KC_OLD_SYS" ]; then
+      # The pair must be the same in the Preboot volume and on the system volume. With this kit's pair in Preboot and
+      # another one on the system volume, macOS 27 starts but loads nothing from the auxiliary collection: no display
+      # driver and no Wi-Fi. The system volume's copy is made equal here.
+      if [ "$cs" = "$KC_NEW_SYS" ] && [ -f "$SKC/BootKernelExtensions.kc" ] \
+         && { [ "$(sha256 "$SKC/BootKernelExtensions.kc")" != "$KC_NEW_BOOT" ] || [ "$(sha256 "$SKC/SystemKernelExtensions.kc")" != "$KC_NEW_SYS" ]; }; then
+        if [ "$MODE" != "--apply" ]; then echo "  would place this kit's kernel collections on the system volume too (it holds another pair)"
+        else
+          mount | grep -q ' on / (.*read-only' && { /sbin/mount -uw / 2>/dev/null || die "the system volume could not be made writable; nothing was changed"; }
+          mkdir -p "$RUNBK/system" && cp -p "$SKC/BootKernelExtensions.kc" "$SKC/SystemKernelExtensions.kc" "$RUNBK/system/" && RUNBK_USED=1 \
+            || die "could not keep the system volume's kernel collections; nothing was changed"
+          for f in BootKernelExtensions.kc SystemKernelExtensions.kc; do
+            cp "$PBK/$f" "$SKC/$f.nmnew" && cmp -s "$PBK/$f" "$SKC/$f.nmnew" && mv -f "$SKC/$f.nmnew" "$SKC/$f" \
+              || { rm -f "$SKC/$f.nmnew"; cp -p "$RUNBK/system/"*.kc "$SKC/" 2>/dev/null; die "the kernel collections could not be placed on the system volume; the ones that were there are back"; }
+          done
+          say "kernel collections: the system volume now holds this kit's pair as well (the previous ones are kept in $RUNBK)"
+        fi
+      fi
+    elif { [ "$cb" = "$KC_OLD_BOOT" ] && [ "$cs" = "$KC_OLD_SYS" ] && BD=boot-update.delta && SD=system-update.delta; } \
+      || { [ "$cb" = "$KC_B3_BOOT" ] && [ "$cs" = "$KC_B3_SYS" ] && BD=boot-from-b3.delta && SD=system-from-b3.delta; }; then
       TARGET_BOOTID=$KC_NEW_BOOTID
       if [ "$MODE" != "--apply" ]; then echo "  would make this kit's boot and system kernel collections and place them"
       else
         KT=$(mktemp -d /private/var/tmp/nmkc.XXXXXX) || die "could not make a folder for the kernel collections"
-        bspatch "$PBK/BootKernelExtensions.kc" "$KT/boot.kc" "$PKG/kc/boot-update.delta" && [ "$(sha256 "$KT/boot.kc")" = "$KC_NEW_BOOT" ] \
-          && bspatch "$PBK/SystemKernelExtensions.kc" "$KT/sys.kc" "$PKG/kc/system-update.delta" && [ "$(sha256 "$KT/sys.kc")" = "$KC_NEW_SYS" ] \
+        bspatch "$PBK/BootKernelExtensions.kc" "$KT/boot.kc" "$PKG/kc/$BD" && [ "$(sha256 "$KT/boot.kc")" = "$KC_NEW_BOOT" ] \
+          && bspatch "$PBK/SystemKernelExtensions.kc" "$KT/sys.kc" "$PKG/kc/$SD" && [ "$(sha256 "$KT/sys.kc")" = "$KC_NEW_SYS" ] \
           || { rm -rf "$KT"; die "this kit's kernel collections could not be made from the ones in place; nothing was changed"; }
         mount | grep -q ' on / (.*read-only' && { /sbin/mount -uw / 2>/dev/null || { rm -rf "$KT"; die "the system volume could not be made writable; nothing was changed"; }; }
         mkdir -p "$RUNBK/preboot" "$RUNBK/system" && cp -p "$PBK/BootKernelExtensions.kc" "$PBK/SystemKernelExtensions.kc" "$RUNBK/preboot/" \

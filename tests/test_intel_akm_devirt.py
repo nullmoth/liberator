@@ -1,5 +1,5 @@
 """Intel PCs that stop in boot.efi at EB.MM.AKM because no kernel slide was usable: the next build turns
-DevirtualiseMmio on, from the stick's own log (6 stick logs 10-15, all 12th-gen Intel with it off)."""
+DevirtualiseMmio on, from the stick's own log (6 stick logs, all 12th-gen Intel with it off)."""
 import unittest
 from types import SimpleNamespace
 

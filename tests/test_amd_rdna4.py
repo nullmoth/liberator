@@ -46,8 +46,10 @@ class MirrorRecorded(unittest.TestCase):
         self.assertEqual(e["sha256"], amd_rdna4.PACKAGE["sha256"])
         self.assertEqual(e["size"], amd_rdna4.PACKAGE["size"])
 
-    def test_notice_is_honest_about_no_acceleration(self):
-        self.assertIn("no graphics acceleration", amd_rdna4.NOTICE)
+    def test_notice_is_honest_that_acceleration_needs_the_app_step(self):
+        # 0.4.0 accelerates, but only once its user-space driver is installed after the first start
+        self.assertIn("until then the desktop is not accelerated", amd_rdna4.NOTICE)
+        self.assertIn("rdna4-off=1", amd_rdna4.NOTICE)
         self.assertIn("experimental", amd_rdna4.NOTICE)
         self.assertTrue(amd_rdna4.NOTICE.startswith("Graphics:"))
 

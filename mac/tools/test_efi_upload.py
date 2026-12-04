@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Send logs carries the user's own OpenCore config with the machine's identity removed (10-09: failures on users' own
+"""Send logs carries the user's own OpenCore config with the machine's identity removed (failures on users' own
 EFIs could only be guessed from symptoms). Runs the setup's real step on a fake EFI partition."""
 import os
 import pathlib

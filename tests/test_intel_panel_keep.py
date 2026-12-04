@@ -1,4 +1,4 @@
-"""A laptop whose built-in panel runs on an Intel GPU macOS has no driver for keeps that GPU on (10-10: 86 of 184 scans)."""
+"""A laptop whose built-in panel runs on an Intel GPU macOS has no driver for keeps that GPU on (86 of 184 scans)."""
 import unittest
 
 from p1401 import panel_guard

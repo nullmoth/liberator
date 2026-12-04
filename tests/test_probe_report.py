@@ -1,4 +1,4 @@
-"""The Linux probe converts into a hardware report the builder accepts (10-09: a user with no working Windows scan sent
+"""The Linux probe converts into a hardware report the builder accepts (a user with no working Windows scan sent
 only the probe, and the builder rejected it for missing Motherboard/BIOS/CPU/GPU/Network)."""
 import json
 import os

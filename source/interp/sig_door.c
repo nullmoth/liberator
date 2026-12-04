@@ -207,8 +207,38 @@ static struct sig_plan *sig_plan(const struct a64_sig *s) {
       target address and skips the door when it is 0. The only side effect, naming an untypeable callee, is
       once per symbol already, so running it here (once per target) changes nothing. With the trace on the
       answer is always 1, so every refusal still prints. */
+/* Foundation.UUID.init(uuid:) takes its uuid_t as sixteen UInt8 arguments. arm64 passes the first eight in w0-w7 and
+      packs the other eight into ONE stack word (AAPCS64-Darwin, natural alignment); x86-64 Swift passes each byte in
+      its own register or 8-byte stack slot. The fixed-shape door copies the arm64 stack word by word, so byte 8 was
+      right and bytes were whatever sat in the next stack slots: measured on macOS 27 (Mac Pro), every UUID
+      built from bytes read wrong from its tenth byte on, kmutil included ("system kext collection linked against
+      5CEE5ECF-B3A4-8213-3C10-915A00A00050" for a collection whose UUID is 5CEE5ECF-B3A4-8213-3CF6-FA40BD3384EB),
+      so no auxiliary kernel collection could be linked on macOS 27 itself. Swift's x86-64 convention for this
+      signature is C's for sixteen integers, and the two-word result comes back in rax:rdx as a C pair does. */
+static const char SIG_SWIFT_UUID_INIT[] = "$s10Foundation4UUIDV4uuidACs5UInt8V_A15Ft_tcfC";
+/* UUID is resilient, so the result is returned through a buffer: x8 on arm64, rax on x86-64. A plain C call
+      cannot place rax, and calling it as C handed the callee a stray pointer (kmutil SIGSEGV on macOS 27).
+      The Swift door already moves x8 to rax and the context registers, so the bytes are re-laid out for it:
+      x6/x7 as the 7th and 8th arguments, then bytes one per 8-byte stack slot. */
+extern void __arm2x86_swift_door(unsigned long tgt, unsigned long *xs, unsigned char *vs, unsigned long asp,
+                                 unsigned long nint, unsigned long *popped);
+static int sig_swift_uuid(unsigned long tgt, unsigned long *xs, unsigned char *vs, unsigned long asp) {
+    unsigned long x2[32];
+    uint64_t stk[64];
+    memcpy(x2, xs, sizeof x2);
+    for (int i = 0; i < 8; i++) x2[i] = xs[i] & 0xff;
+    memset(stk, 0, sizeof stk);
+    for (int i = 0; i < 8; i++) stk[i] = ((const uint8_t *)asp)[i];
+    __arm2x86_swift_door(tgt, x2, vs, (unsigned long)stk, 8, 0);   /* 0: nobody asks what the callee popped */
+    xs[0] = x2[0]; xs[1] = x2[1]; xs[21] = x2[21];
+    if (sig_trace()) fprintf(a2x_errf(), "[sigdoor] %s: sixteen bytes placed, result buffer 0x%lx\n",
+                             SIG_SWIFT_UUID_INIT, xs[8]);
+    return 1;
+}
+
 int __arm2x86_sig_applies(const char *name) {
     if (!name) return 0;
+    if (!strcmp(name[0] == '_' ? name + 1 : name, SIG_SWIFT_UUID_INIT)) return sig_mode() != 0;
     if (sig_trace()) return 1;
     int mode = sig_mode();
     if (!mode) return 0;
@@ -233,6 +263,7 @@ int __arm2x86_sig_door(const char *name, unsigned long tgt, unsigned long *xs, u
     if (!name || !tgt) return 0;
     int mode = sig_mode();
     if (!mode) return 0;
+    if (!strcmp(name[0] == '_' ? name + 1 : name, SIG_SWIFT_UUID_INIT)) return sig_swift_uuid(tgt, xs, vs, asp);
     sig_check_sorted();
     const char *n = name[0] == '_' ? name + 1 : name;
     const struct a64_sig *s = sig_find(n);

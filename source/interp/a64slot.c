@@ -15,7 +15,7 @@
 
    Register file while in slots:
      rbx = the a64 state.  rax, rcx, rdx, r11 = scratch.
-     Ten guest registers live in host registers (the most used ones in the M6 census): sp, x0, x1, x2, x8, x9, x19,
+     Ten guest registers live in host registers (the most used ones in an Apple silicon census): sp, x0, x1, x2, x8, x9, x19,
      x20, x21, x30. The rest live in the state. All mapped registers are written back before any C call.
    Flags while in slots: s->nzcv holds an x86 flag image (AH from LAHF, AL = OF), with the carry stored INVERTED
    relative to arm64 C (x86 "borrow" form), so every arm64 condition is a single x86 condition code. slot_run()
@@ -40,7 +40,7 @@ enum { RAX = 0, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8, R9, R10, R11, R12, R13, R
 #define GSP 31                      /* index of the guest stack pointer in map[] / goff() */
 
 /* THE MAPPING IS PER IMAGE, chosen from that image's own register use when it is converted (rmap_choose). A
-      fixed set (sp x0 x1 x2 x8 x9 x19 x20 x21 x30, from the M6 census over whole programs) left a leaf kernel's
+      fixed set (sp x0 x1 x2 x8 x9 x19 x20 x21 x30, from an Apple silicon census over whole programs) left a leaf kernel's
       x10-x17 in memory and measured 3.72x native on the PC. Eleven host registers carry guest registers; rax, rcx
       and rdx are scratch and rbx is the state. */
 static const int HOSTREGS[] = {RBP, RSI, RDI, R8, R9, R10, R11, R12, R13, R14, R15};
@@ -132,7 +132,7 @@ static void cmov(E *e, int cc, int w, int dst, int src) { op_r(e, w, 0, 0x0f, 0x
 static void lea(E *e, int dst, M m) { op_m(e, 0, 1, 0, 0x8d, -1, dst, m); }
 /* EVERY rel32 IS CHECKED. Code lives in separate mappings (slots, stubs, skills); a jump that does not fit in
       +-2 GB was silently truncated before, and where it landed depended on where the OS put the mappings - suspected
-      cause of an intermittent total failure (1.85M mismatches once, then 6 clean runs) on 11-16. All code now comes
+      cause of an intermittent total failure (1.85M mismatches once, then 6 clean runs). All code now comes
       from one arena (code_alloc), and a distance that still does not fit stops the process with its numbers. */
 static uint32_t rel32(uint64_t from, uint64_t to) {
     int64_t d = (int64_t)(to - from);
@@ -198,7 +198,7 @@ static void gst(E *e, int r, int h, int w, int sp) {
     ZXD = 0;
     if (CM->g2h[g] >= 0) mov_rr(e, 1, CM->g2h[g], h);
     else { st64(e, mb(RBX, goff(g)), h); if (fw_on()) { FW.e = e; FW.seq = e->seq; FW.g = g; FW.h = h; } }
-    /* MEASURED 11-16: an `or byte [argw]` per x6/x7 write chained every write of the hash loop through one byte of
+    /* MEASURED: an `or byte [argw]` per x6/x7 write chained every write of the hash loop through one byte of
           memory (11 a round). A plain byte store per register has no read and no flags. The runtime folds argwx into
           argw (a64_rt must read argw | argwx[0] | argwx[1] << 1 and clear all three at a call boundary). */
     if (r == 6 || r == 7) { op_m(e, 0, 0, 0, 0xc6, -1, 0, mb(RBX, OFF_ARGWX + (r - 6))); b1(e, 1); }
@@ -310,7 +310,7 @@ int slot_break;
 
 /* CODE IS READ THROUGH slot_word(). Inside the generic host a guest code page can be SEALED (PROT_NONE, so a native
    jump into guest code faults and is redirected); the host keeps a read-only alias of it. Reading the page itself
-   faulted 64 times a page while an image was converted (measured 11-16, awk). The interpreter's a64_fetch reads the
+   faulted 64 times a page while an image was converted (measured, awk). The interpreter's a64_fetch reads the
    same way. Outside the host (certifier, bench) there is no seal and the word is read in place. */
 #if A2X_SLOTS
 extern unsigned char *a2x_pg_sealed;
@@ -620,7 +620,7 @@ static uint64_t arena_size(void) { return slot_lazy ? 32ull << 30 : ARENA; }
 static uint8_t *arena, *arena_cur;
 static uint8_t *code_alloc(size_t n) {
     if (!arena) {
-        /* MEASURED 11-16 on macOS 27.2 (Intel): a plain anonymous rwx mapping is refused (EACCES) with or without the
+        /* MEASURED on macOS 27.2 (Intel): a plain anonymous rwx mapping is refused (EACCES) with or without the
               cs entitlements; the same request with MAP_JIT is granted and executes. Tahoe grants both. */
         void *p = mmap(0, arena_size(), PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
         if (p == MAP_FAILED) p = mmap(0, arena_size(), PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANON, -1, 0);
@@ -1094,7 +1094,7 @@ static M ldst_addr(E *e, const struct a64_dec *d, int pair, int64_t *wboff, int 
         gld(e, RDX, d->rm, 0);
         switch (d->ra) { case 2: mov_rr(e, 0, RDX, RDX); break; case 6: op_r(e, 1, 0, 0x63, -1, RDX, RDX); break; default: break; }
         /* a Q register's index scales by 16 and x86 addressing stops at 8: the scale field took 4 & 3 = 0 and
-              every scaled q access with a register index went to the wrong address (certifier, 11-16) */
+              every scaled q access with a register index went to the wrong address (certifier) */
         if (d->S > 3) { sh_ri(e, 4, 1, RDX, d->S); M m = {RCX, RDX, 0, 0}; return m; }
         M m = {RCX, RDX, d->S, 0};
         return m;

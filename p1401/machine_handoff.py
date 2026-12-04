@@ -61,7 +61,7 @@ def verified(build, report_path=None):
         raise RuntimeError('The scan changed after the EFI was built. Rebuild for the current scan before erasing the stick.')
     want, have = value.get('efi_sha256') or {}, efi_hashes(build)
     if want != have:
-        # 1.10 write log 10-11 (NM-3ZYK3JWK) said only "the EFI changed": neither the engine nor the app writes the EFI
+        # 1.10 write log said only "the EFI changed": neither the engine nor the app writes the EFI
         # after this profile, so it is a hand edit or antivirus removing a file, and the files tell which.
         diff = ([f'{p} removed' for p in sorted(set(want) - set(have))] + [f'{p} added' for p in sorted(set(have) - set(want))]
                 + [f'{p} edited' for p in sorted(set(want) & set(have)) if want[p] != have[p]])

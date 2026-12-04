@@ -32,7 +32,7 @@ fn fail(msg: &str, st: Status) -> Status {
 
 // Waits up to 60 s for one key. Only Y goes ahead: this entry sits in the boot picker next to macOS, and one stray
 // Enter used to remove the driver with no question asked.
-// The picker entry's Arguments: "once" = start macOS one time without the driver (Discord 10-11: "an option to temporarily
+// The picker entry's Arguments: "once" = start macOS one time without the driver (Discord: "an option to temporarily
 // disable the driver so I can boot recovery"). Only -nvoff is written: OpenCore rewrites boot-args at the next start
 // (NVRAM Delete), so the driver is back by itself after this one start. No remove flag, nothing uninstalled.
 fn once_mode() -> bool {
@@ -44,7 +44,7 @@ fn once_mode() -> bool {
 
 fn confirmed(once: bool) -> bool {
     // The Enter that chose this entry in the picker can still be queued: read as "not Y", it closed the tool at once and
-    // the screen went straight back to booting ("restarts immediately", Discord 10-11). Drop anything already typed.
+    // the screen went straight back to booting ("restarts immediately", Discord). Drop anything already typed.
     boot::stall(Duration::from_millis(300));
     for _ in 0..64 {
         match uefi::system::with_stdin(|stdin| stdin.read_key()) {
