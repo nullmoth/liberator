@@ -3160,6 +3160,11 @@ static int emit_simd_vimage(E *e, const img_t *m, uint64_t A, uint32_t i) {
       with a map of its own goes back to the shared map first, as its stub did. BLR keeps no stack cap check (BL has
       none); BR keeps it (Swift async functions return through BR). Skills only: plain slots have 32 bytes. */
 extern struct slot_learnst LST;
+static int ilkdead_on(void) {                                       /* ARM2X86_SLOTS_IMPDEAD=0: off */
+    static int on = -1;
+    if (on < 0) { const char *v = getenv("ARM2X86_SLOTS_IMPDEAD"); on = !v || atoi(v) > 0; }
+    return on;
+}
 static int ilk_on(void) {
     static int on = -1;
     if (on < 0) { const char *v = getenv("ARM2X86_SLOTS_ILK"); on = !v || atoi(v) > 0; }
@@ -3167,8 +3172,23 @@ static int ilk_on(void) {
 }
 static void emit_ilk(E *e, const img_t *m, uint64_t A, int reg, int call) {
     const struct rmap *was = CM;
-    if (!cr_ok()) { remap(e, CM, &FIXED_MAP); CM = &FIXED_MAP; }   /* BR only: a BLR is here in the shared map */
-    gld(e, RAX, reg, 0);
+    /* the Objective-C method cache's jump to the IMP (br x17 after eor x17, x17, x16): a function's entry, where x9 to
+       x16 hold nothing it may read (AAPCS64 temporaries and IP0), so a skill with a map of its own does not store them
+       on its way back to the shared map (12-03: objc_msgSend's leaf map stored six of them on every send). x17 is
+       stored: a target outside every image leaves the slots before this BR, which the interpreter then runs from the
+       state (12-03: SpringBoard jumped to its stale x17, 0x1, at its first native IMP) */
+    int imp = !call && reg == 17 && A >= 4 && slot_word(A - 4) == 0xca100231 && ilkdead_on();
+    if (imp && !cr_ok()) {
+        gld(e, RAX, reg, 0);
+        for (int i = 0; i < CM->n; i++)
+            if (FIXED_MAP.g2h[CM->g[i]] != CM->h[i] && !(CM->g[i] >= 9 && CM->g[i] <= 16)) st64(e, mb(RBX, goff(CM->g[i])), CM->h[i]);
+        for (int i = 0; i < FIXED_MAP.n; i++)
+            if (CM->g2h[FIXED_MAP.g[i]] != FIXED_MAP.h[i]) ld64(e, FIXED_MAP.h[i], mb(RBX, goff(FIXED_MAP.g[i])));
+        CM = &FIXED_MAP;
+    } else {
+        if (!cr_ok()) { remap(e, CM, &FIXED_MAP); CM = &FIXED_MAP; }   /* BR only: a BLR is here in the shared map */
+        gld(e, RAX, reg, 0);
+    }
     if (call) { mov_ri(e, RDX, A + 4); set_lr(e, RDX); b1(e, 0x52); }   /* x30, and the pair: push rdx */
     else cr_cap(e);
     b1(e, 0x69); b1(e, 0xc8); b4(e, LK_MUL);                            /* imul ecx, eax, LK_MUL */
@@ -4972,6 +4992,10 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
         uint8_t *tp = p + off[n] + 8;
         int same = !memcmp(&m->map, &sk.map, sizeof sk.map);
         int np = 0;
+        /* objc_msgSend and its kin (cmp x0, #0 first, the method cache's br x17 inside): at their start x9 to x17 hold
+           nothing they read (AAPCS64 temporaries, IP0 / IP1), so the way in does not load them into the leaf's map */
+        int impfn = !same && ilkdead_on() && n > 1 && w[0] == 0xf100001f;
+        if (impfn) { int has = 0; for (size_t k = 1; k < n; k++) if (w[k] == 0xd61f0220 && w[k - 1] == 0xca100231) has = 1; impfn = has; }
         for (size_t k = 0; k < n; k++) {
             if (!(m->lab[k0 + k] & 1)) continue;
             uint8_t *slot = (uint8_t *)(uintptr_t)slot_of(m, fb + 4 * k);
@@ -4979,7 +5003,14 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
             uint64_t dest = SK_BASE + off[k];
             if (!same) {
                 if ((size_t)(tp - p0) + 256 > sz) break;                    /* out of room: the rest stay plain (correct) */
-                E t; t.n = 0; t.va = (uint64_t)(uintptr_t)tp; remap(&t, &m->map, &sk.map); jmp_to(&t, dest);
+                E t; t.n = 0; t.va = (uint64_t)(uintptr_t)tp;
+                if (k == 0 && impfn) {
+                    const struct rmap *fr = &m->map, *to = &sk.map;
+                    for (int i = 0; i < fr->n; i++) if (to->g2h[fr->g[i]] != fr->h[i]) st64(&t, mb(RBX, goff(fr->g[i])), fr->h[i]);
+                    for (int i = 0; i < to->n; i++)
+                        if (fr->g2h[to->g[i]] != to->h[i] && !(to->g[i] >= 9 && to->g[i] <= 17)) ld64(&t, to->h[i], mb(RBX, goff(to->g[i])));
+                } else remap(&t, &m->map, &sk.map);
+                jmp_to(&t, dest);
                 memcpy(tp, t.buf, (size_t)t.n); dest = t.va; tp += t.n;
             }
             uint64_t old; memcpy(&old, slot, 8);
