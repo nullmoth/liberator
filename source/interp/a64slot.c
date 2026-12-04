@@ -3127,6 +3127,133 @@ static void emit_ilk(E *e, const img_t *m, uint64_t A, int reg, int call) {
     LST.ilk++;
 }
 
+/* JUMP TABLES IN SKILLS (ARM2X86_SLOTS_JT=0 turns it off, 12-03): a switch's BR left the skill (an unknown target), so
+      the rest of the function ran in plain slots until it returned. The compiler's dispatch is read at learn time -
+      cmp wI, #N / b.hi (or b.hs) / then straight-line adrp, add, adr, ldr{b,h,sw} [table, index], add, br - by running
+      that sequence for every index from 0 to N, and the table's targets become labels of the skill. The BR then
+      jumps through a table of the skill's own addresses (one per instruction between the lowest and highest target);
+      a target not in it goes the usual way. Flags stay as at an unknown branch (saved if set before). */
+#define JT_MAX 8
+#define JT_N 256
+struct jtinfo { uint64_t a, lo, span, fb_host; uint64_t *tab; int nt; uint64_t t[JT_N]; };
+static struct jtinfo JTS[JT_MAX]; static int NJT;
+static int jt_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *v = getenv("ARM2X86_SLOTS_JT"); on = !v || atoi(v) > 0; }
+    return on;
+}
+static int jt_read(uint64_t a, unsigned size, uint64_t *v) {          /* without faulting: 0 = read */
+#if A2X_SLOTS
+    if (a2x_pg_sealed && a - 0x100000000ull < 0x80000000ull && a2x_pg_sealed[(a - 0x100000000ull) >> 12] == 1) a += a2x_alias_delta;
+#endif
+    uint64_t x = 0;
+#ifdef __APPLE__
+    mach_vm_size_t got = 0;
+    if (mach_vm_read_overwrite(mach_task_self(), a, size, (mach_vm_address_t)(uintptr_t)&x, &got) || got != size) return -1;
+#else
+    memcpy(&x, (const void *)(uintptr_t)a, size);
+#endif
+    *v = x;
+    return 0;
+}
+/* the targets of the BR at w[kb] (of fb's n instructions) into J, or 0: no dispatch this reads */
+static int jt_find(const uint32_t *w, size_t n, uint64_t fb, size_t kb, const int *label, struct jtinfo *J) {
+    uint32_t br = w[kb];
+    if ((br & 0xfffffc1f) != 0xd61f0000) return 0;                       /* BR Xn */
+    unsigned rb = (br >> 5) & 31;
+    size_t kc = 0; int found = 0;
+    for (size_t j = kb; j-- > 0 && kb - j <= 16;) {
+        if (label[j + 1]) return 0;                                      /* a way into the sequence */
+        uint32_t x = w[j];
+        if ((x & 0xff000010) == 0x54000000) {                            /* B.cond */
+            if ((x & 15) != 8 && (x & 15) != 2) return 0;                /* hi / hs: the bound */
+            kc = j; found = 1; break;
+        }
+    }
+    if (!found || !kc) return 0;
+    uint32_t cmp = w[kc - 1];
+    if ((cmp & 0x7f80001f) != 0x7100001f) return 0;                     /* cmp wI / xI, #N */
+    unsigned ri = (cmp >> 5) & 31;
+    if (ri == 31) return 0;
+    uint64_t N = (uint64_t)((cmp >> 10) & 0xfff) << (((cmp >> 22) & 1) ? 12 : 0);
+    uint64_t cnt = (w[kc] & 15) == 8 ? N + 1 : N;
+    if (!cnt || cnt > JT_N) return 0;
+    uint64_t lo = ~0ull, hi = 0;
+    for (uint64_t i = 0; i < cnt; i++) {
+        uint64_t v[32]; uint32_t kn = 1u << ri; v[ri] = i;
+        for (size_t j = kc + 1; j < kb; j++) {
+            uint32_t x = w[j]; uint64_t pc = fb + 4 * j, r;
+            unsigned rd = x & 31, rn = (x >> 5) & 31, rm = (x >> 16) & 31, sf = x >> 31;
+            if (rd == 31) return 0;
+            #define KN(q) ((q) == 31 ? 1 : (kn >> (q)) & 1)
+            #define VV(q) ((q) == 31 ? 0 : v[q])
+            if ((x & 0x1f000000) == 0x10000000) {                        /* ADR / ADRP */
+                int64_t im = (int64_t)((int32_t)((((x >> 29) & 3) | (((x >> 5) & 0x7ffff) << 2)) << 11) >> 11);
+                r = (x >> 31) ? (pc & ~0xfffull) + ((uint64_t)im << 12) : pc + (uint64_t)im;
+            } else if ((x & 0x7f800000) == 0x11000000) {                 /* ADD imm */
+                if (rn == 31 || !KN(rn)) return 0;
+                r = v[rn] + ((uint64_t)((x >> 10) & 0xfff) << (((x >> 22) & 1) ? 12 : 0));
+                if (!sf) r = (uint32_t)r;
+            } else if ((x & 0x7f200000) == 0x0b000000) {                 /* ADD shifted register (LSL) */
+                if (((x >> 22) & 3) || !KN(rn) || !KN(rm)) return 0;
+                r = VV(rn) + (VV(rm) << ((x >> 10) & 63));
+                if (!sf) r = (uint32_t)r;
+            } else if ((x & 0x7fe00000) == 0x0b200000) {                 /* ADD extended register */
+                unsigned op = (x >> 13) & 7, sh = (x >> 10) & 7;
+                if (rn == 31 || !KN(rn) || !KN(rm) || sh > 4) return 0;
+                uint64_t e2 = VV(rm);
+                if (op == 2) e2 = (uint32_t)e2; else if (op == 6) e2 = (uint64_t)(int64_t)(int32_t)e2; else if (op != 3 && op != 7) return 0;
+                r = v[rn] + (e2 << sh);
+                if (!sf) r = (uint32_t)r;
+            } else if ((x & 0x3f200c00) == 0x38200800) {                 /* LDR (register offset), not FP */
+                unsigned size = x >> 30, opc = (x >> 22) & 3, op = (x >> 13) & 7, S = (x >> 12) & 1;
+                if (!opc || rn == 31 || !KN(rn) || !KN(rm) || (size == 3 && opc != 1) || (size == 2 && opc == 3)) return 0;
+                uint64_t e2 = VV(rm);
+                if (op == 2) e2 = (uint32_t)e2; else if (op == 6) e2 = (uint64_t)(int64_t)(int32_t)e2; else if (op != 3 && op != 7) return 0;
+                uint64_t at = v[rn] + (e2 << (S ? size : 0)), val;
+                if (jt_read(at, 1u << size, &val)) return 0;
+                unsigned bits = 8u << size;
+                if (opc != 1 && bits < 64) {                             /* sign-extended, to 64 (opc 2) or 32 bits (3) */
+                    val = (uint64_t)(((int64_t)(val << (64 - bits))) >> (64 - bits));
+                    if (opc == 3) val = (uint32_t)val;
+                }
+                r = val;
+            } else if ((x & 0x7f2003e0) == 0x2a0003e0 && !((x >> 10) & 63) && !((x >> 22) & 3)) {   /* MOV (ORR, zr) */
+                if (!KN(rm)) return 0;
+                r = sf ? VV(rm) : (uint32_t)VV(rm);
+            } else return 0;
+            #undef KN
+            #undef VV
+            v[rd] = r; kn |= 1u << rd;
+        }
+        if (rb == 31 || !((kn >> rb) & 1)) return 0;
+        uint64_t t = v[rb];
+        if ((t & 3) || t - fb >= 4 * (uint64_t)n) return 0;
+        J->t[i] = t;
+        if (t < lo) lo = t;
+        if (t > hi) hi = t;
+    }
+    J->a = fb + 4 * kb; J->nt = (int)cnt; J->lo = lo; J->span = hi - lo;
+    return 1;
+}
+static void emit_ilk(E *e, const img_t *m, uint64_t A, int reg, int call);
+static void emit_jt(E *e, const img_t *m, uint64_t A, int reg, struct jtinfo *J) {
+    gld(e, RAX, reg, 0);
+    mov_rr(e, 1, RCX, RAX);
+    mov_ri(e, RDX, J->lo);
+    alu_rr(e, 0x29, 1, RCX, RDX);                                       /* sub rcx, rdx */
+    alu_ri(e, 7, 1, RCX, (int32_t)J->span);                             /* cmp rcx, span */
+    int out = jcc8(e, 7);                                               /* ja: another target */
+    b1(e, 0xf6); b1(e, 0xc1); b1(e, 3);                                 /* test cl, 3 */
+    int out2 = jcc8(e, 5);
+    op_rip(e, 1, 0x8d, RDX, (uint64_t)(uintptr_t)J->tab);               /* lea rdx, [table] */
+    b1(e, 0xff); b1(e, 0x24); b1(e, 0x4a);                              /* jmp [rdx + rcx*2]: 8 bytes an instruction */
+    fix8(e, out); fix8(e, out2);
+    J->fb_host = ecur(e);                                               /* the table's other entries come here */
+    if (ilk_on() && cr_on() && m->ijmpf) emit_ilk(e, m, A, reg, 0);
+    else { mov_ri(e, RDX, A); jmp_to(e, m->ijmp); }
+}
+
 /* Emit the code for one instruction. Returns the kind; for K_TEMPLATE the code is in e. fall = does control reach
    the end of the code (then it must continue at the next slot). */
 /* STUBFOLD (ARM2X86_SLOTS_STUBFOLD=0 turns it off): AN IMPORT STUB IN ITS OWN THREE SLOTS. adrp x16 / ldr x16, [x16, #o]
@@ -3637,6 +3764,9 @@ static int emit_insn(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall) {
             *fall = 0;
             return K_TEMPLATE;
         }
+        if (X.tgt && opc == 0 && NJT)
+            for (int q = 0; q < NJT; q++)
+                if (JTS[q].a == A) { emit_jt(e, m, A, reg, &JTS[q]); *fall = 0; return K_TEMPLATE; }
         if (X.tgt && ilk_on() && (opc == 1 ? cr_ok() && m->icallf : cr_on() && m->ijmpf)) {
             emit_ilk(e, m, A, reg, opc == 1);
             *fall = opc == 1;
@@ -4418,6 +4548,16 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
     label[0] = 1;
     size_t k0 = (fb - m->tb) / 4;
     if (live && m->lab) for (size_t k = 0; k < n; k++) if (m->lab[k0 + k] & 1) label[k] = 1;   /* every way in from outside */
+    NJT = 0;
+    size_t jt_bytes = 0;
+    if (jt_on())
+        for (size_t k = 0; k < n && NJT < JT_MAX; k++)
+            if ((w[k] & 0xfffffc1f) == 0xd61f0000 && jt_find(w, n, fb, k, label, &JTS[NJT])) {
+                struct jtinfo *J = &JTS[NJT++];
+                for (int q = 0; q < J->nt; q++) label[(J->t[q] - fb) / 4] = 1;
+                jt_bytes += (size_t)(J->span / 4 + 1) * 8 + 8;
+                LST.jt++;
+            }
     /* flag liveness, to a fixed point */
     for (int changed = 1; changed;) {
         changed = 0;
@@ -4464,6 +4604,10 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
                an outer loop (12-03: unmeasured loops taken on faith made the Music app's tab switches slower) */
             uint64_t ins = LEARN_ENTRIES + (outer > 1 ? outer - 1 : 0);
             if (j - h + 1 > 512 || wgt < 64 || wgt < 4 * (ins ? ins : 1)) continue;
+            int jin = 0;                                                 /* a switch's way into its body: no map of its own */
+            for (int q = 0; q < NJT && !jin; q++)
+                for (int r = 0; r < JTS[q].nt; r++) { size_t ti = (size_t)((JTS[q].t[r] - fb) / 4); if (ti > h && ti <= j) { jin = 1; break; } }
+            if (jin) continue;
             int ok = 1, nx = 0; uint64_t xt[64];
             for (size_t k = h; k <= j && ok; k++) {
                 uint32_t x = w[k]; int cc; uint64_t t2 = direct_target(fb + 4 * k, x, &cc);
@@ -4491,7 +4635,7 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
         if (NLP) LST.loops++;
     }
     /* layout: stubs, thunks, then the body */
-    size_t sz = n * 96 + 8192 + (size_t)NLP * 6144;
+    size_t sz = n * 96 + 8192 + (size_t)NLP * 6144 + jt_bytes;
     uint8_t *p, *p0;
     if (m->lazy) {                                                      /* the image's own room, in rel32 of its slots */
         img_t *mw = (img_t *)m;
@@ -4541,6 +4685,10 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
         for (int q = 0; q < L->nx; q++) L->xa[q] = (uint64_t)(uintptr_t)(p + q * stride);
         p += L->nx * stride;                                             /* written once the body's offsets are known */
     }
+    for (int q = 0; q < NJT; q++) {                                     /* the switches' tables, filled once offsets are known */
+        p = (uint8_t *)(((uintptr_t)p + 7) & ~(uintptr_t)7);
+        JTS[q].tab = (uint64_t *)(void *)p; p += (JTS[q].span / 4 + 1) * 8;
+    }
     uint64_t entry; uint8_t *ep = p; p += 256;                           /* entry thunk, written after the body is placed */
     SK_IMG = &sk; SK_FB = fb; SK_FL = fl; SK_BASE = (uint64_t)(uintptr_t)p; SK_OFF = off;
     uint32_t *untag = calloc(n, sizeof *untag);
@@ -4585,6 +4733,12 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
             E t2; t2.n = 0; t2.va = L->xa[q]; remap(&t2, &L->lk.map, &sk.map); jmp_to(&t2, dest ? dest : endt);
             memcpy((void *)(uintptr_t)L->xa[q], t2.buf, (size_t)t2.n);
         }
+    for (int q = 0; q < NJT; q++) {                                     /* each switch: its targets in the skill, else the usual way */
+        struct jtinfo *J = &JTS[q];
+        for (uint64_t e2 = 0; e2 <= J->span / 4; e2++) J->tab[e2] = J->fb_host;
+        for (int r = 0; r < J->nt; r++) J->tab[(J->t[r] - J->lo) / 4] = SK_BASE + off[(J->t[r] - fb) / 4];
+    }
+    NJT = 0;
     NLP = 0; LPI = -1; free(loopof); CM = &sk.map;
     memset(&X, 0, sizeof X); fw_drop(); FW_CARRY = 0; UNTAG = 0; free(untag);
     if (getenv("SLOT_DUMP_SKILL")) {                                    /* debug: every skill, appended as an assembler file */
