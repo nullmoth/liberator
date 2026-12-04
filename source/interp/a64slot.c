@@ -4144,7 +4144,11 @@ static FILE *mapf(void) {
     return f;
 }
 #define CNT_NEVER 0x7fffffffu
-int slot_hot_threshold = 2000;
+/* the count a back-edge or entry counter starts from (ARM2X86_SLOTS_HOT=N). 12-03: 500, was 2000: the Music app's
+   tab switches run much UIKit and SwiftUI code a few hundred times a tap, which 2000 left in plain slots past the
+   second pass; Music's CPU over a measured pass 3.65 / 4.43 / 3.52 s at 2000, 3.25 / 3.80 / 3.47 s at 500 (twice the
+   skills, the learner's own time included), 150 no better than 500 */
+int slot_hot_threshold = 500;
 static void emit_label_nop(E *e, const img_t *m, uint64_t A) {
     if (m->lab && (m->lab[(A - m->tb) / 4] & 1)) for (int i = 0; i < 5; i++) b1(e, LABNOP[i]);
 }
