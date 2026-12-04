@@ -266,6 +266,7 @@ typedef struct {
     uint64_t retmiss;           /* CALLRET: a RET whose x30 is not the top pair's (rax = x30, rdx = the RET) */
     uint64_t ijmpf, icallf;     /* ILK's miss: rax = target, rcx = its table entry, rdx = the branch (shared map only) */
 } img_t;
+static uint64_t slot_resolve(const img_t *m, uint64_t S); static int hops_on(void);
 #define MAXIMG 2048                         /* SpringBoard runs code from ~260 images, the cache has 1785 */
 static img_t imgs[MAXIMG];
 static int nimg;
@@ -542,6 +543,13 @@ struct lk_ent { uint64_t t, slot, enter, mapid; };
 #define LK_MUL 0x9e3779b1u
 static inline unsigned lk_index(uint64_t t) { return ((uint32_t)t * LK_MUL) >> 20; }
 static __thread struct lk_ent lk_tab[LK_N];
+/* SLOT HOPS for the table: an entry made before its function was learned points at the slot, whose jmp into the skill
+   it then takes on every branch. The function starts learned since go round a ring; each thread, on its way into
+   the slots, points its own entries for them past the jmp (slot_resolve). More than the ring holds: the table is
+   cleared and fills again. */
+#define LR_N 1024
+static uint64_t lr_ring[LR_N], lr_gen;
+static __thread uint64_t lk_seen;
 static struct slot_pair slot_lookup_c(uint64_t t, a64 *s) {
     struct lk_ent *tab = s->lk;
     if (!tab) s->lk = tab = lk_tab;
@@ -571,7 +579,7 @@ static struct slot_pair slot_lookup_c(uint64_t t, a64 *s) {
           }
       } }
     if (!m || (t & 3)) return r;
-    r.slot = m->sb + (t - m->tb) * 8; r.enter = m->enter;
+    r.slot = slot_resolve(m, m->sb + (t - m->tb) * 8); r.enter = m->enter;
     en->t = 0; en->slot = r.slot; en->enter = r.enter; en->mapid = m->mapid; en->t = t;
     return r;
 }
@@ -922,6 +930,13 @@ static uint8_t *emit_image_stubs(img_t *m, uint8_t *p) {
         int out2 = jcc8(&e, 5);
         b1(&e, 0x48); b1(&e, 0x8d); b1(&e, 0x0c); b1(&e, 0xcd); b4(&e, 0);   /* lea rcx, [rcx*8 + 0] */
         op_rip(&e, 1, 0x03, RCX, m->konst + 16);                      /* add rcx, [sb]: the slot */
+        if (hops_on()) {                                              /* a slot that begins with a jmp: its target */
+            b1(&e, 0x80); b1(&e, 0x39); b1(&e, 0xe9);                 /* cmp byte [rcx], 0xe9 */
+            int nj = jcc8(&e, 5);
+            b1(&e, 0x48); b1(&e, 0x63); b1(&e, 0x51); b1(&e, 1);      /* movsxd rdx, dword [rcx + 1] */
+            b1(&e, 0x48); b1(&e, 0x8d); b1(&e, 0x4c); b1(&e, 0x11); b1(&e, 5);   /* lea rcx, [rcx + rdx + 5] */
+            fix8(&e, nj);
+        }
         b1(&e, 0x5a);                                                 /* pop rdx: the entry */
         /* its target last, after a zero (a signal handler on this thread may read the table in between) */
         op_m(&e, 0, 1, 0, 0xc7, -1, 0, mb(RDX, 0)); b4(&e, 0);         /* mov qword [rdx], 0 */
@@ -965,7 +980,26 @@ static uint8_t *emit_image_stubs(img_t *m, uint8_t *p) {
 enum { K_TEMPLATE, K_HELPER, K_EXIT };
 static int in_img(const img_t *m, uint64_t t) { return t - m->tb < m->tlen && !(t & 3); }
 static uint64_t slot_of(const img_t *m, uint64_t a) { return m->sb + (a - m->tb) * 8; }
-static uint64_t branch_to(const void *m, uint64_t t) { return X.tgt ? X.tgt(t) : slot_of((const img_t *)m, t); }
+/* SLOT HOPS (ARM2X86_SLOTS_HOPS=0 turns it off, 12-03): a learned function's entry slot is patched to jmp into its
+      skill, and every way in still went through it - a direct call through the caller skill's way-out thunk, a call
+      through an import stub, the thread's target table: half of the Music app's plain-slot samples (13% of all) sat
+      on such a jmp at a function's first instruction, a line of the slot area fetched just to leave it. A slot whose
+      code begins with a jmp goes where that jmp goes (it does nothing else first), so wherever a slot is about to be
+      branched to, its jmp's target is used instead. From C only once the slot's page is converted: reading a lazy
+      page faults, and here that can be inside the fault handler converting another page. */
+static int hops_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *v = getenv("ARM2X86_SLOTS_HOPS"); on = !v || atoi(v) > 0; }
+    return on;
+}
+static uint64_t slot_resolve(const img_t *m, uint64_t S) {
+    if (!hops_on() || S - m->sb >= m->slen || (S & 7)) return S;
+    if (m->lazy && (!m->pdone || !__atomic_load_n(&m->pdone[(S - m->sb) >> 12], __ATOMIC_ACQUIRE))) return S;
+    uint64_t v = __atomic_load_n((const uint64_t *)(uintptr_t)S, __ATOMIC_ACQUIRE);   /* the patch is one 8-byte store */
+    if ((v & 0xff) != 0xe9) return S;
+    return S + 5 + (uint64_t)(int64_t)(int32_t)(uint32_t)(v >> 8);
+}
+static uint64_t branch_to(const void *m, uint64_t t) { return X.tgt ? X.tgt(t) : slot_resolve((const img_t *)m, slot_of((const img_t *)m, t)); }
 static void emit_exit(E *e, const img_t *m, uint64_t A) { mov_ri(e, RDX, A); jmp_to(e, m->exit); }
 /* run the instruction at A through the interpreter and come back to the next one */
 static void emit_hot_call(E *e, const img_t *m, uint64_t A) {
@@ -3300,7 +3334,8 @@ static int emit_stubfold(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall
     if (tm && in_img(tm, t) && !memcmp(tm->map.g2h, CM->g2h, sizeof CM->g2h) && ((img_t *)m)->ovf_end - m->ovf > 1024) {
         img_t *mw = (img_t *)m;
         uint8_t *cell = (uint8_t *)(((uintptr_t)mw->ovf + 7) & ~(uintptr_t)7);     /* {callee, its slot} */
-        uint64_t S = slot_of(tm, t);
+        uint64_t S = slot_of(tm, t), R = slot_resolve(tm, S);
+        { int64_t dr = (int64_t)(R - (ecur(e) + 13)); if (dr == (int32_t)dr) S = R; }   /* its skill, if a rel32 reaches */
         memcpy(cell, &t, 8); memcpy(cell + 8, &S, 8);
         mw->ovf = cell + 16;
         op_rip(e, 1, 0x3b, RAX, (uint64_t)(uintptr_t)cell);              /* cmp rax, [callee] */
@@ -3321,6 +3356,10 @@ static int emit_stubfold(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall
       way. Only a plain pointer, into an image with the same map, whose slot a rel32 reaches. ARM2X86_SLOTS_STUBCALL=0:
       off */
 extern struct slot_learnst LST;
+/* a skill's pointer cells, one per BL (consolidate_in lays them out before the body): a callee no rel32 reaches is
+   called through one (12-03: 18,086 of the Music app's 55,000 stub calls in skills were too far and went through
+   the stub; the slots of the cache's 1,785 images span more than 2 GB) */
+static uint64_t *SKC; static unsigned SKC_N, SKC_MAX;
 static int emit_stubcall(E *e, const img_t *m, uint64_t A, uint64_t t) {
     static int on = -1;
     if (on < 0) { const char *v = getenv("ARM2X86_SLOTS_STUBCALL"); on = !v || atoi(v) > 0; }
@@ -3354,7 +3393,14 @@ static int emit_stubcall(E *e, const img_t *m, uint64_t A, uint64_t t) {
     if (!tm || !in_img(tm, c) || memcmp(tm->map.g2h, CM->g2h, sizeof CM->g2h)) { LST.sc[2]++; return -1; }
     uint64_t S = slot_of(tm, c);
     int64_t d0 = (int64_t)(S - ecur(e)), d1 = (int64_t)(S - (ecur(e) + 96));
-    if (d0 != (int32_t)d0 || d1 != (int32_t)d1) { LST.sc[3]++; return -1; }
+    uint64_t *cell = 0;
+    if (d0 != (int32_t)d0 || d1 != (int32_t)d1) {
+        if (!SKC || SKC_N >= SKC_MAX) { LST.sc[3]++; return -1; }
+        cell = &SKC[SKC_N++];                                           /* too far: through a cell */
+        *cell = slot_resolve(tm, S);
+    }
+    { uint64_t R = slot_resolve(tm, S); int64_t r0 = (int64_t)(R - ecur(e)), r1 = (int64_t)(R - (ecur(e) + 96));
+      if (r0 == (int32_t)r0 && r1 == (int32_t)r1) S = R; }              /* the callee's skill, past its slot's jmp */
     LST.sc[0]++;
     if (sel) {                                                          /* x1 = the selector */
         LST.sc[1]++;
@@ -3366,7 +3412,9 @@ static int emit_stubcall(E *e, const img_t *m, uint64_t A, uint64_t t) {
     gst(e, 16, RAX, 1, 0);                                              /* x16, as the stub leaves it */
     int miss = -1;
     if (got) { mov_ri(e, RDX, c); alu_rr(e, 0x39, 1, RAX, RDX); miss = jcc8(e, 5); }
-    b1(e, 0x51); call_to(e, S);                                         /* push rcx (the pair); the callee's slot */
+    b1(e, 0x51);                                                        /* push rcx (the pair) */
+    if (cell) op_rip(e, 0, 0xff, 2, (uint64_t)(uintptr_t)cell);         /* call [cell] */
+    else call_to(e, S);                                                 /* the callee's slot */
     if (got) {
         int jd = jcc8(e, -1);
         fix8(e, miss);
@@ -4273,6 +4321,17 @@ uint64_t slot_run(a64 *s) {
     const img_t *m = img_find(s->pc);
     if (!m || (s->pc & 3)) return SLOT_NONE;
     if (!s->lk) s->lk = lk_tab;                                         /* ILK sites read it without a check */
+    uint64_t lg = __atomic_load_n(&lr_gen, __ATOMIC_ACQUIRE);
+    if (lg != lk_seen) {
+        if (lg - lk_seen > LR_N) memset(lk_tab, 0, sizeof lk_tab);
+        else for (uint64_t i = lk_seen; i < lg; i++) {
+            uint64_t t = __atomic_load_n(&lr_ring[i % LR_N], __ATOMIC_RELAXED);
+            struct lk_ent *en = &lk_tab[lk_index(t)];
+            const img_t *mt;
+            if (en->t == t && t && (mt = img_find(t))) en->slot = slot_resolve(mt, en->slot);
+        }
+        lk_seen = lg;
+    }
     arm2img(s);
     uint64_t r = slot_enter(s, slot_of(m, s->pc), m->enter);
     img2arm(s);
@@ -4635,7 +4694,9 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
         if (NLP) LST.loops++;
     }
     /* layout: stubs, thunks, then the body */
-    size_t sz = n * 96 + 8192 + (size_t)NLP * 6144 + jt_bytes;
+    size_t nbl = 0;
+    for (size_t k = 0; k < n; k++) if ((w[k] & 0xfc000000) == 0x94000000) nbl++;
+    size_t sz = n * 96 + 8192 + (size_t)NLP * 6144 + jt_bytes + nbl * 8 + 8;
     uint8_t *p, *p0;
     if (m->lazy) {                                                      /* the image's own room, in rel32 of its slots */
         img_t *mw = (img_t *)m;
@@ -4669,9 +4730,14 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
         if (f[k].t && !f[k].succ_in && (f[k].t - m->tb) < m->tlen && SK_NOUT < 256) {
             int seen = 0; for (uint64_t j = 0; j < SK_NOUT; j++) if (SK_OUTT[j] == f[k].t) seen = 1;
             if (seen) continue;
+            uint64_t R = slot_resolve(m, slot_of(m, f[k].t));
+            if (hops_on() && !memcmp(&sk.map, &m->map, sizeof sk.map)) {   /* nothing to remap: straight there */
+                SK_OUTT[SK_NOUT] = f[k].t; SK_OUTA[SK_NOUT++] = R;
+                continue;
+            }
             e.n = 0; e.va = (uint64_t)(uintptr_t)p;
             remap(&e, &sk.map, &m->map);
-            jmp_to(&e, slot_of(m, f[k].t));
+            jmp_to(&e, R);
             SK_OUTT[SK_NOUT] = f[k].t; SK_OUTA[SK_NOUT++] = e.va;
             p = place(&e, p);
         }
@@ -4689,6 +4755,8 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
         p = (uint8_t *)(((uintptr_t)p + 7) & ~(uintptr_t)7);
         JTS[q].tab = (uint64_t *)(void *)p; p += (JTS[q].span / 4 + 1) * 8;
     }
+    p = (uint8_t *)(((uintptr_t)p + 7) & ~(uintptr_t)7);
+    SKC = (uint64_t *)(void *)p; SKC_MAX = (unsigned)nbl; p += nbl * 8;  /* far callees' cells */
     uint64_t entry; uint8_t *ep = p; p += 256;                           /* entry thunk, written after the body is placed */
     SK_IMG = &sk; SK_FB = fb; SK_FL = fl; SK_BASE = (uint64_t)(uintptr_t)p; SK_OFF = off;
     uint32_t *untag = calloc(n, sizeof *untag);
@@ -4696,6 +4764,7 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
     X.tgt = skill_tgt;
     for (int pass = 0; pass < 2; pass++) {
         uint64_t at = 0; int carry = 0;
+        SKC_N = 0;
         for (size_t k = 0; k < n; k++) {
             if (pass == 1 && at != off[k]) { X.tgt = 0; memset(&X, 0, sizeof X); NLP = 0; LPI = -1; free(loopof); CM = &sk.map; UNTAG = 0; free(untag); room_back(m, p0, sz, p0); return -3; }
             off[k] = at;
@@ -4738,7 +4807,7 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
         for (uint64_t e2 = 0; e2 <= J->span / 4; e2++) J->tab[e2] = J->fb_host;
         for (int r = 0; r < J->nt; r++) J->tab[(J->t[r] - J->lo) / 4] = SK_BASE + off[(J->t[r] - fb) / 4];
     }
-    NJT = 0;
+    NJT = 0; SKC = 0; SKC_MAX = 0;
     NLP = 0; LPI = -1; free(loopof); CM = &sk.map;
     memset(&X, 0, sizeof X); fw_drop(); FW_CARRY = 0; UNTAG = 0; free(untag);
     if (getenv("SLOT_DUMP_SKILL")) {                                    /* debug: every skill, appended as an assembler file */
@@ -4774,6 +4843,10 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
             np++;
         }
         LST.patched += (uint64_t)np;
+        if (np && (m->lab[k0] & 1)) {                                    /* its start is patched: tables may skip the hop */
+            __atomic_store_n(&lr_ring[lr_gen % LR_N], fb, __ATOMIC_RELAXED);
+            __atomic_store_n(&lr_gen, lr_gen + 1, __ATOMIC_RELEASE);
+        }
         used = tp;
         if (mapf()) { for (size_t k = 0; k <= n; k++) fprintf(mapf(), "S %llx %llx\n", (unsigned long long)(SK_BASE + off[k]), (unsigned long long)(fb + 4 * k)); fflush(mapf()); }
         (void)ep; (void)entry;
