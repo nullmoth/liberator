@@ -3190,7 +3190,7 @@ static void emit_ilk(E *e, const img_t *m, uint64_t A, int reg, int call) {
         gld(e, RAX, reg, 0);
     }
     if (call) { mov_ri(e, RDX, A + 4); set_lr(e, RDX); b1(e, 0x52); }   /* x30, and the pair: push rdx */
-    else cr_cap(e);
+    else if (!imp) cr_cap(e);                                           /* a method's dispatch leaves no pair behind */
     b1(e, 0x69); b1(e, 0xc8); b4(e, LK_MUL);                            /* imul ecx, eax, LK_MUL */
     sh_ri(e, 5, 0, RCX, 32 - LK_BITS);                                  /* shr ecx, 32 - LK_BITS: lk_index */
     sh_ri(e, 4, 0, RCX, 5);                                             /* shl ecx, 5: 32 bytes an entry */
