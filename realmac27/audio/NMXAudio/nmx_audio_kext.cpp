@@ -28,6 +28,7 @@
 #include <libkern/version.h>
 #include <mach/kmod.h>
 #include <pexpert/pexpert.h>
+#include <kern/clock.h>
 #include <kern/thread.h>
 #include "nmx_port.h"
 #include "nmx_pcm.h"
@@ -247,14 +248,22 @@ IOReturn NMXAudioEngine::performFormatChange(IOAudioStream *, const IOAudioStrea
     return kIOReturnSuccess;
 }
 
-/* a DMA block finished: the ring wrapped when the position moved backwards, which is when CoreAudio wants a time stamp */
 void NMXAudioEngine::blockDone()
 {
     if (!started_)
         return;
     UInt32 ptr = nmx_chan_getptr(ch_) % ringBytes_;
-    if (ptr < lastPtr_)
-        takeTimeStamp();
+    if (ptr < lastPtr_) {
+        // 中断送达时 DMA 可能已越过第 0 帧，从当前帧反推回卷时间。
+        AbsoluteTime timestamp = mach_absolute_time();
+        UInt32 rate = getSampleRate()->whole;
+        if (rate != 0) {
+            AbsoluteTime elapsed;
+            nanoseconds_to_absolutetime((UInt64)(ptr / frameBytes_) * NSEC_PER_SEC / rate, &elapsed);
+            timestamp -= elapsed;
+        }
+        takeTimeStamp(true, &timestamp);
+    }
     lastPtr_ = ptr;
 }
 
