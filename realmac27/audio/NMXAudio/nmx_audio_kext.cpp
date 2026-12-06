@@ -356,6 +356,8 @@ bool NMXAudioDevice::initHardware(IOService *provider)
     setDeviceShortName(name);
     setDeviceModelName(name);
     setManufacturerName("NullMoth");
+    // Core Audio 以 /System/Library/Extensions 为基准解析此路径。
+    setProperty(kIOAudioDeviceLocalizedBundleKey, "../../../Library/Extensions/NMXAudio.kext");
     switch (nmx_pcm_port_type(sc_, NMX_DIR_PLAY)) {
     case NMX_PORT_HDMI:
         setDeviceTransportType(kIOAudioDeviceTransportTypeHdmi);
