@@ -23,6 +23,7 @@
 #include <IOKit/audio/IOAudioEngine.h>
 #include <IOKit/audio/IOAudioStream.h>
 #include <IOKit/audio/IOAudioLevelControl.h>
+#include <IOKit/audio/IOAudioSelectorControl.h>
 #include <IOKit/audio/IOAudioToggleControl.h>
 #include <IOKit/audio/IOAudioDefines.h>
 #include <libkern/version.h>
@@ -47,6 +48,26 @@ extern struct nmx_drvmod nmx_drvmod_snd_hda_pci, nmx_drvmod_snd_hda_hdac, nmx_dr
 void *devclass_create(const char *name);
 int devclass_add_driver(void *dc, void *driver, int pass, void **dcp);
 }
+
+static const struct {
+    UInt32 terminal;
+    SInt32 source;
+    const char *name;
+} portInfo[] = {
+    { 0, 0, nullptr }, // NMX_PORT_UNKNOWN
+    { INPUT_MICROPHONE, kIOAudioSelectorControlSelectionValueInternalMicrophone, "Internal Microphone" },
+    { INPUT_MICROPHONE, kIOAudioSelectorControlSelectionValueExternalMicrophone, "External Microphone" },
+    { OUTPUT_SPEAKER, kIOAudioSelectorControlSelectionValueInternalSpeaker, "Internal Speakers" },
+    { OUTPUT_SPEAKER, kIOAudioSelectorControlSelectionValueExternalSpeaker, "External Speakers" },
+    { OUTPUT_HEADPHONES, kIOAudioSelectorControlSelectionValueHeadphones, "Headphones" },
+    { EXTERNAL_LINE_CONNECTOR, kIOAudioSelectorControlSelectionValueLine, "Line" },
+    { EXTERNAL_SPDIF_INTERFACE, kIOAudioSelectorControlSelectionValueSPDIF, "S/PDIF" },
+    { EXTERNAL_DIGITAL_AUDIO_INTERFACE, 'hdmi', "HDMI" },
+    { EXTERNAL_DIGITAL_AUDIO_INTERFACE, 'dprt', "DisplayPort" },
+    { EXTERNAL_DIGITAL_AUDIO_INTERFACE, 0, nullptr }, // NMX_PORT_DISPLAY
+    { EXTERNAL_DIGITAL_AUDIO_INTERFACE, 0, nullptr }, // NMX_PORT_DIGITAL
+};
+static_assert(sizeof(portInfo) / sizeof(portInfo[0]) == NMX_PORT_DIGITAL + 1);
 
 /* ---- the engine: one channel (play or record) of one PCM device */
 
@@ -146,6 +167,9 @@ bool NMXAudioEngine::initHardware(IOService *provider)
     if (stream_ == nullptr || !stream_->initWithAudioEngine(this, output_ ? kIOAudioStreamDirectionOutput :
                                                             kIOAudioStreamDirectionInput, 1))
         return false;
+    const auto &port = portInfo[nmx_pcm_port_type(sc_, nmx_chan_dir(ch_))];
+    if (port.terminal)
+        stream_->setTerminalType(port.terminal);
     stream_->setSampleBuffer(ring_, ringBytes_);
     IOAudioStreamFormat fmt = {
         2, kIOAudioStreamSampleFormatLinearPCM, kIOAudioStreamNumericRepresentationSignedInt,
@@ -159,6 +183,19 @@ bool NMXAudioEngine::initHardware(IOService *provider)
     stream_->setFormat(&fmt);
     addAudioStream(stream_);
     stream_->release();
+
+    if (port.source) {
+        IOAudioSelectorControl *selector = output_
+            ? IOAudioSelectorControl::createOutputSelector(port.source, kIOAudioControlChannelIDAll,
+                                                           kIOAudioControlChannelNameAll)
+            : IOAudioSelectorControl::createInputSelector(port.source, kIOAudioControlChannelIDAll,
+                                                          kIOAudioControlChannelNameAll);
+        if (selector) {
+            if (selector->addAvailableSelection(port.source, port.name) == kIOReturnSuccess)
+                addDefaultAudioControl(selector);
+            selector->release();
+        }
+    }
 
     /* volume and mute go to the codec's own amplifiers (hdaa's OSS mixer: VOLUME on the output path, RECLEV on input) */
     IOAudioLevelControl *vol = IOAudioLevelControl::createVolumeControl(75, 0, 100, (-64 << 16), 0,
@@ -317,7 +354,24 @@ bool NMXAudioDevice::initHardware(IOService *provider)
     const char *name = nmx_pcm_name(sc_);
     setDeviceName(name);
     setDeviceShortName(name);
+    setDeviceModelName(name);
     setManufacturerName("NullMoth");
+    switch (nmx_pcm_port_type(sc_, NMX_DIR_PLAY)) {
+    case NMX_PORT_HDMI:
+        setDeviceTransportType(kIOAudioDeviceTransportTypeHdmi);
+        break;
+    case NMX_PORT_DISPLAYPORT:
+        setDeviceTransportType(kIOAudioDeviceTransportTypeDisplayPort);
+        break;
+    case NMX_PORT_DISPLAY:
+    case NMX_PORT_DIGITAL:
+    case NMX_PORT_SPDIF:
+        setDeviceTransportType(kIOAudioDeviceTransportTypePCI);
+        break;
+    default:
+        setDeviceTransportType(kIOAudioDeviceTransportTypeBuiltIn);
+        break;
+    }
     int engines = 0;
     for (int i = 0; i < nmx_pcm_nchan(sc_); i++) {
         NMXAudioEngine *e = new NMXAudioEngine;
