@@ -16,6 +16,21 @@ struct pcm_channel;
 #define NMX_DIR_PLAY 1
 #define NMX_DIR_REC  3
 
+enum nmx_pcm_port {
+	NMX_PORT_UNKNOWN,
+	NMX_PORT_INTERNAL_MIC,
+	NMX_PORT_EXTERNAL_MIC,
+	NMX_PORT_INTERNAL_SPEAKER,
+	NMX_PORT_EXTERNAL_SPEAKER,
+	NMX_PORT_HEADPHONES,
+	NMX_PORT_LINE,
+	NMX_PORT_SPDIF,
+	NMX_PORT_HDMI,
+	NMX_PORT_DISPLAYPORT,
+	NMX_PORT_DISPLAY,
+	NMX_PORT_DIGITAL,
+};
+
 /* one play or record channel of a PCM device */
 int nmx_chan_dir(struct pcm_channel *c);
 /* formats the codec accepts (FreeBSD AFMT_* | channel count), 0-terminated; and its rate range */
@@ -33,6 +48,7 @@ void nmx_chan_set_engine(struct pcm_channel *c, void *engine);
 /* PCM device */
 int nmx_pcm_nchan(struct snddev_info *sc);
 struct pcm_channel *nmx_pcm_chan(struct snddev_info *sc, int i);
+enum nmx_pcm_port nmx_pcm_port_type(struct snddev_info *sc, int direction);
 const char *nmx_pcm_name(struct snddev_info *sc);	/* "Realtek ALC897 (Analog)" etc. */
 /* where the PCM device sits, stable across boots: the controller's PCI address, then the device's position under its
  * codec. Unit numbers are not stable (two controllers attach in parallel), and names repeat (four identical HDMI pins) */

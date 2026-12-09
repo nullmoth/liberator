@@ -9,6 +9,9 @@
 #include <sys/malloc.h>
 #include <sys/kernel.h>
 #include <dev/sound/pcm/sound.h>
+#include <dev/sound/pci/hda/hdac.h>
+#include <dev/sound/pci/hda/hdaa.h>
+#include <dev/sound/pci/hda/hda_reg.h>
 #include <dev/pci/pcivar.h>
 #include "channel_if.h"
 #include "mixer_if.h"
@@ -284,6 +287,65 @@ int mix_setrecsrc(struct snd_mixer *m, uint32_t src)
 /* ---- the engine's API (nmx_pcm.h) */
 
 int nmx_chan_dir(struct pcm_channel *c) { return c->dir; }
+
+static enum nmx_pcm_port nmx_pin_port(const struct hdaa_widget *pin)
+{
+	uint32_t config = pin->wclass.pin.config;
+	uint32_t connectivity = config & HDA_CONFIG_DEFAULTCONF_CONNECTIVITY_MASK;
+	uint32_t location = HDA_CONFIG_DEFAULTCONF_LOCATION(config);
+	bool internal = (location & 0x30) == 0x10 ||
+	    (location == 0 && connectivity == (uint32_t)HDA_CONFIG_DEFAULTCONF_CONNECTIVITY_FIXED);
+	bool hdmi = HDA_PARAM_PIN_CAP_HDMI(pin->wclass.pin.cap);
+	bool dp = HDA_PARAM_PIN_CAP_DP(pin->wclass.pin.cap);
+	if (hdmi && dp)
+		return NMX_PORT_DISPLAY;
+	if (hdmi)
+		return NMX_PORT_HDMI;
+	if (dp)
+		return NMX_PORT_DISPLAYPORT;
+
+	switch (config & HDA_CONFIG_DEFAULTCONF_DEVICE_MASK) {
+	case HDA_CONFIG_DEFAULTCONF_DEVICE_MIC_IN:
+		return internal ? NMX_PORT_INTERNAL_MIC : NMX_PORT_EXTERNAL_MIC;
+	case HDA_CONFIG_DEFAULTCONF_DEVICE_SPEAKER:
+		return internal ? NMX_PORT_INTERNAL_SPEAKER : NMX_PORT_EXTERNAL_SPEAKER;
+	case HDA_CONFIG_DEFAULTCONF_DEVICE_HP_OUT:
+		return NMX_PORT_HEADPHONES;
+	case HDA_CONFIG_DEFAULTCONF_DEVICE_LINE_IN:
+	case HDA_CONFIG_DEFAULTCONF_DEVICE_LINE_OUT:
+	case HDA_CONFIG_DEFAULTCONF_DEVICE_AUX:
+		return NMX_PORT_LINE;
+	case HDA_CONFIG_DEFAULTCONF_DEVICE_SPDIF_IN:
+	case HDA_CONFIG_DEFAULTCONF_DEVICE_SPDIF_OUT:
+		return NMX_PORT_SPDIF;
+	default:
+		return NMX_PORT_UNKNOWN;
+	}
+}
+
+enum nmx_pcm_port nmx_pcm_port_type(struct snddev_info *sc, int direction)
+{
+	struct hdaa_pcm_devinfo *pcm = sc->devinfo;
+	int index = direction == PCMDIR_PLAY ? pcm->playas : pcm->recas;
+	if (index < 0)
+		return NMX_PORT_UNKNOWN;
+
+	struct hdaa_audio_as *as = &pcm->devinfo->as[index];
+	enum nmx_pcm_port port = NMX_PORT_UNKNOWN;
+	for (unsigned i = 0; i < nitems(as->pins); i++) {
+		if (as->pins[i] <= 0)
+			continue;
+		const struct hdaa_widget *pin = hdaa_widget_get(pcm->devinfo, as->pins[i]);
+		if (pin == NULL || !pin->enable)
+			continue;
+		enum nmx_pcm_port candidate = nmx_pin_port(pin);
+		if (candidate == NMX_PORT_UNKNOWN ||
+		    (port != NMX_PORT_UNKNOWN && port != candidate))
+			return as->digital ? NMX_PORT_DIGITAL : NMX_PORT_UNKNOWN;
+		port = candidate;
+	}
+	return port;
+}
 
 const uint32_t *nmx_chan_formats(struct pcm_channel *c, uint32_t *minspeed, uint32_t *maxspeed)
 {

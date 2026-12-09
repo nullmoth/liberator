@@ -39,4 +39,5 @@ xcrun clang -arch x86_64 -mmacosx-version-min=15.0 -fapple-kext -nostdlib -Xlink
   obj/*.o "$X"/srcobj/*.o $XNU -lkmodc++ -lkmod -lcc_kext -o "$K/MacOS/NMXAudio" 2> link.log || {
     grep -E "error|Undefined|duplicate|referenced from" link.log | head -60; exit 1; }
 cp Info.plist "$K/Info.plist"
+cp -R Resources "$K/Resources"
 echo "NMXAudio $(shasum -a 256 "$K/MacOS/NMXAudio" | cut -c1-8) $(stat -f %z "$K/MacOS/NMXAudio") B"
