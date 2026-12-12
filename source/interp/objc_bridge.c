@@ -2494,7 +2494,16 @@ unsigned long __arm2x86_objc_imp_target(unsigned long t) {
     return 0;
 }
 
+#if defined(A2X_SWIFT_CELLS) && A2X_SLOTS
+#include "near_callback.h"
+#endif
 static IMP make_imp(unsigned long armimp, const char *types, const char *selname) {
+#if defined(A2X_SWIFT_CELLS) && A2X_SLOTS
+    /* A class registered here still gets the original typed IMP. Only
+       Swift's in-place realization consumes the prebound entry. */
+    unsigned long original = __arm2x86_cb_near_target(armimp);
+    if (original) armimp = original;
+#endif
     struct imp_ctx *c = calloc(1, sizeof *c); c->imp = armimp;
     /* WAS strncpy into char[256]: a longer encoding was cut mid-type and parsed as a different signature */
     c->types = strdup(types);

@@ -77,6 +77,10 @@ ___arm2x86_swift_door:
   // nint is the answer, from LIVENESS rather than a signature: x0-x7 are caller-saved on arm64, so the
   //    interpreter poisons x6/x7 wherever a real callee would have destroyed them (a64_rt.c
   //    A64_POISON_ARGREGS) and a surviving poison means the guest never wrote that register for this call.
+  // Only callers with a verified register-only signature pass nint=0.
+  // Keep the full swiftcc register mapping, including x8 and swiftself.
+  testq %r8, %r8
+  jz    L_sd_done
   movq  %rcx, %r9                  // the guest's stack-argument area
   xorq  %r10, %r10                 // byte offset into the outgoing area
   movq  520(%rsp), %rax
@@ -92,16 +96,14 @@ ___arm2x86_swift_door:
   movq  $16, %r10
   // the guest's own stack words follow, in order, filling the rest of the 512-byte area
 L_sd_copy:
-  xorq  %r11, %r11
-L_sd_loop:
-  movq  %r10, %rdx
-  leaq  (%rdx,%r11,8), %rdx
-  cmpq  $512, %rdx
-  jae   L_sd_done
-  movq  (%r9,%r11,8), %rax
-  movq  %rax, (%rsp,%rdx,1)
-  incq  %r11
-  jmp   L_sd_loop
+  // Copy exactly the remaining 64, 63 or 62 words. The guest can end
+  // at a guard page, so no rounding up or reading a full 64 words first.
+  leaq  (%rsp,%r10), %rdi
+  movq  %r9, %rsi
+  movl  $512, %ecx
+  subq  %r10, %rcx
+  shrq  $3, %rcx
+  rep movsq
 L_sd_done:
 
   movdqu    0(%r15), %xmm0
