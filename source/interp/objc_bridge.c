@@ -2811,6 +2811,37 @@ static struct armcls *gCls; static unsigned long gNCls;
       next. See __arm2x86_objc_register: waiting inside a single call cannot work, because the superclass may
       live in an image that is registered later. */
 static unsigned long *gOwed; static unsigned long gNOwed;
+#if defined(A2X_SWIFT_CELLS)
+/* Run the CALayer copy initializer through the same typed IMP used for
+   Objective-C classes. Swift classes keep in-place metadata, whose raw
+   guest IMP would otherwise execute under the fault handler. An exception
+   from an override must unwind back to QuartzCore's native action lookup.
+   Only bridge a matching guest override owned by this translated class. */
+static void a2x_bridge_layer_copy(Class cls) {
+    if (!cls || !is_arm((unsigned long)cls) || class_isMetaClass(cls)) return;
+    Class layer = objc_lookUpClass("CALayer");
+    if (!layer) return;
+    Class sup = class_getSuperclass(cls);
+    while (sup && sup != layer) sup = class_getSuperclass(sup);
+    if (!sup) return;
+    SEL copy = sel_registerName("initWithLayer:");
+    unsigned int count = 0;
+    Method *methods = class_copyMethodList(cls, &count);
+    for (unsigned int i = 0; i < count; ++i) {
+        Method method = methods[i];
+        if (method_getName(method) != copy) continue;
+        unsigned long armimp = (unsigned long)method_getImplementation(method);
+        const char *types = method_getTypeEncoding(method);
+        if (is_arm(armimp) && types && !strcmp(types, "@24@0:8@16")) {
+            IMP entry = make_imp(armimp, types, sel_getName(copy));
+            class_replaceMethod(cls, copy, entry, types);
+        }
+        break;
+    }
+    free(methods);
+}
+#endif
+
 /* REALIZE A SWIFT CLASS LATE, NOT AT REGISTRATION — THE ORDER IS THE WHOLE BUG.
       `_swift_updateClassMetadataImpl` finds a class's ivars with libobjc's own fast-data trick:
           movabsq $0x7FFFFFFFFFF8, %rcx ; andq 32(%rax), %rcx   ; rcx = self->bits & FAST_DATA_MASK
@@ -2847,6 +2878,9 @@ static void a2x_realize_now(struct armcls *e) {
         }
     }
     rfs(e->n, 0);
+#if defined(A2X_SWIFT_CELLS)
+    a2x_bridge_layer_copy(e->n);
+#endif
     busy = 0;
 }
 /* A CATEGORY ON A SWIFT CLASS THE IMAGE NEVER LISTED IS PARKED, NOT DROPPED. Such a class (Reminders'

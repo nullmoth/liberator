@@ -16,6 +16,14 @@ SDK=${HOST_SDK:-$(xcrun --show-sdk-path)}
 # ld reads the SDK's arm64e.x1 stubs; ld-1267 refuses them) and HOST_MINOS=27.2. Unset = the old build.
 MINF=${HOST_MINOS:+-mmacosx-version-min=$HOST_MINOS}
 LDF=${HOST_LD_DIR:+-B$HOST_LD_DIR -fuse-ld=$HOST_LD_DIR/ld}
+# Only the dedicated WindowManager build opts in to the Swift callback paths.
+APPF=
+SWIFT_ASM_FLAGS=
+case "${A2X_APP_PROFILE:-}" in
+    "") ;;
+    WindowManager) APPF=-DA2X_SWIFT_CELLS=1; SWIFT_ASM_FLAGS=-Wa,-defsym,A2X_WM_BULK=1 ;;
+    *) echo "Unknown A2X_APP_PROFILE" >&2; exit 2 ;;
+esac
 python3 "$D/mksigtable.py" "$D/sig_table.h" || exit 2
 "$X/llc" -filetype=obj -mtriple=x86_64-apple-macosx15.0 "$D/native_door.ll" -o "$D/native_door.o" || exit 2
 "$X/llc" -filetype=obj -mtriple=x86_64-apple-macosx15.0 "$D/eh_guard.ll" -o "$D/eh_guard.o" || exit 2
@@ -29,8 +37,8 @@ python3 "$D/mksigtable.py" "$D/sig_table.h" || exit 2
 python3 "$D/mkrftable.py" || { echo "mkhost: mkrftable.py failed — REFUSING to build against a stale rf_table.h" >&2; exit 2; }
 python3 "$D/mkcbslots.py" || { echo "mkhost: mkcbslots.py failed — REFUSING to build against a stale cb_slots.s" >&2; exit 2; }
 "$X/clang" -arch x86_64 -c "$D/cb_slots.s" -o "$D/cb_slots.o" || exit 2
-"$X/clang" -arch x86_64 -c "$D/swift_door.s" -o "$D/swift_door.o" || exit 2
-"$X/clang" -arch x86_64 -isysroot "$SDK" $MINF $LDF -O2 -w -DA2X_SLOTS=1 -include "$D/a2x_flavour.h" ${A2X_BUILD_ID:+-DA2X_BUILD_ID="\"$A2X_BUILD_ID\""} ${A2X_SHIP:+-DA2X_SHIP=1 -ffile-prefix-map="$D"=. -Wl,-x} \
+"$X/clang" -arch x86_64 -c $SWIFT_ASM_FLAGS "$D/swift_door.s" -o "$D/swift_door.o" || exit 2
+"$X/clang" -arch x86_64 -isysroot "$SDK" $MINF $LDF $APPF -O2 -w -DA2X_SLOTS=1 -include "$D/a2x_flavour.h" ${A2X_BUILD_ID:+-DA2X_BUILD_ID="\"$A2X_BUILD_ID\""} ${A2X_SHIP:+-DA2X_SHIP=1 -ffile-prefix-map="$D"=. -Wl,-x} \
   -Wl,-headerpad,0x2000 -Wl,-no_pie -Wl,-image_base,0x400000000 -Wl,-stack_size,0x3C00000 \
   -Wl,-segaddr,__ARMRSV,0x100000000 \
   -Wl,-sectcreate,__TEXT,__info_plist,"$D/infoplist_reserve.bin" \

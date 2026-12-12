@@ -260,6 +260,46 @@ static const img_t *img_find(uint64_t a) {
     return 0;
 }
 
+#if A2X_SLOTS && defined(A2X_SWIFT_CELLS)
+extern int a2x_wm_runtime_layout(void);
+
+/* The compiler can emit a signed jump table inline in __text. Its load is
+   a data access, while the following ADR computes the branch origin. Do
+   not cache a destination, modify a page or assume that execution entered
+   at the compare. Also check x16 and x17 when the instruction runs. */
+static int slot_table_shape(const img_t *m, uint64_t a, uint32_t word) {
+    if (word != 0xb8b07a30u || !m || !a2x_wm_runtime_layout()
+        || m->tlen < 32 || a - 16 - m->tb > m->tlen - 32
+        || (a & 4095) < 16 || (a & 4095) > 4080) return 0;
+    return (slot_word(a - 16) & 0xffc003ffu) == 0xf100021fu /* cmp x16, #limit */
+        && slot_word(a - 12) == 0x9a9f9210u                 /* csel x16, x16, xzr, ls */
+        && (slot_word(a - 8) & 0x9f00001fu) == 0x90000011u /* adrp x17, table */
+        && (slot_word(a - 4) & 0xffc003ffu) == 0x91000231u /* add x17, x17, #lo12 */
+        && slot_word(a + 4) == 0x10000011u                 /* adr x17, . */
+        && slot_word(a + 8) == 0x8b100230u                 /* add x16, x17, x16 */
+        && slot_word(a + 12) == 0xd61f0200u;               /* br x16 */
+}
+
+static int slot_table_read(a64 *s, uint64_t a, uint32_t word) {
+    if (word != 0xb8b07a30u || !a2x_pg_sealed || !a2x_alias_delta) return 0;
+    const img_t *m = img_find(a);
+    if (!slot_table_shape(m, a, word)) return 0;
+    uint32_t adrp = slot_word(a - 8);
+    uint64_t imm = ((adrp >> 5) & 0x7ffffu) * 4u + ((adrp >> 29) & 3u);
+    uint64_t page = ((a - 8) & ~4095ull) + ((uint64_t)sx(imm, 21) << 12);
+    uint64_t base = page + ((slot_word(a - 4) >> 10) & 4095u);
+    uint64_t last = (slot_word(a - 16) >> 10) & 4095u;
+    if ((base & 3) || base != rz(s, 17) || rz(s, 16) > last
+        || m->tlen < (last + 1) * 4 || base - m->tb > m->tlen - (last + 1) * 4) return 0;
+    uint64_t address = base + 4 * rz(s, 16);
+    uint64_t offset = address - 0x100000000ull;
+    if (offset >= 0x260000000ull
+        || __atomic_load_n(&a2x_pg_sealed[offset >> 12], __ATOMIC_ACQUIRE) != 1) return 0;
+    wz(s, 16, sx(slot_word(address), 32), 1);
+    return 1;
+}
+#endif
+
 /* C side of a helper slot: run one instruction through the interpreter. 0 = carry on with the next slot;
    SLOT_EXIT = leave with s->pc at the next unexecuted instruction; SLOT_EVENT|ev = it executed a control
    transfer (only reachable if the classifier sent a branch here). */
@@ -292,7 +332,12 @@ static uint64_t slot_helper_c(a64 *s, uint64_t A) {
     unsigned gen = __atomic_load_n(&a64_code_gen, __ATOMIC_ACQUIRE);
     img2arm(s);
     s->pc = A;
-    int ev = a64_step(s, insn);
+    int ev;
+#if A2X_SLOTS && defined(A2X_SWIFT_CELLS)
+    if (slot_table_read(s, A, insn)) ev = A64_NEXT;
+    else
+#endif
+        ev = a64_step(s, insn);
     arm2img(s);
     st.helper++;
     if (ev == A64_NEXT) {
@@ -1027,6 +1072,9 @@ static int emit_insn(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall) {
     int id = a64_spec(i, &d), sf = d.sf;
     *fall = 1;
     ZXD = 0;
+#if A2X_SLOTS && defined(A2X_SWIFT_CELLS)
+    if (slot_table_shape(m, A, i)) return K_HELPER;
+#endif
     if (OPT & OPT_INPLACE) { int r = emit_inplace(e, m, A, id, &d, i); if (r >= 0) return r; }
     switch (id) {
     case A64X_ADR: {

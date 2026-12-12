@@ -92,6 +92,40 @@ ___arm2x86_swift_door:
   movq  $16, %r10
   // the guest's own stack words follow, in order, filling the rest of the 512-byte area
 L_sd_copy:
+  .ifdef A2X_WM_BULK
+  // x6 and x7 may have filled 0, 8 or 16 bytes. Copy exactly the
+  // remaining bytes, including a possible last word, without rounding up.
+  leaq  (%rsp,%r10), %rdx
+  movl  $512, %eax
+  subq  %r10, %rax
+  xorl  %r11d, %r11d
+L_wm_copy64:
+  movdqu   0(%r9,%r11), %xmm0
+  movdqu  16(%r9,%r11), %xmm1
+  movdqu  32(%r9,%r11), %xmm2
+  movdqu  48(%r9,%r11), %xmm3
+  movdqu  %xmm0,  0(%rdx,%r11)
+  movdqu  %xmm1, 16(%rdx,%r11)
+  movdqu  %xmm2, 32(%rdx,%r11)
+  movdqu  %xmm3, 48(%rdx,%r11)
+  addq  $64, %r11
+  subq  $64, %rax
+  cmpq  $64, %rax
+  jae   L_wm_copy64
+  testq %rax, %rax
+  jz    L_sd_done
+  // Remaining length is 48 or 56. xmm0..3 are loaded from vs below.
+  movdqu   0(%r9,%r11), %xmm0
+  movdqu  16(%r9,%r11), %xmm1
+  movdqu  32(%r9,%r11), %xmm2
+  movdqu  %xmm0,  0(%rdx,%r11)
+  movdqu  %xmm1, 16(%rdx,%r11)
+  movdqu  %xmm2, 32(%rdx,%r11)
+  cmpq  $56, %rax
+  jne   L_sd_done
+  movq  48(%r9,%r11), %rax
+  movq  %rax, 48(%rdx,%r11)
+  .else
   xorq  %r11, %r11
 L_sd_loop:
   movq  %r10, %rdx
@@ -102,6 +136,7 @@ L_sd_loop:
   movq  %rax, (%rsp,%rdx,1)
   incq  %r11
   jmp   L_sd_loop
+  .endif
 L_sd_done:
 
   movdqu    0(%r15), %xmm0

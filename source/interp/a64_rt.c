@@ -30,6 +30,34 @@ static inline uint32_t a64_fetch(unsigned long pc) {
     if (a2x_pg_sealed && f - 0x100000000UL < 0x260000000UL && a2x_pg_sealed[(f - 0x100000000UL) >> 12] == 1) f += a2x_alias_delta;   /* host.c A2X_GUEST_LEN */
     uint32_t w; memcpy(&w, (const void *)(uintptr_t)f, 4); return w;
 }
+#if A2X_SLOTS && defined(A2X_SWIFT_CELLS)
+extern unsigned long a2x_wm_stub_lo, a2x_wm_stub_len, a2x_wm_got_lo, a2x_wm_got_len;
+extern int a2x_wm_runtime_layout(void);
+
+/* Match the four instructions of an arm64e import stub in the main
+   image. The binding is reloaded each time. No guest target is cached.
+   The generic decoder treats BRAA as a register jump (strip is identity).
+   Hand its result back to the usual guest/native dispatch. */
+static inline int a2x_wm_stub(a64 *s) {
+    unsigned long pc = s->pc, rel = pc - a2x_wm_stub_lo;
+    if (rel >= a2x_wm_stub_len || (rel & 15) || a2x_wm_got_len < 8
+        || !a2x_wm_runtime_layout()) return 0;
+    uint32_t adrp = a64_fetch(pc);
+    uint32_t add = a64_fetch(pc + 4);
+    if ((adrp & 0x9f00001fu) != 0x90000011u || (add & 0xffc003ffu) != 0x91000231u
+        || a64_fetch(pc + 8) != 0xf9400230u || a64_fetch(pc + 12) != 0xd71f0a11u) return 0;
+    unsigned long imm = ((adrp >> 5) & 0x7ffffu) * 4ul + ((adrp >> 29) & 3u);
+    unsigned long page = (pc & ~4095ul) + (((imm ^ 0x100000ul) - 0x100000ul) << 12);
+    unsigned long cell = page + ((add >> 10) & 4095u);
+    if ((cell & 7) || cell - a2x_wm_got_lo > a2x_wm_got_len - 8) return 0;
+    s->x[17] = cell;
+    s->pc = pc + 8;
+    s->x[16] = __atomic_load_n((const unsigned long *)(uintptr_t)cell, __ATOMIC_RELAXED);
+    s->pc = s->x[16];
+    return 1;
+}
+#endif
+
 extern __thread unsigned long __arm_sp;
 extern __thread unsigned long __arm_xr[96];
 extern unsigned long __arm_tsd_off;
@@ -310,6 +338,77 @@ static int door_swift(const char *nm) {
         || !strncmp(b, "swift_taskGroup_wait_next", 25);
 }
 
+#if A2X_SLOTS && defined(A2X_SWIFT_CELLS)
+#include <dlfcn.h>
+/* The 26B123 Swift Hasher routines use a fixed register ABI. Confirm
+   the exact export as well as the recorded binding. Unknown overloads,
+   replacement functions and other OS builds keep the generic adapter. */
+enum { WM_HASH_INIT = 64, WM_HASH_COMBINE = 65, WM_HASH_FINAL = 66 };
+static unsigned wm_hasher_op(const char *name, unsigned long target) {
+    if (!name || !target || !a2x_wm_runtime_layout()) return 0;
+    if (*name == '_') ++name;
+    unsigned op;
+    if (!strcmp(name, "$ss6HasherV5_seedABSi_tcfC")) op = WM_HASH_INIT;
+    else if (!strcmp(name, "$ss6HasherV8_combineyySuF")) op = WM_HASH_COMBINE;
+    else if (!strcmp(name, "$ss6HasherV9_finalizeSiyF")) op = WM_HASH_FINAL;
+    else return 0;
+    if ((unsigned long)dlsym(RTLD_DEFAULT, name) != target) return 0;
+    Dl_info info;
+    if (!dladdr((const void *)target, &info) || !info.dli_fname
+        || info.dli_saddr != (void *)target) return 0;
+    const char *slash = strrchr(info.dli_fname, '/');
+    return slash && !strcmp(slash + 1, "libswiftCore.dylib") ? op : 0;
+}
+typedef void __attribute__((swiftcall)) (*wm_hash_init_fn)(
+    void * __attribute__((swift_indirect_result)), unsigned long);
+typedef void __attribute__((swiftcall)) (*wm_hash_combine_fn)(
+    unsigned long, void * __attribute__((swift_context)));
+typedef unsigned long __attribute__((swiftcall)) (*wm_hash_final_fn)(
+    void * __attribute__((swift_context)));
+
+/* Plain byte copies have no callback, variadic argument, or hidden
+   context. Call the bound implementation, keeping memmove overlap semantics. */
+enum { WM_BYTE_COPY = 80 };
+static unsigned wm_copy_op(const char *name, unsigned long target) {
+    if (!name || !target || !a2x_wm_runtime_layout()) return 0;
+    if (*name == '_') ++name;
+    if (strcmp(name, "memmove") && strcmp(name, "memcpy")) return 0;
+    if ((unsigned long)dlsym(RTLD_DEFAULT, name) != target) return 0;
+    Dl_info info;
+    if (!dladdr((const void *)target, &info) || !info.dli_fname) return 0;
+    const char *slash = strrchr(info.dli_fname, '/');
+    return slash && !strcmp(slash + 1, "libsystem_platform.dylib") ? WM_BYTE_COPY : 0;
+}
+/* These six libswiftCore entry points take a single object in x0.
+   A callback address, stack argument or Swift context is not part
+   of their ABI. Require both a recorded name and the native binding. */
+enum { WM_RETAIN = 16, WM_RELEASE = 32 };
+static unsigned wm_reference_op(const char *name, unsigned long target) {
+    if (!name || !target || !a2x_wm_runtime_layout()) return 0;
+    if (name[0] == '_') ++name;
+    if (strncmp(name, "swift_", 6)) return 0;
+    unsigned op;
+    if (!strcmp(name, "swift_retain") || !strcmp(name, "swift_bridgeObjectRetain")
+        || !strcmp(name, "swift_unknownObjectRetain")) op = WM_RETAIN;
+    else if (!strcmp(name, "swift_release") || !strcmp(name, "swift_bridgeObjectRelease")
+        || !strcmp(name, "swift_unknownObjectRelease")) op = WM_RELEASE;
+    else return 0;
+    if ((unsigned long)dlsym(RTLD_DEFAULT, name) != target) return 0;
+    Dl_info info;
+    if (!dladdr((const void *)target, &info) || !info.dli_fname) return 0;
+    const char *slash = strrchr(info.dli_fname, '/');
+    return slash && !strcmp(slash + 1, "libswiftCore.dylib") ? op : 0;
+}
+static unsigned long wm_reference_call(unsigned long tgt, unsigned long obj, unsigned long op,
+                                       unsigned long unused1, unsigned long unused2) {
+    (void)unused1; (void)unused2;
+    if (op == WM_RETAIN)
+        return (unsigned long)((void *(*)(void *))tgt)((void *)obj);
+    ((void (*)(void *))tgt)((void *)obj);
+    return 0;
+}
+#endif
+
 static void door_fill(unsigned long tgt, unsigned gen, struct a64_door *d) {
     const char *nm = a64_native_name(tgt);
     d->tgt = tgt; d->gen = gen; d->nm = nm;
@@ -327,6 +426,14 @@ static void door_fill(unsigned long tgt, unsigned gen, struct a64_door *d) {
     /* a C variadic no name rule covers: its nfixed comes from its own prologue (vtail.h, B34) */
     d->sret = (nm && !d->rf && !d->swift && a64_native_is_sret(nm)) ? 1 : 0;
     d->vnf = (nm && !d->sret && !d->rf && !d->swift && !d->chk && !(d->flags & 7)) ? (signed char)a2x_c_vtail_nfixed((const void *)tgt) : -1;
+#if A2X_SLOTS && defined(A2X_SWIFT_CELLS)
+    if (gen && !d->rf && !d->swift && !d->chk && !d->sret && !d->sigok && !d->flags && d->vnf < 0) {
+        d->flags = wm_reference_op(nm, tgt);
+        if (!d->flags) d->flags = wm_copy_op(nm, tgt);
+    }
+    if (gen && d->swift && !d->rf && !d->sigok && !d->chk && !d->flags)
+        d->flags = wm_hasher_op(nm, tgt);
+#endif
 }
 
 static void door_get(unsigned long tgt, struct a64_door *out) {
@@ -430,17 +537,18 @@ static void a64_guest_trap_die(unsigned long pc, unsigned insn, unsigned long lr
     _exit(128 + sg);                       /* not reached: the default action ends the process */
 }
 
-int __arm2x86_interp_run(unsigned long target, unsigned long *xs, unsigned char *vs) {
+typedef int (*a2x_entry_fn)(unsigned long, unsigned long *, unsigned char *);
+static inline int a2x_run_on_guest_entry(a2x_entry_fn entry, unsigned long target, unsigned long *xs, unsigned char *vs) {
     unsigned long here = (unsigned long)__builtin_frame_address(0);
     if (!a2x_th_lo) {
         pthread_t me = pthread_self();
         a2x_th_lo = (unsigned long)pthread_get_stackaddr_np(me) - (unsigned long)pthread_get_stacksize_np(me);
     }
     if (here < a2x_th_lo || here - a2x_th_lo >= A2X_BS_MARGIN || (a2x_bs_lo && here >= a2x_bs_lo && here < a2x_bs_hi))
-        return a2x_interp_run_here(target, xs, vs);
+        return entry(target, xs, vs);
     if (!a2x_bs_lo) {
         void *m = mmap(0, A2X_BS_LEN, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-        if (m == MAP_FAILED) return a2x_interp_run_here(target, xs, vs);
+        if (m == MAP_FAILED) return entry(target, xs, vs);
         (void)mprotect(m, 0x4000, PROT_NONE);
         pthread_once(&a2x_bs_once, a2x_bs_key_make);
         (void)pthread_setspecific(a2x_bs_key, m);
@@ -455,9 +563,27 @@ int __arm2x86_interp_run(unsigned long target, unsigned long *xs, unsigned char 
         }
 #endif
     }
-    return a2x_call_on_stack(a2x_interp_run_here, target, xs, vs, (a2x_bs_hi - 64) & ~15ul);
+    return a2x_call_on_stack(entry, target, xs, vs, (a2x_bs_hi - 64) & ~15ul);
 }
+int __arm2x86_interp_run(unsigned long target, unsigned long *xs, unsigned char *vs) {
+    return a2x_run_on_guest_entry(a2x_interp_run_here, target, xs, vs);
+}
+
+static int a2x_run_frame(unsigned long target, unsigned long *xs, unsigned char *vs, int callback);
 static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned char *vs) {
+    return a2x_run_frame(target, xs, vs, 0);
+}
+#if A2X_SLOTS && defined(A2X_SWIFT_CELLS)
+/* Only the callback pool has this ABI. Native exception recovery and
+   every public interpreter entry continue to exchange the complete file. */
+static int a2x_callback_here(unsigned long target, unsigned long *xs, unsigned char *vs) {
+    return a2x_run_frame(target, xs, vs, 1);
+}
+int a2x_interp_callback(unsigned long target, unsigned long *xs, unsigned char *vs) {
+    return a2x_run_on_guest_entry(a2x_callback_here, target, xs, vs);
+}
+#endif
+static int a2x_run_frame(unsigned long target, unsigned long *xs, unsigned char *vs, int callback) {
     /* Native callbacks can re-enter while an enclosing bridge is still
        preparing a call. Keep its argument state separate from this entry. */
     extern __thread unsigned char __arm2x86_rf[208];
@@ -468,9 +594,17 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
     memcpy(enclosing_rfall, __arm2x86_rfall, sizeof enclosing_rfall);
     a64 s;
     memset(&s, 0, sizeof s);
-    memcpy(s.x, xs, 31 * sizeof(unsigned long));
+    if (callback) {
+        /* This entry has x0..8, Swift context registers, and the low
+           double in each of v0..7. All other input bytes remain zero. */
+        memcpy(s.x, xs, 9 * sizeof *xs);
+        memcpy(s.x + 20, xs + 20, 3 * sizeof *xs);
+        for (int i = 0; i < 8; ++i) memcpy(s.v[i], vs + i * 16, 8);
+    } else {
+        memcpy(s.x, xs, sizeof s.x);
+        memcpy(s.v, vs, sizeof s.v);
+    }
     s.sp = xs[31];
-    memcpy(s.v, vs, sizeof s.v);
     s.pc = target;
     s.x[30] = A64_RET_SENTINEL;
     /* a crash report must never name a frame that has returned: restore the enclosing run's state on exit */
@@ -633,6 +767,17 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
             continue;
         case A64_JUMP:
         case A64_CALL:
+#if A2X_SLOTS && defined(A2X_SWIFT_CELLS)
+            if (ct && slots && s.pc - a2x_wm_stub_lo < a2x_wm_stub_len
+                && maxsteps - steps >= 4) {
+                unsigned long entry = s.pc;
+                if (a2x_wm_stub(&s)) {
+                    steps += 4;
+                    ipc = entry + 12;
+                    ev = A64_JUMP;
+                }
+            }
+#endif
             /* A typed closure called by guest code already has AAPCS64 arguments. */
             if (!in_arm_text(s.pc)) {
                 extern unsigned long __arm2x86_objc_imp_target(unsigned long);
@@ -651,8 +796,10 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
                 a64_cur_pc = ipc; a64_cur_insn = 0;   /* the call site; the report reads its word back (host.c) */
                 repub = 1;
                 unsigned long xs2[32];
+#if !A2X_SLOTS || !defined(A2X_SWIFT_CELLS)
                 memcpy(xs2, s.x, 31 * sizeof(unsigned long));
                 xs2[31] = s.sp;
+#endif
                 unsigned long tgt = s.pc;
                 /* A VARIADIC CALLEE NEEDS ITS ARGUMENTS MOVED, not just handed over: arm64 put them on
                       the stack and x86 reads them from registers (vararg.c). The host names the symbol at
@@ -739,6 +886,69 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
                     ncalls++;
                     continue;
                 }
+#if A2X_SLOTS && defined(A2X_SWIFT_CELLS)
+                if (dd.flags == WM_BYTE_COPY) {
+                    __arm_sp = s.sp;
+                    s.x[0] = (unsigned long)((void *(*)(void *, const void *, size_t))tgt)(
+                        (void *)s.x[0], (const void *)s.x[1], s.x[2]);
+                    ncalls++;
+                    a64_mark_argregs(&a64_s6, &a64_s7, &s);
+                    s.pc = s.x[30];
+                    if (s.pc == A64_RET_SENTINEL) goto done;
+                    continue;
+                }
+                if (dd.flags >= WM_HASH_INIT && dd.flags <= WM_HASH_FINAL) {
+                    /* These entries are nonthrowing. x8 is the indirect
+                       result, x20 is mutable self, and only finalize
+                       returns a scalar. Use the real Swift implementation. */
+                    __arm_sp = s.sp;
+                    if (dd.flags == WM_HASH_INIT)
+                        ((wm_hash_init_fn)tgt)((void *)s.x[8], s.x[0]);
+                    else if (dd.flags == WM_HASH_COMBINE)
+                        ((wm_hash_combine_fn)tgt)(s.x[0], (void *)s.x[20]);
+                    else
+                        s.x[0] = ((wm_hash_final_fn)tgt)((void *)s.x[20]);
+                    ncalls++;
+                    a64_mark_argregs(&a64_s6, &a64_s7, &s);
+                    s.pc = s.x[30];
+                    if (s.pc == A64_RET_SENTINEL) goto done;
+                    continue;
+                }
+                /* Preserve the native call's stack and exception context.
+                   Release can synchronously run arbitrary guest destructors. */
+                if (dd.flags & (WM_RETAIN | WM_RELEASE)) {
+                    extern __thread unsigned long a2x_native_lr;
+                    __arm_sp = s.sp;
+                    unsigned long result = 0;
+                    a2x_eh_push(&s);
+                    a2x_native_lr = s.x[30];
+                    int threw = __arm2x86_eh_guard((void *)wm_reference_call, &result, tgt,
+                                                   s.x[0], dd.flags, 0, 0);
+                    a2x_eh_pop(&s);
+                    ncalls++;
+                    if (threw) {
+                        if (!a2x_eh_land(&s, (void *)result)) a2x_eh_fatal((void *)result);
+                        continue;
+                    }
+                    if (dd.flags == WM_RETAIN) s.x[0] = result;
+                    a64_mark_argregs(&a64_s6, &a64_s7, &s);
+                    s.pc = s.x[30];
+                    if (s.pc == A64_RET_SENTINEL) goto done;
+                    continue;
+                }
+                /* The register-file and stack-probe paths above never use xs2.
+                   For calls without a signature fixup the C adapter only
+                   consumes x0..x7 and possibly x8 for an indirect result.
+                   Swift also reads x20..x22. Keep the complete input for
+                   signature, variadic and other special adapters. */
+                if (dd.sigok || (dd.flags & 7) || dd.vnf >= 0) {
+                    memcpy(xs2, s.x, 31 * sizeof(unsigned long));
+                    xs2[31] = s.sp;
+                } else {
+                    memcpy(xs2, s.x, 9 * sizeof(unsigned long));
+                    if (dd.swift) memcpy(xs2 + 20, s.x + 20, 3 * sizeof(unsigned long));
+                }
+#endif
                 /* a va_list argument becomes an x86 va_list over the same slots, for every door below */
                 struct a64_x86va { unsigned g, f; void *o, *r; } va_x86;
                 extern int a64_valist_fixup(const char *, unsigned long *, struct a64_x86va *);
@@ -937,9 +1147,16 @@ done:
     memcpy(__arm2x86_rfall, enclosing_rfall, sizeof enclosing_rfall);
     a64_cur_state = prev_state; a64_cur_pc = prev_pc; a64_cur_insn = prev_insn;
     if (rc == RT_OK) {
-        memcpy(xs, s.x, 31 * sizeof(unsigned long));
-        xs[31] = s.sp;
-        memcpy(vs, s.v, sizeof s.v);
+        if (callback) {
+            /* x0 plus v0..3 cover scalar and HFA results. Other indirect
+               results were written through x8. The caller restores SP. */
+            xs[0] = s.x[0];
+            memcpy(vs, s.v, 4 * sizeof s.v[0]);
+        } else {
+            memcpy(xs, s.x, sizeof s.x);
+            xs[31] = s.sp;
+            memcpy(vs, s.v, sizeof s.v);
+        }
         /* SUCCESS USED TO BE SILENT, and that made the first A/B of this rung unfalsifiable: a run that
               never engaged the interpreter and a run that engaged it and got the right answer looked
               exactly alike. Under the trace, every completed entry says so and how many instructions it
