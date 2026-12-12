@@ -38,6 +38,9 @@ extern char ***_NSGetArgv(void);
       instead, and we interpret the file beside us. */
 #define A2X_GUEST_EXT ".a2x64"
 #include "a64i.h"
+#ifdef A2X_ARCHIVE_UTILITY
+#include "archive_xpc.h"
+#endif
 #include "rf_table.h"
 #include <objc/runtime.h>
 #include <signal.h>
@@ -5596,6 +5599,13 @@ int main(int argc, char **argv, char **envp) {
             gpath = argv[1];
         }
     }
+#ifdef A2X_ARCHIVE_UTILITY
+    /* Only this program may run under the dedicated host's sandbox profile. */
+    if (!a2x_archive_guest(gpath)) {
+        fputs("[host] expected the system Archive Utility executable\n", stderr);
+        return 126;
+    }
+#endif
     a2x_report_to_file(gpath, argc, argv);
     a2x_guest_env(gpath);   /* every entry (launcher, CLI, bundle, route) has its guest path here */
     { extern void a2x_wl_arm(void); a2x_wl_arm(); }   /* scan results from the older Wi-Fi driver family */
@@ -5752,6 +5762,9 @@ int main(int argc, char **argv, char **envp) {
           interpreter's own memmove. Dependencies first, the program last. ARM2X86_NO_INITS=1 turns it off. */
     a2x_secinit_as_guest(trace);  /* r14u: Apple's secinit as the guest, after the images, before any guest code */
     xpc_role_from_guest(trace);   /* before any guest code, initialisers included */
+#ifdef A2X_ARCHIVE_UTILITY
+    if (!a2x_archive_xpc_services()) return 69;
+#endif
     run_static_inits(0, gargc, gargv, envp, trace);
 
     late_install_hooks();
