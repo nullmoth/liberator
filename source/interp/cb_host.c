@@ -115,9 +115,14 @@ struct cb_ret __arm2x86_cb_door(unsigned long a0, unsigned long a1, unsigned lon
                                 unsigned long target, unsigned long x8, unsigned long asyncctx,
                                 unsigned long swiftself, unsigned long swifterr) {
     unsigned long xs[32];
+#if A2X_SLOTS && defined(A2X_SWIFT_CELLS)
+    /* a2x_interp_callback reads only the arguments explicitly set below. */
+    _Alignas(16) unsigned char vs[8 * 16];
+#else
     memset(xs, 0, sizeof xs);
     _Alignas(16) unsigned char vs[32 * 16];
     memset(vs, 0, sizeof vs);
+#endif
 
     /* x86-64 passes the 7th and 8th integer arguments on the stack while arm64 expects them in x6/x7. They used to
           be dropped (zeros), and Spotlight's mds asserted on every start: its query callback takes (..., count, oids)
@@ -182,7 +187,12 @@ struct cb_ret __arm2x86_cb_door(unsigned long a0, unsigned long a1, unsigned lon
         xs[8] = a0;
     }
     unsigned long a2x_sp0 = __arm_sp;
+#if A2X_SLOTS && defined(A2X_SWIFT_CELLS)
+    extern int a2x_interp_callback(unsigned long, unsigned long *, unsigned char *);
+    int rc = a2x_interp_callback(target, xs, vs);
+#else
     int rc = __arm2x86_interp_run(target, xs, vs);
+#endif
     __arm_sp = a2x_sp0;
     if (rc) {
         fprintf(stderr, "[host] a callback into guest code at 0x%lx did not complete (reason %d above)\n",
