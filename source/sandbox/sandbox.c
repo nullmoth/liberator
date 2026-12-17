@@ -21,6 +21,8 @@
 #include <string.h>
 #include <sys/vnode.h>
 
+#include "approval_query.h"
+
 extern int file_vnode_withvid(int fd, vnode_t *vpp, uint32_t *vidp);   /* com.apple.kpi.bsd (file_vnode is private-only) */
 extern int file_drop(int fd);
 
@@ -428,6 +430,11 @@ static int sb_policy_syscall(struct proc *p, int call, user_addr_t arg)
                 sb_self_logged++;
                 printf("a2x-sandbox: self-check pid %d %s = sandboxed; root pid %d %s via %c\n", me, nm, rp, rn, why);
             }
+        } else if (sb_is_path_approval_query(a)) {
+            // This model has no approval categories. Return the byte count
+            // separately from the access-check result.
+            int error = sb_empty_approval_category(arg);
+            if (error) return error;
         }
         if (a[0]) (void)copyout(&res, (user_addr_t)a[0], sizeof res);
         return 0;
