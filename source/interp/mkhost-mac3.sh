@@ -10,6 +10,12 @@
 set -u
 D=$(cd "$(dirname "$0")" && pwd)
 O=${1:?output path}
+profile=
+plist="$D/infoplist_reserve.bin"
+if [[ ${2:-} == --archive-utility ]]; then
+    profile=-DA2X_ARCHIVE_UTILITY=1
+    plist="/System/Library/CoreServices/Applications/Archive Utility.app/Contents/Info.plist"
+fi
 X=${ARM2X86_LLVM:-/opt/homebrew/Cellar/llvm/22.1.8/bin}
 SDK=${HOST_SDK:-$(xcrun --show-sdk-path)}
 # The macOS 27.2 host is built against the 27.2 SDK (HOST_SDK) with the 27.2 linker (HOST_LD_DIR, its
@@ -30,10 +36,10 @@ python3 "$D/mkrftable.py" || { echo "mkhost: mkrftable.py failed — REFUSING to
 python3 "$D/mkcbslots.py" || { echo "mkhost: mkcbslots.py failed — REFUSING to build against a stale cb_slots.s" >&2; exit 2; }
 "$X/clang" -arch x86_64 -c "$D/cb_slots.s" -o "$D/cb_slots.o" || exit 2
 "$X/clang" -arch x86_64 -c "$D/swift_door.s" -o "$D/swift_door.o" || exit 2
-"$X/clang" -arch x86_64 -isysroot "$SDK" $MINF $LDF -O2 -w -DA2X_SLOTS=1 -include "$D/a2x_flavour.h" ${A2X_BUILD_ID:+-DA2X_BUILD_ID="\"$A2X_BUILD_ID\""} ${A2X_SHIP:+-DA2X_SHIP=1 -ffile-prefix-map="$D"=. -Wl,-x} \
+"$X/clang" -arch x86_64 -isysroot "$SDK" $MINF $LDF $profile -O2 -w -DA2X_SLOTS=1 -include "$D/a2x_flavour.h" ${A2X_BUILD_ID:+-DA2X_BUILD_ID="\"$A2X_BUILD_ID\""} ${A2X_SHIP:+-DA2X_SHIP=1 -ffile-prefix-map="$D"=. -Wl,-x} \
   -Wl,-headerpad,0x2000 -Wl,-no_pie -Wl,-image_base,0x400000000 -Wl,-stack_size,0x3C00000 \
   -Wl,-segaddr,__ARMRSV,0x100000000 \
-  -Wl,-sectcreate,__TEXT,__info_plist,"$D/infoplist_reserve.bin" \
+  -Wl,-sectcreate,__TEXT,__info_plist,"$plist" \
   -o "$O" \
   "$D/host.c" "$D/unwfix.c" "$D/machofix.c" "$D/a64_all.c" "$D/a64slot.c" "$D/a64_eh.c" "$D/vararg.c" \
   "$D/host_doors.c" "$D/cb_host.c" "$D/tlv.c" "$D/sig_door.c" "$D/gss_abi.c" "$D/audit_abi.c" "$D/sig_guest.c" "$D/armident.c" "$D/exc_front.c" "$D/spawn_arch.c" "$D/ws_quartz.c" "$D/sl_display.c" "$D/swift_xi.c" "$D/ls_gate.c" "$D/guest_sections.c" "$D/guest_infoplist.c" "$D/cb_slots.o" "$D/swift_door.o" "$D/objc_bridge.c" "$D/swift_vlb.c" "$D/cxx_bridge.cpp" "$D/kreq_auxkc.c" \
