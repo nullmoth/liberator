@@ -1,5 +1,8 @@
 // a64_ldst.c — Loads and stores: Arm ARM C4.1.88, except the Advanced SIMD structure forms (a64_ldstruct.c).
 #include "a64_priv.h"
+#if A2X_SLOTS
+#include "guest_code.h"
+#endif
 
 /* a load's destination: W-sized loads zero the top half, the signed forms sign-extend to W or X */
 static void ldwrite(a64 *s, unsigned rt, uint64_t v, unsigned nbytes, int sign, int to64) {
@@ -129,6 +132,13 @@ int a64x_ldst_reg(a64 *s, const struct a64_dec *d) {
         if (is_load) vzw(s, (int)rt, (const void *)(uintptr_t)a, n);
         else cpyn((void *)(uintptr_t)a, s->v[rt], n);
     } else if (is_load) {
+#if A2X_SLOTS
+        /* Scaled, signed word loads can read an inline jump table. Aligned
+           words never cross a page. Keep unaligned loads and all writes on
+           the original address, including the normal fault/retry path. */
+        if (d->op == 3 && sign && n == 4 && d->S == 2 && !(a & 3))
+            a = (uintptr_t)a2x_code_view(a);
+#endif
         ldwrite(s, rt, mld(a, n), n, sign, to64);
     } else {
         mst(a, trw(rz(s, rt), n == 8), n);

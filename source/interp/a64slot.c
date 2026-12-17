@@ -28,6 +28,7 @@
 #include <sys/mman.h>
 #include <pthread.h>
 #include "a64slot.h"
+#include "near_callback.h"
 #include "a2x_setid.h"
 
 enum { RAX = 0, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8, R9, R10, R11, R12, R13, R14, R15 };
@@ -237,12 +238,9 @@ int slot_break;
    faulted 64 times a page while an image was converted (measured, awk). The interpreter's a64_fetch reads the
    same way. Outside the host (certifier, bench) there is no seal and the word is read in place. */
 #if A2X_SLOTS
-extern unsigned char *a2x_pg_sealed;
-extern unsigned long a2x_alias_delta;
+#include "guest_code.h"
 static uint32_t slot_word(uint64_t a) {
-    /* the whole guest range (host.c A2X_GUEST_LEN): cache-set libraries sit above 0x180000000 */
-    if (a2x_pg_sealed && a - 0x100000000ull < 0x260000000ull && a2x_pg_sealed[(a - 0x100000000ull) >> 12] == 1) a += a2x_alias_delta;
-    uint32_t w; memcpy(&w, (const void *)(uintptr_t)a, 4); return w;
+    uint32_t w; memcpy(&w, a2x_code_view(a), 4); return w;
 }
 #else
 static uint32_t slot_word(uint64_t a) { uint32_t w; memcpy(&w, (const void *)(uintptr_t)a, 4); return w; }
@@ -305,14 +303,37 @@ static uint64_t slot_helper_c(a64 *s, uint64_t A) {
     if ((ev == A64_UNDEF || ev == A64_BRK) && s->pc == A) return SLOT_EXIT;
     return SLOT_EVENT | (uint64_t)ev;
 }
-/* C side of an indirect branch that left its own image: {slot of the target, that image's enter stub}, or {0, 0}.
+/* C side of an indirect branch that left its own image: {slot of the target, that image's enter stub}, or a miss.
    Two words come back in rax:rdx. */
 struct slot_pair { uint64_t slot, enter; };
+#if A2X_MENU_SCALAR
+/* Aligned PCs leave two bits for BR (0), BLR (1) and RET (2).
+   BLR writes the untagged address plus four to the link register. */
+enum { BRANCH_LR_DELTA = 3 };
+static struct slot_pair slot_lookup_c(uint64_t t, a64 *s, uint64_t branch) {
+    if ((branch & 3) < 2 && t - A2X_NEAR_AT < NEAR_SLOTS * NEAR_STUB) {
+        unsigned long guest = __arm2x86_cb_near_target(t);
+        if (guest) t = guest;
+    }
+#else
+enum { BRANCH_LR_DELTA = 4 };
 static struct slot_pair slot_lookup_c(uint64_t t) {
+#endif
     const img_t *m = img_find(t);
     struct slot_pair r = {0, 0};
     st.ilookup++;
-    if (!m || (t & 3)) return r;
+    if (!m || (t & 3)) {
+#if A2X_MENU_SCALAR
+        /* t already holds the target, even for BLR x30. Complete the
+           instruction here and return the interpreter event in rdx. */
+        unsigned op = branch & 3;
+        slot_ev_pc = branch & ~3ULL;
+        s->pc = t;
+        if (op == 1) s->x[30] = slot_ev_pc + 4;
+        r.enter = SLOT_EVENT | (op == 1 ? A64_CALL : op == 2 ? A64_RET : A64_JUMP);
+#endif
+        return r;
+    }
     r.slot = m->sb + (t - m->tb) * 8; r.enter = m->enter;
     return r;
 }
@@ -492,16 +513,23 @@ static uint8_t *emit_image_stubs(img_t *m, uint8_t *p) {
         b1(&e, 0x52);                               /* push rdx: the branch's address (8 + 8 keeps alignment) */
         alu_ri(&e, 5, 1, RSP, 8);
         mov_rr(&e, 1, RDI, RAX);
+#if A2X_MENU_SCALAR
+        mov_rr(&e, 1, RSI, RBX);                    /* guest state, rdx carries the tagged PC */
+#endif
         call_c(&e, (uint64_t)(uintptr_t)slot_lookup_c);   /* rax = slot, rdx = its image's enter stub */
         alu_ri(&e, 0, 1, RSP, 8);
         b1(&e, 0x59);                               /* pop rcx */
         alu_rr(&e, 0x85, 1, RAX, RAX);
         int miss = jcc8(&e, 4);
-        if (call) { lea(&e, RCX, mb(RCX, 4)); st64(&e, mb(RBX, goff(30)), RCX); }   /* x30, in the state: the target image reloads it */
+        if (call) { lea(&e, RCX, mb(RCX, BRANCH_LR_DELTA)); st64(&e, mb(RBX, goff(30)), RCX); }   /* x30, in the state: the target image reloads it */
         b1(&e, 0xff); b1(&e, 0xe2);                 /* jmp rdx: the target image's enter stub, rax = slot */
         fix8(&e, miss);
-        st64(&e, mb(RBX, OFF_PC), RCX);             /* leave before the branch; the state is already written */
+#if A2X_MENU_SCALAR
+        mov_rr(&e, 1, RAX, RDX);                    /* completed branch event */
+#else
+        st64(&e, mb(RBX, OFF_PC), RCX);             /* leave before the branch with registers saved */
         mov_ri(&e, RAX, SLOT_EXIT);
+#endif
         jmp_to(&e, EXIT_TAIL);
         p = place(&e, p);
     }
@@ -515,7 +543,7 @@ static uint8_t *emit_image_stubs(img_t *m, uint8_t *p) {
         jcc_to(&e, 3, call ? m->lookc : m->lookj);                    /* jae: not in this image */
         b1(&e, 0xf6); b1(&e, 0xc1); b1(&e, 3);                        /* test cl, 3 */
         jcc_to(&e, 5, call ? m->lookc : m->lookj);                    /* misaligned: the lookup refuses it */
-        if (call) { lea(&e, RAX, mb(RDX, 4)); set_lr(&e, RAX); }
+        if (call) { lea(&e, RAX, mb(RDX, BRANCH_LR_DELTA)); set_lr(&e, RAX); }
         b1(&e, 0x48); b1(&e, 0x8d); b1(&e, 0x04); b1(&e, 0xcd); b4(&e, 0);   /* lea rax, [rcx*8 + 0] (no base: mod 00, base 101) */
         op_rip(&e, 1, 0x03, RAX, m->konst + 16);                      /* add rax, [sb] */
         b1(&e, 0xff); b1(&e, 0xe0);                                   /* jmp rax */
@@ -1027,6 +1055,12 @@ static int emit_insn(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall) {
     int id = a64_spec(i, &d), sf = d.sf;
     *fall = 1;
     ZXD = 0;
+#if A2X_SLOTS
+    /* ldrsw x16, [x17, x16, lsl #2] is the arm64e switch dispatch load.
+       Its table can live in sealed __text. Let the interpreter choose the
+       correct mapping at run time, even if this site also reads ordinary data. */
+    if (i == 0xb8b07a30u) return K_HELPER;
+#endif
     if (OPT & OPT_INPLACE) { int r = emit_inplace(e, m, A, id, &d, i); if (r >= 0) return r; }
     switch (id) {
     case A64X_ADR: {
@@ -1321,9 +1355,16 @@ static int emit_insn(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall) {
         int reg;
         if (opc == 0 || opc == 1) { if (op4 != (auth ? 0x1fu : 0u)) return K_EXIT; reg = (int)rn; }
         else if (opc == 2) { if (auth) { if (rn != 0x1f || op4 != 0x1f) return K_EXIT; reg = 30; } else { if (op4) return K_EXIT; reg = (int)rn; } }
+#if A2X_MENU_SCALAR
+        else if ((opc == 8 || opc == 9) && auth) { reg = (int)rn; opc -= 8; }
+#endif
         else return K_EXIT;
         gld(e, RAX, reg, 0);
+#if A2X_MENU_SCALAR
+        mov_ri(e, RDX, A | opc);
+#else
         mov_ri(e, RDX, A);
+#endif
         jmp_to(e, opc == 1 ? m->icall : m->ijmp);
         *fall = 0;
         return K_TEMPLATE;
@@ -1433,7 +1474,14 @@ static uint64_t direct_target(uint64_t A, uint32_t w, int *call) {
     if (id == A64X_BCOND || id == A64X_CB || id == A64X_TB) return A + d.imm;
     return 0;
 }
-static int is_blr(uint32_t w) { return B(w, 31, 25) == 0x6b && B(w, 24, 21) == 1; }
+static int is_blr(uint32_t w) {
+    unsigned opc = B(w, 24, 21);
+#if A2X_MENU_SCALAR
+    return B(w, 31, 25) == 0x6b && (opc == 1 || opc == 9);
+#else
+    return B(w, 31, 25) == 0x6b && opc == 1;
+#endif
+}
 static int image_add_locked(uint64_t tb, uint64_t tlen) {
     if (stubs_init() || nimg >= MAXIMG || (tb & 3) || (tlen & 3)) return -1;
     size_t n = (size_t)(tlen / 4);
@@ -1557,7 +1605,12 @@ static void flag_info(const img_t *m, uint64_t A, uint32_t i, uint64_t fb, uint6
     if (B(i, 31, 25) == 0x6b) {
         unsigned opc = B(i, 24, 21);
         if (opc == 2) { f->fall = 0; f->unknown = 1; return; }           /* RET: an outlined callee returns flags */
-        if (opc == 1) { f->rd = 1; f->wr = 1; return; }                  /* BLR: the callee may read and set them */
+        /* BLR and BLRAA callees may read and set flags. */
+#if A2X_MENU_SCALAR
+        if (opc == 1 || opc == 9) { f->rd = 1; f->wr = 1; return; }
+#else
+        if (opc == 1) { f->rd = 1; f->wr = 1; return; }
+#endif
         f->fall = 0; f->unknown = 1; return;                             /* BR: a jump table we cannot see */
     }
     E tmp; tmp.n = 0; tmp.va = slot_of(m, A); int fall;

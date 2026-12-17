@@ -14,6 +14,7 @@
 #include <string.h>
 #include <pthread.h>
 #include <sys/mman.h>
+#include "near_callback.h"
 
 extern unsigned long __arm_text_base, __arm_text_size;
 extern __thread unsigned long __arm_sp;
@@ -77,6 +78,16 @@ static __thread unsigned long cb_arg78[2];
 static __thread unsigned long cb_stk[8];
 struct cb_prep __arm2x86_cb_prepare(unsigned idx, unsigned long a0, unsigned long r14, unsigned long rbp_) {
     __arm2x86_ensure_stack();
+#if A2X_MENU_SCALAR
+    /* Only the validated metadata entries use this calling convention.
+       Synchronous, no stack or floating-point arguments and either a
+       single integer register or a Swift indirect result. */
+    if (idx & A2X_SCALAR_INDEX) {
+        idx &= ~A2X_SCALAR_INDEX;
+        if (idx < CB_SLOTS && cb_fn[idx])
+            return (struct cb_prep){cb_fn[idx] | A2X_SCALAR_TARGET, 0};
+    }
+#endif
     static int tr = -1;
     if (tr < 0) tr = A2X_DBGENV("ARM2X86_TRACE_CB") ? 1 : 0;
     if (tr)
@@ -115,6 +126,21 @@ struct cb_ret __arm2x86_cb_door(unsigned long a0, unsigned long a1, unsigned lon
                                 unsigned long target, unsigned long x8, unsigned long asyncctx,
                                 unsigned long swiftself, unsigned long swifterr) {
     unsigned long xs[32];
+#if A2X_MENU_SCALAR
+    if (target & A2X_SCALAR_TARGET) {
+        unsigned long saved = __arm_sp;
+        xs[0] = a0; xs[1] = a1; xs[2] = a2; xs[3] = a3; xs[4] = a4; xs[5] = a5;
+        xs[8] = x8; xs[20] = swiftself; xs[21] = swifterr; xs[22] = asyncctx;
+        xs[31] = (saved - 64) & ~15ul;
+        int rc = __arm2x86_interp_run(target & ~A2X_SCALAR_TARGET, xs, NULL);
+        __arm_sp = saved;
+        if (rc != 0) {
+            a2x_stop("a scalar witness did not complete", "");
+            abort();
+        }
+        return (struct cb_ret){xs[0], 0};
+    }
+#endif
     memset(xs, 0, sizeof xs);
     _Alignas(16) unsigned char vs[32 * 16];
     memset(vs, 0, sizeof vs);
@@ -205,8 +231,6 @@ struct cb_ret __arm2x86_cb_door(unsigned long a0, unsigned long a1, unsigned lon
       what a slot means, because both feed __arm2x86_cb_common. */
 extern void __arm2x86_cb_common(void);
 
-#define NEAR_SLOTS 4096
-#define NEAR_STUB  32
 static unsigned char *g_near;
 static unsigned g_near_n;
 static unsigned long g_near_fn[NEAR_SLOTS];
@@ -218,20 +242,65 @@ static unsigned long g_near_fn[NEAR_SLOTS];
       separate, always-writable pages (`movl idx(%rip), %r11d`), so registering a function never touches code. */
 static uint32_t *g_near_idx;
 
-unsigned long __arm2x86_cb_near(unsigned long fn, unsigned long want_base, unsigned long want_len) {
+#if defined(A2X_CONTROL_CENTER)
+/* A four-instruction metadata accessor returns a constant type pointer
+   and MetadataState::Complete. The Swift ABI uses rax and rdx. The pool
+   is below 16 GiB, so a tagged word holds an aligned pointer in full.
+   A normal slot index is only 17 bits. Keep the guest target unchanged
+   for guest-to-guest calls. */
+__attribute__((naked)) static void metadata_or_callback(void) {
+    __asm__("btrl $31, %r11d\n"
+            "jnc ___arm2x86_cb_common\n"
+            "leaq (,%r11,8), %rax\n"
+            "xorl %edx, %edx\n"
+            "retq");
+}
+
+unsigned long a2x_metatype_stub(unsigned long fn, uintptr_t type, unsigned limit) {
+    if (!type || (type & 7) || (type >> 34)) return fn;
+    unsigned long code = __arm2x86_cb_near(fn, limit);
+    if (!code || code == fn) return fn;
+    unsigned index = (code - A2X_NEAR_AT) / NEAR_STUB;
+    if (index >= NEAR_SLOTS) return fn;
+    __atomic_store_n(&g_near_idx[index], 0x80000000u | (uint32_t)(type >> 3), __ATOMIC_RELEASE);
+    return code;
+}
+#endif
+
+/* A guest can call its own witness through the table Swift constructed.
+   Preserve the guest calling convention, including swiftself. */
+unsigned long __arm2x86_cb_near_target(unsigned long address) {
+    unsigned long offset = address - A2X_NEAR_AT;
+    if (offset % NEAR_STUB || offset / NEAR_STUB >= __atomic_load_n(&g_near_n, __ATOMIC_ACQUIRE)) return 0;
+    return g_near_fn[offset / NEAR_STUB];
+}
+
+/* A target can be shared by a typed entry and an untyped runtime
+   callback. Keep their indices distinct even when the guest PC is equal. */
+#if A2X_MENU_SCALAR
+static unsigned long near_stub(unsigned long fn, unsigned limit, uint32_t flag) {
+#else
+unsigned long __arm2x86_cb_near(unsigned long fn, unsigned limit) {
+    const uint32_t flag = 0;
+#endif
     if (!fn) return 0;
     pthread_mutex_lock(&cb_mu);
     for (unsigned k = 0; k < g_near_n; k++)
-        if (g_near_fn[k] == fn) { unsigned long r = (unsigned long)(uintptr_t)(g_near + (size_t)k * NEAR_STUB);
-                                  pthread_mutex_unlock(&cb_mu); return r; }
+        if (g_near_fn[k] == fn) {
+#if A2X_MENU_SCALAR
+            if ((g_near_idx[k] & A2X_SCALAR_INDEX) != flag) continue;
+#endif
+            unsigned long r = (unsigned long)(uintptr_t)(g_near + (size_t)k * NEAR_STUB);
+            pthread_mutex_unlock(&cb_mu);
+            return r;
+        }
     if (!g_near) {
         /* NOT AT THE FAR END OF THE RESERVATION. 2 GB away is right at the rel32 limit and leaves no room
               for an image mapped low; just past the main image is comfortably in range for everything.
             AND NOT PROT_EXEC AT mmap TIME: macOS refuses write+execute anonymous memory without the JIT
               entitlement. Write the stubs, THEN make the code pages executable — W^X, no entitlement. */
-        unsigned long at = want_base + 0x20000000UL;
+        unsigned long at = A2X_NEAR_AT;
         size_t code = (size_t)NEAR_SLOTS * NEAR_STUB, tab = (size_t)NEAR_SLOTS * 4;
-        (void)want_len;
         void *p = mmap((void *)(uintptr_t)at, code + tab, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
         if (p == MAP_FAILED || (unsigned long)(uintptr_t)p != at) {
             fprintf(stderr, "[host] cannot place the in-range callback pool at 0x%lx\n", at);
@@ -240,15 +309,23 @@ unsigned long __arm2x86_cb_near(unsigned long fn, unsigned long want_base, unsig
         }
         unsigned char *c = (unsigned char *)p;
         uint32_t *t = (uint32_t *)(void *)(c + code);
+#if defined(A2X_CONTROL_CENTER)
+        unsigned long common = (unsigned long)(uintptr_t)&metadata_or_callback;
+#else
         unsigned long common = (unsigned long)(uintptr_t)&__arm2x86_cb_common;
+#endif
         for (unsigned i = 0; i < NEAR_SLOTS; i++) {
             unsigned char *st = c + (size_t)i * NEAR_STUB;
-            /* movl disp32(%rip), %r11d ; movabsq $cb_common, %rax ; jmpq *%rax ; int3 padding */
+            /* Like the linked callback slots, keep %rax intact. Swift
+               getters receive their indirect result there (guest x8).
+               movl idx(%rip), %r11d ; jmpq *3(%rip) ; pad ; .quad common */
             int32_t disp = (int32_t)((long)(uintptr_t)&t[i] - (long)(uintptr_t)(st + 7));
             st[0] = 0x44; st[1] = 0x8b; st[2] = 0x1d; memcpy(st + 3, &disp, 4);
-            st[7] = 0x48; st[8] = 0xb8; memcpy(st + 9, &common, 8);
-            st[17] = 0xff; st[18] = 0xe0;
-            memset(st + 19, 0xcc, NEAR_STUB - 19);
+            st[7] = 0xff; st[8] = 0x25;
+            int32_t target = 3;
+            memcpy(st + 9, &target, 4);
+            memset(st + 13, 0xcc, NEAR_STUB - 13);
+            memcpy(st + 16, &common, 8);
         }
         if (mprotect(p, code, PROT_READ | PROT_EXEC)) {
             fprintf(stderr, "[host] the in-range callback pool cannot be made executable\n");
@@ -259,24 +336,29 @@ unsigned long __arm2x86_cb_near(unsigned long fn, unsigned long want_base, unsig
         g_near_idx = t;
         g_near = c;
     }
-    if (g_near_n == NEAR_SLOTS) {
-        fprintf(stderr, "FATAL: the in-range callback pool is full (%u)\n", g_near_n);
-        a2x_stop("the in-range callback pool is full", ""); abort();
+    if (g_near_n >= limit || g_near_n >= NEAR_SLOTS) {
+        pthread_mutex_unlock(&cb_mu);
+        return fn;
     }
-    unsigned i = g_near_n;
     pthread_mutex_unlock(&cb_mu);
     unsigned long linked = __arm2x86_cb(fn);        /* registers fn and gives it its canonical index */
     pthread_mutex_lock(&cb_mu);
     for (unsigned k = 0; k < g_near_n; k++)          /* another thread may have added fn meanwhile */
-        if (g_near_fn[k] == fn) { unsigned long r = (unsigned long)(uintptr_t)(g_near + (size_t)k * NEAR_STUB);
-                                  pthread_mutex_unlock(&cb_mu); return r; }
-    i = g_near_n;
-    if (i == NEAR_SLOTS) {
-        fprintf(stderr, "FATAL: the in-range callback pool is full (%u)\n", g_near_n);
-        a2x_stop("the in-range callback pool is full", ""); abort();
+        if (g_near_fn[k] == fn) {
+#if A2X_MENU_SCALAR
+            if ((g_near_idx[k] & A2X_SCALAR_INDEX) != flag) continue;
+#endif
+            unsigned long r = (unsigned long)(uintptr_t)(g_near + (size_t)k * NEAR_STUB);
+            pthread_mutex_unlock(&cb_mu);
+            return r;
+        }
+    unsigned i = g_near_n;
+    if (i >= limit || i >= NEAR_SLOTS) {
+        pthread_mutex_unlock(&cb_mu);
+        return fn;
     }
     /* the slot must mean the same thing to cb_prepare as a linked stub's does */
-    __atomic_store_n(&g_near_idx[i], (uint32_t)(((unsigned long)linked - (unsigned long)(uintptr_t)__arm2x86_cb_slots) / 16UL),
+    __atomic_store_n(&g_near_idx[i], flag | (uint32_t)(((unsigned long)linked - (unsigned long)(uintptr_t)__arm2x86_cb_slots) / 16UL),
                      __ATOMIC_RELEASE);
     g_near_fn[i] = fn;
     __atomic_store_n(&g_near_n, i + 1, __ATOMIC_RELEASE);
@@ -284,3 +366,12 @@ unsigned long __arm2x86_cb_near(unsigned long fn, unsigned long want_base, unsig
     pthread_mutex_unlock(&cb_mu);
     return (unsigned long)(uintptr_t)st;
 }
+
+#if A2X_MENU_SCALAR
+unsigned long __arm2x86_cb_near(unsigned long fn, unsigned limit) {
+    return near_stub(fn, limit, 0);
+}
+unsigned long a2x_near_scalar(unsigned long fn, unsigned limit) {
+    return near_stub(fn, limit, A2X_SCALAR_INDEX);
+}
+#endif
