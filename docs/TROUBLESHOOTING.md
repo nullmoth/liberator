@@ -55,6 +55,7 @@ stick made by an old 1401 keeps the old problem until you make it again.
 | Hardware video encoding off on RTX 5070 Ti and similar cards | The card has no first encoder engine, and the encoder only tried that one. | Fixed in the encoder (it uses the first engine the card has). |
 | "Quadro T1200 / T-series … is older than the driver supports" | The installer's list did not include every Turing workstation card. | Fixed in 1.14: every Turing or newer card is accepted. |
 | The app edits the wrong OpenCore partition | Two OpenCore partitions on the macOS disk. | Fixed in 1.14 (the boot arguments decide which one started the Mac). |
+| On macOS 27.2 (26B123) with A2X, About This Mac > More Info says no app can open `x-apple.systempreferences:` | LaunchServices may still list System Settings as unsupported. | From the repository root, run [`mac/tools/system-settings.sh`](../mac/tools/system-settings.sh) in the affected account without sudo. If it reports a stale entry, run `mac/tools/system-settings.sh --apply` to register just System Settings again. Retry More Info and check that General > About opens. |
 
 ## 4. Getting back in
 
