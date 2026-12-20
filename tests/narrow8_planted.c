@@ -9,6 +9,7 @@
 __attribute__((noinline)) static unsigned long planted_bool(void)  { volatile unsigned long r = 0xdeadbeefcafe0001ul; return r; }
 __attribute__((noinline)) static unsigned long planted_char(void)  { volatile unsigned long r = 0x1122334455667f01ul; return r; }
 __attribute__((noinline)) static unsigned long planted_full(void)  { volatile unsigned long r = 0x00007fff12345678ul; return r; }  /* a pointer */
+__attribute__((noinline)) static unsigned long planted_false(void) { volatile unsigned long r = 0xbfefc400ul; return r; }
 static int fails;
 static void expect(const char *arm, const char *name, unsigned long (*callee)(void), unsigned long want) {
     unsigned long r = callee();
@@ -17,6 +18,10 @@ static void expect(const char *arm, const char *name, unsigned long (*callee)(vo
     printf("%s %s: %s -> %#lx (want %#lx)\n", ok ? "ok  " : "FAIL", arm, name, r, want);
 }
 int main(void) {
+    expect("move files success", "SIMoveFiles", planted_bool, 1);
+    expect("move files failure", "_SIMoveFiles", planted_false, 0);
+    expect("move directories success", "_SIMoveDirectories", planted_char, 1);
+    expect("move directories failure", "SIMoveDirectories", planted_false, 0);
     expect("listed generated row (BOOL)", "_BUIsRunningTests", planted_bool, 0x01);
     expect("listed hand row, CheckSandbox", "SIPersistentIDStoreCheckSandboxForOIDs", planted_bool, 0x01);
     expect("listed hand row, CheckAccessAndScopes", "_SIPersistentIDStoreCheckAccessAndScopesForOIDs", planted_char, 0x01);

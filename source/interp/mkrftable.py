@@ -59,16 +59,25 @@ for n in [k for k in range(29) if k != 18]:
     pairs[f'_swift_retain_x{n}']  = f'__arm2x86_swift_retain_x{n}'
     pairs[f'_swift_release_x{n}'] = f'__arm2x86_swift_release_x{n}'
 
-# HOST-ONLY ROUTES: private by-value-struct entry points only the interpreter needs (the per-app
-#    translator table is locked by guard rule 7). rf_host_extra.txt: one symbol<TAB>wrapper per line. A wrapper missing
-#    from abi_structs_gen.c, or a symbol already routed, REFUSES the build (a silent native bind is the bug class).
-_gen = open(os.path.join(HERE, "abi_structs_gen.c")).read() + open(os.path.join(HERE, "abi_hfa_gen.c")).read() + open(os.path.join(HERE, "abi_cfdate.c")).read() + open(os.path.join(HERE, "abi_rect2.c")).read() + open(os.path.join(HERE, "abi_sbx.c")).read() + open(os.path.join(HERE, "abi_vproc.c")).read() + open(os.path.join(HERE, "abi_dsquery.c")).read() + open(os.path.join(HERE, "abi_swiftrepl.c")).read()
+# These collection constructors share two macro-generated wrapper families.
+for name in ('CFArrayCreate', 'CFSetCreate', 'CFBagCreate',
+             'CFArrayCreateMutable', 'CFSetCreateMutable', 'CFBagCreateMutable'):
+    assert '_' + name not in pairs, name
+    pairs['_' + name] = '__arm2x86_abi_' + name
+
+# Host-only ABI routes. rf_host_extra.txt lists one symbol<TAB>wrapper per line.
+# Reject missing wrapper definitions and duplicate routes before building the host.
+_host_sources = (
+    "abi_structs_gen.c", "abi_hfa_gen.c", "abi_cfdate.c", "abi_rect2.c", "abi_sbx.c",
+    "abi_vproc.c", "abi_dsquery.c", "abi_swiftrepl.c", "objc_bridge.c",
+)
+_gen = "\n".join(open(os.path.join(HERE, name)).read() for name in _host_sources)
 for _l in open(os.path.join(HERE, "rf_host_extra.txt")).read().splitlines():
     _l = _l.strip()
     if not _l or _l.startswith("#"): continue
     _s, _f = _l.split("	")
     if _s in pairs: sys.exit(f"mkrftable: {_s} is already routed to {pairs[_s]} — REFUSING a second route")
-    if f"void {_f}(void)" not in _gen: sys.exit(f"mkrftable: {_f} is not in abi_structs_gen.c — REFUSING")
+    if f"void {_f}(void)" not in _gen: sys.exit(f"mkrftable: no host definition for {_f} — REFUSING")
     pairs[_s] = _f
 if len(pairs) < 100:
     sys.exit(f'mkrftable: only {len(pairs)} entries found in xlat2.py — the table shape must have changed, '

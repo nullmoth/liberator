@@ -12,6 +12,7 @@
    guard-page handling keeps working. Only the identity-protected behaviour is fronted; other handlers are left
    as they are. */
 #include <mach/mach.h>
+#include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -43,6 +44,7 @@ static mach_port_t g_front_port;             /* receive right + one send right, 
 static int g_front_state;                    /* 0 not started, 1 starting, 2 running, 3 unavailable */
 static struct { uint64_t tid; mach_port_t port; } g_front_tab[FRONT_SLOTS];
 static int g_front_tab_lk;
+static pthread_key_t g_front_tid;
 unsigned long a2x_exc_front_declined, a2x_exc_front_passed;
 
 static void tab_lock(void) { while (__atomic_exchange_n(&g_front_tab_lk, 1, __ATOMIC_ACQUIRE)) sched_yield(); }
@@ -56,6 +58,23 @@ static mach_port_t tab_find(uint64_t tid) {
     return p;
 }
 
+/* A worker can disappear while the process stays alive. The table bounds
+   simultaneously registered workers, not all threads since process start. */
+static void tab_release(void *value) {
+    uint64_t tid = (uintptr_t)value;
+    mach_port_t port = MACH_PORT_NULL;
+    tab_lock();
+    for (int i = 0; i < FRONT_SLOTS; ++i) {
+        if (g_front_tab[i].tid != tid) continue;
+        port = g_front_tab[i].port;
+        g_front_tab[i].tid = 0;
+        g_front_tab[i].port = MACH_PORT_NULL;
+        break;
+    }
+    tab_unlock();
+    if (MACH_PORT_VALID(port)) mach_port_deallocate(mach_task_self(), port);
+}
+
 /* remember the program's port for this thread; the table owns the send right it is given */
 static int tab_put(uint64_t tid, mach_port_t port) {
     int at = -1; mach_port_t old = MACH_PORT_NULL;
@@ -66,7 +85,9 @@ static int tab_put(uint64_t tid, mach_port_t port) {
     }
     if (at >= 0) { if (g_front_tab[at].tid == tid) old = g_front_tab[at].port; g_front_tab[at].tid = tid; g_front_tab[at].port = port; }
     tab_unlock();
-    if (old != MACH_PORT_NULL && old != port) mach_port_deallocate(mach_task_self(), old);
+    /* thread_get_exception_ports returns a send reference even when the
+       port name is unchanged. Only the new reference belongs to this slot. */
+    if (MACH_PORT_VALID(old)) mach_port_deallocate(mach_task_self(), old);
     return at >= 0;
 }
 
@@ -124,23 +145,40 @@ static void *front_serve(void *arg) {
     return 0;
 }
 
-static int front_start(void) {
+static int front_start(int prepare) {
     int s = __atomic_load_n(&g_front_state, __ATOMIC_ACQUIRE);
     if (s == 2) return 1;
     if (s == 3) return 0;
     int z = 0;
-    if (!__atomic_compare_exchange_n(&g_front_state, &z, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 0;   /* another thread is starting it */
+    if (!__atomic_compare_exchange_n(&g_front_state, &z, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        /* A second worker must not miss registration just because the first
+           is creating the server. Never block fault() or wait indefinitely
+           if the creator is interrupted or unable to make progress. */
+        for (int i = 0; prepare && z == 1 && i < 1024; ++i) {
+            sched_yield();
+            z = __atomic_load_n(&g_front_state, __ATOMIC_ACQUIRE);
+        }
+        return z == 2;
+    }
     mach_port_options_t o; memset(&o, 0, sizeof o);
     o.flags = MPO_INSERT_SEND_RIGHT;
     mach_port_t p = MACH_PORT_NULL;
     pthread_t t; pthread_attr_t a;
-    if (mach_port_construct(mach_task_self(), &o, 0, &p) != KERN_SUCCESS) goto off;
+    if (pthread_key_create(&g_front_tid, tab_release)) goto off;
+    if (mach_port_construct(mach_task_self(), &o, 0, &p) != KERN_SUCCESS) goto drop_key;
     g_front_port = p;
     pthread_attr_init(&a); pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
-    if (pthread_create(&t, &a, front_serve, 0)) { pthread_attr_destroy(&a); goto off; }
+    if (pthread_create(&t, &a, front_serve, 0)) {
+        pthread_attr_destroy(&a);
+        mach_port_destruct(mach_task_self(), p, -1, 0);
+        g_front_port = MACH_PORT_NULL;
+        goto drop_key;
+    }
     pthread_attr_destroy(&a);
     __atomic_store_n(&g_front_state, 2, __ATOMIC_RELEASE);
     return 1;
+drop_key:
+    pthread_key_delete(g_front_tid);
 off:
     __atomic_store_n(&g_front_state, 3, __ATOMIC_RELEASE);
     return 0;
@@ -149,9 +187,13 @@ off:
 /* Called from the fault handler on its own thread, on every fault: a program that installs its handler around each
    operation (Spotlight's index does) undoes the front each time, and every fault its handler sees costs a port.
    One thread_get_exception_ports per fault is small beside the signal that brought the fault here. */
-void a2x_exc_front_tick(void) {
-    static int off = -1;
-    if (off < 0) off = A2X_DBGENV("ARM2X86_NO_EXCFRONT") ? 1 : 0;
+static void front_check(int prepare) {
+    static int disabled = -1;
+    int off = __atomic_load_n(&disabled, __ATOMIC_RELAXED);
+    if (off < 0) {
+        off = A2X_DBGENV("ARM2X86_NO_EXCFRONT") ? 1 : 0;
+        __atomic_store_n(&disabled, off, __ATOMIC_RELAXED);
+    }
     if (off || __atomic_load_n(&g_front_state, __ATOMIC_ACQUIRE) == 3) return;
     mach_port_t th = mach_thread_self();
     exception_mask_t masks[EXC_TYPES_COUNT]; mach_port_t ports[EXC_TYPES_COUNT];
@@ -162,14 +204,15 @@ void a2x_exc_front_tick(void) {
             mach_port_t p = ports[i];
             if (!MACH_PORT_VALID(p)) continue;
             int keep = 0;
-            if (p != g_front_port && behs[i] == (exception_behavior_t)(EXCEPTION_IDENTITY_PROTECTED | MACH_EXCEPTION_CODES) && front_start()) {
+            if (behs[i] == (exception_behavior_t)(EXCEPTION_IDENTITY_PROTECTED | MACH_EXCEPTION_CODES)
+                    && front_start(prepare) && p != g_front_port) {
                 uint64_t tid = 0; pthread_threadid_np(0, &tid);
-                if (tid && tab_put(tid, p)) {
-                    keep = 1;
+                void *value = (void *)(uintptr_t)tid;
+                if (tid && !pthread_setspecific(g_front_tid, value) && tab_put(tid, p)) {
+                    keep = 1;  /* tab_release now owns this reference, including on failure */
                     if (thread_set_exception_ports(th, masks[i], g_front_port, behs[i], flvs[i]) != KERN_SUCCESS) {
-                        keep = 0; tab_lock();
-                        for (int k = 0; k < FRONT_SLOTS; k++) if (g_front_tab[k].tid == tid) { g_front_tab[k].tid = 0; g_front_tab[k].port = MACH_PORT_NULL; }
-                        tab_unlock();
+                        pthread_setspecific(g_front_tid, NULL);
+                        tab_release(value);
                     }
                 }
             }
@@ -179,4 +222,20 @@ void a2x_exc_front_tick(void) {
     mach_port_deallocate(mach_task_self(), th);
 }
 
+void a2x_exc_front_tick(void) { front_check(0); }
+
+/* makeThreadId initializes a thread once. After successful registration,
+   skip the Mach lookup on the hot query path. fault() still checks for a
+   replacement handler independently. Leave the native call's errno intact. */
+void a2x_exc_front_prepare(void) {
+    if (__atomic_load_n(&g_front_state, __ATOMIC_ACQUIRE) == 2 &&
+        pthread_getspecific(g_front_tid)) return;
+    int saved = errno;
+    front_check(1);
+    errno = saved;
+}
+
+/* The generated server uses the reverse of the client port aliases. */
+#undef msgh_request_port
+#undef msgh_reply_port
 #include "exc_front_server.c"

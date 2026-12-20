@@ -35,6 +35,12 @@ void __arm2x86_ensure_stack(void) {
         a2x_stop("no memory for a thread stack", ""); abort();
     }
     __arm_sp = ((unsigned long)(uintptr_t)p + sz - 4096) & ~15UL;
+    /* A native worker can already have an identity-protected handler when
+       it first calls the guest. If we wait for a signal, that handler has
+       already received the first token. Check once here, before any guest
+       work, and keep fault()'s check for handlers installed later. */
+    extern void a2x_exc_front_prepare(void);
+    a2x_exc_front_prepare();
 }
 
 /* the bridge's door into guest code: arguments are already in the register file, and x0/v0 come back there */

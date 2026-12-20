@@ -45,7 +45,10 @@ extern FILE *a2x_errf(void);
       native-callable trampoline, never an arm64 address. Identity for everything else (host.c:87). */
 extern unsigned long __arm2x86_cbarg(unsigned long v);
 
+extern void *__arm2x86_blk(void *block);
+
 #define SIG_MAXARGS 32
+_Static_assert(SIG_MAXARGS <= 32, "block mask must cover every argument");
 #define SIG_PLANS 1024                 /* power of two: the cif cache is masked, not divided */
 #define SIG_NAMED_MAX 64               /* how many untypeable callees get named before the summary line */
 
@@ -330,7 +333,9 @@ int __arm2x86_sig_door(const char *name, unsigned long tgt, unsigned long *xs, u
             }
             /* a guest function start becomes a trampoline wherever it rides, including past x7 — the
                   untyped door can only wrap x0-x7, and a comparator in the ninth argument went through raw. */
-            if (sz == 8) v = __arm2x86_cbarg(v);
+            if (s->block_mask & (1u << i))
+                v = (unsigned long)__arm2x86_blk((void *)v);
+            else if (sz == 8) v = __arm2x86_cbarg(v);
             val[i].u = v;
             ni++;
         } else if (k == 'f') {

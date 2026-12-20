@@ -34,10 +34,13 @@ extern void __arm2x86_abi_gen_CATransform3DTranslate(void);
 extern void __arm2x86_abi_spi_CA_CGPointApplyTransform(void);
 extern void __arm2x86_abi_cf_CFAbsoluteTimeAddGregorianUnits(void);
 extern void __arm2x86_abi_cf_CFAbsoluteTimeGetGregorianDate(void);
+extern void __arm2x86_abi_CFAllocatorCreate(void);
 extern void __arm2x86_abi_gen_CFArrayAppendArray(void);
 extern void __arm2x86_abi_gen_CFArrayApplyFunction(void);
 extern void __arm2x86_abi_gen_CFArrayBSearchValues(void);
 extern void __arm2x86_abi_gen_CFArrayContainsValue(void);
+extern void __arm2x86_abi_CFArrayCreate(void);
+extern void __arm2x86_abi_CFArrayCreateMutable(void);
 extern void __arm2x86_abi_gen_CFArrayGetCountOfValue(void);
 extern void __arm2x86_abi_gen_CFArrayGetFirstIndexOfValue(void);
 extern void __arm2x86_abi_gen_CFArrayGetLastIndexOfValue(void);
@@ -54,6 +57,9 @@ extern void __arm2x86_abi_gen_CFAttributedStringReplaceAttributedString(void);
 extern void __arm2x86_abi_gen_CFAttributedStringReplaceString(void);
 extern void __arm2x86_abi_gen_CFAttributedStringSetAttribute(void);
 extern void __arm2x86_abi_gen_CFAttributedStringSetAttributes(void);
+extern void __arm2x86_abi_CFBagCreate(void);
+extern void __arm2x86_abi_CFBagCreateMutable(void);
+extern void __arm2x86_abi_CFBinaryHeapCreate(void);
 extern void __arm2x86_abi_gen_CFBitVectorContainsBit(void);
 extern void __arm2x86_abi_gen_CFBitVectorFlipBits(void);
 extern void __arm2x86_abi_gen_CFBitVectorGetBits(void);
@@ -71,9 +77,13 @@ extern void __arm2x86_abi_gen_CFDataDeleteBytes(void);
 extern void __arm2x86_abi_gen_CFDataFind(void);
 extern void __arm2x86_abi_gen_CFDataGetBytes(void);
 extern void __arm2x86_abi_gen_CFDataReplaceBytes(void);
+extern void __arm2x86_abi_CFDictionaryCreate(void);
+extern void __arm2x86_abi_CFDictionaryCreateMutable(void);
 extern void __arm2x86_abi_cf_CFGregorianDateGetAbsoluteTime(void);
 extern void __arm2x86_abi_cf_CFGregorianDateIsValid(void);
 extern void __arm2x86_abi_gen_CFReadStreamGetError(void);
+extern void __arm2x86_abi_CFSetCreate(void);
+extern void __arm2x86_abi_CFSetCreateMutable(void);
 extern void __arm2x86_abi_gen_CFStringCompareWithOptions(void);
 extern void __arm2x86_abi_gen_CFStringCompareWithOptionsAndLocale(void);
 extern void __arm2x86_abi_gen_CFStringCreateArrayWithFindResults(void);
@@ -453,8 +463,10 @@ extern void __arm2x86_abi_hfa_PXRectWithAspectRatioFittingRect(void);
 extern void __arm2x86_abi_hfa_PXRectWithCenterAndSize(void);
 extern void __arm2x86_abi_hfa_PXRectWithOriginAndSize(void);
 extern void __arm2x86_abi_spi_RBImageSimpleTransform(void);
+extern void __arm2x86_abi_SIBulkSetAttributes(void);
 extern void __arm2x86_abi_gen_SICreateNewIndex(void);
 extern void __arm2x86_abi_gen_SIOpenIndex(void);
+extern void __arm2x86_abi_SIPathFilterCreate(void);
 extern void __arm2x86_abi_spi_SIPersistentIDStoreCheckAccessAndScopesForOIDs(void);
 extern void __arm2x86_abi_spi_SIPersistentIDStoreCheckSandboxForOIDs(void);
 extern void __arm2x86_abi_gen_SIUserCtxCreate(void);
@@ -507,6 +519,7 @@ extern void __arm2x86_abi_gen_VTFrameSiloCallFunctionForEachSampleBuffer(void);
 extern void __arm2x86_abi_gen_VTFrameSiloCreate(void);
 extern void __arm2x86_abi_gen_VTMultiPassStorageCreate(void);
 extern void __arm2x86_abi_r2_WKRectGetValue(void);
+extern void __arm2x86_abi_CFRuntimeRegisterClass(void);
 extern void __arm2x86_abi_at__LSCopyLSASNForAuditToken(void);
 extern void __arm2x86_abi_gen__LSGetVersionFromString(void);
 extern void __arm2x86_abi_r2__LSMakeVersionNumber(void);
@@ -561,6 +574,7 @@ extern void __arm2x86_rf_class_getMethodImplementation(void);
 extern void __arm2x86_abi_curl_easy_getinfo(void);
 extern void __arm2x86_abi_curl_easy_setopt(void);
 extern void __arm2x86_rf_imp_implementationWithBlock(void);
+extern void __arm2x86_abi_mach_msg_dispatch_chain_init(void);
 extern void __arm2x86_rf_method_getImplementation(void);
 extern void __arm2x86_abi_objc_alloc(void);
 extern void __arm2x86_abi_objc_allocWithZone(void);
@@ -634,10 +648,12 @@ extern void __arm2x86_abi_sbx_sandbox_check(void);
 extern void __arm2x86_abi_at_sandbox_check_by_audit_token(void);
 extern void __arm2x86_abi_spi_sandbox_container_path_for_audit_token(void);
 extern void __arm2x86_abi_spi_sandbox_extension_issue_file_to_process(void);
+extern void __arm2x86_abi_swift_getDynamicType(void);
 extern void __arm2x86_abi_swift_getFunctionReplacement(void);
 extern void __arm2x86_abi_swift_getObjCClassFromMetadata(void);
 extern void __arm2x86_abi_swift_getObjCClassMetadata(void);
 extern void __arm2x86_abi_swift_getObjectType(void);
+extern void __arm2x86_abi_swift_getTypeByMangledNameInContext2(void);
 extern void __arm2x86_abi_swift_once(void);
 extern void __arm2x86_swift_release_x0(void);
 extern void __arm2x86_swift_release_x1(void);
@@ -731,10 +747,13 @@ static const struct { const char *sym; void (*fn)(void); } A64_RF_TABLE[] = {
     { "_CA_CGPointApplyTransform", __arm2x86_abi_spi_CA_CGPointApplyTransform },
     { "_CFAbsoluteTimeAddGregorianUnits", __arm2x86_abi_cf_CFAbsoluteTimeAddGregorianUnits },
     { "_CFAbsoluteTimeGetGregorianDate", __arm2x86_abi_cf_CFAbsoluteTimeGetGregorianDate },
+    { "_CFAllocatorCreate", __arm2x86_abi_CFAllocatorCreate },
     { "_CFArrayAppendArray", __arm2x86_abi_gen_CFArrayAppendArray },
     { "_CFArrayApplyFunction", __arm2x86_abi_gen_CFArrayApplyFunction },
     { "_CFArrayBSearchValues", __arm2x86_abi_gen_CFArrayBSearchValues },
     { "_CFArrayContainsValue", __arm2x86_abi_gen_CFArrayContainsValue },
+    { "_CFArrayCreate", __arm2x86_abi_CFArrayCreate },
+    { "_CFArrayCreateMutable", __arm2x86_abi_CFArrayCreateMutable },
     { "_CFArrayGetCountOfValue", __arm2x86_abi_gen_CFArrayGetCountOfValue },
     { "_CFArrayGetFirstIndexOfValue", __arm2x86_abi_gen_CFArrayGetFirstIndexOfValue },
     { "_CFArrayGetLastIndexOfValue", __arm2x86_abi_gen_CFArrayGetLastIndexOfValue },
@@ -751,6 +770,9 @@ static const struct { const char *sym; void (*fn)(void); } A64_RF_TABLE[] = {
     { "_CFAttributedStringReplaceString", __arm2x86_abi_gen_CFAttributedStringReplaceString },
     { "_CFAttributedStringSetAttribute", __arm2x86_abi_gen_CFAttributedStringSetAttribute },
     { "_CFAttributedStringSetAttributes", __arm2x86_abi_gen_CFAttributedStringSetAttributes },
+    { "_CFBagCreate", __arm2x86_abi_CFBagCreate },
+    { "_CFBagCreateMutable", __arm2x86_abi_CFBagCreateMutable },
+    { "_CFBinaryHeapCreate", __arm2x86_abi_CFBinaryHeapCreate },
     { "_CFBitVectorContainsBit", __arm2x86_abi_gen_CFBitVectorContainsBit },
     { "_CFBitVectorFlipBits", __arm2x86_abi_gen_CFBitVectorFlipBits },
     { "_CFBitVectorGetBits", __arm2x86_abi_gen_CFBitVectorGetBits },
@@ -768,9 +790,13 @@ static const struct { const char *sym; void (*fn)(void); } A64_RF_TABLE[] = {
     { "_CFDataFind", __arm2x86_abi_gen_CFDataFind },
     { "_CFDataGetBytes", __arm2x86_abi_gen_CFDataGetBytes },
     { "_CFDataReplaceBytes", __arm2x86_abi_gen_CFDataReplaceBytes },
+    { "_CFDictionaryCreate", __arm2x86_abi_CFDictionaryCreate },
+    { "_CFDictionaryCreateMutable", __arm2x86_abi_CFDictionaryCreateMutable },
     { "_CFGregorianDateGetAbsoluteTime", __arm2x86_abi_cf_CFGregorianDateGetAbsoluteTime },
     { "_CFGregorianDateIsValid", __arm2x86_abi_cf_CFGregorianDateIsValid },
     { "_CFReadStreamGetError", __arm2x86_abi_gen_CFReadStreamGetError },
+    { "_CFSetCreate", __arm2x86_abi_CFSetCreate },
+    { "_CFSetCreateMutable", __arm2x86_abi_CFSetCreateMutable },
     { "_CFStringCompareWithOptions", __arm2x86_abi_gen_CFStringCompareWithOptions },
     { "_CFStringCompareWithOptionsAndLocale", __arm2x86_abi_gen_CFStringCompareWithOptionsAndLocale },
     { "_CFStringCreateArrayWithFindResults", __arm2x86_abi_gen_CFStringCreateArrayWithFindResults },
@@ -1150,8 +1176,10 @@ static const struct { const char *sym; void (*fn)(void); } A64_RF_TABLE[] = {
     { "_PXRectWithCenterAndSize", __arm2x86_abi_hfa_PXRectWithCenterAndSize },
     { "_PXRectWithOriginAndSize", __arm2x86_abi_hfa_PXRectWithOriginAndSize },
     { "_RBImageSimpleTransform", __arm2x86_abi_spi_RBImageSimpleTransform },
+    { "_SIBulkSetAttributes", __arm2x86_abi_SIBulkSetAttributes },
     { "_SICreateNewIndex", __arm2x86_abi_gen_SICreateNewIndex },
     { "_SIOpenIndex", __arm2x86_abi_gen_SIOpenIndex },
+    { "_SIPathFilterCreate", __arm2x86_abi_SIPathFilterCreate },
     { "_SIPersistentIDStoreCheckAccessAndScopesForOIDs", __arm2x86_abi_spi_SIPersistentIDStoreCheckAccessAndScopesForOIDs },
     { "_SIPersistentIDStoreCheckSandboxForOIDs", __arm2x86_abi_spi_SIPersistentIDStoreCheckSandboxForOIDs },
     { "_SIUserCtxCreate", __arm2x86_abi_gen_SIUserCtxCreate },
@@ -1204,6 +1232,7 @@ static const struct { const char *sym; void (*fn)(void); } A64_RF_TABLE[] = {
     { "_VTFrameSiloCreate", __arm2x86_abi_gen_VTFrameSiloCreate },
     { "_VTMultiPassStorageCreate", __arm2x86_abi_gen_VTMultiPassStorageCreate },
     { "_WKRectGetValue", __arm2x86_abi_r2_WKRectGetValue },
+    { "__CFRuntimeRegisterClass", __arm2x86_abi_CFRuntimeRegisterClass },
     { "__LSCopyLSASNForAuditToken", __arm2x86_abi_at__LSCopyLSASNForAuditToken },
     { "__LSGetVersionFromString", __arm2x86_abi_gen__LSGetVersionFromString },
     { "__LSMakeVersionNumber", __arm2x86_abi_r2__LSMakeVersionNumber },
@@ -1258,6 +1287,7 @@ static const struct { const char *sym; void (*fn)(void); } A64_RF_TABLE[] = {
     { "_curl_easy_getinfo", __arm2x86_abi_curl_easy_getinfo },
     { "_curl_easy_setopt", __arm2x86_abi_curl_easy_setopt },
     { "_imp_implementationWithBlock", __arm2x86_rf_imp_implementationWithBlock },
+    { "_mach_msg_dispatch_chain_init", __arm2x86_abi_mach_msg_dispatch_chain_init },
     { "_method_getImplementation", __arm2x86_rf_method_getImplementation },
     { "_objc_alloc", __arm2x86_abi_objc_alloc },
     { "_objc_allocWithZone", __arm2x86_abi_objc_allocWithZone },
@@ -1331,10 +1361,12 @@ static const struct { const char *sym; void (*fn)(void); } A64_RF_TABLE[] = {
     { "_sandbox_check_by_audit_token", __arm2x86_abi_at_sandbox_check_by_audit_token },
     { "_sandbox_container_path_for_audit_token", __arm2x86_abi_spi_sandbox_container_path_for_audit_token },
     { "_sandbox_extension_issue_file_to_process", __arm2x86_abi_spi_sandbox_extension_issue_file_to_process },
+    { "_swift_getDynamicType", __arm2x86_abi_swift_getDynamicType },
     { "_swift_getFunctionReplacement", __arm2x86_abi_swift_getFunctionReplacement },
     { "_swift_getObjCClassFromMetadata", __arm2x86_abi_swift_getObjCClassFromMetadata },
     { "_swift_getObjCClassMetadata", __arm2x86_abi_swift_getObjCClassMetadata },
     { "_swift_getObjectType", __arm2x86_abi_swift_getObjectType },
+    { "_swift_getTypeByMangledNameInContext2", __arm2x86_abi_swift_getTypeByMangledNameInContext2 },
     { "_swift_once", __arm2x86_abi_swift_once },
     { "_swift_release_x0", __arm2x86_swift_release_x0 },
     { "_swift_release_x1", __arm2x86_swift_release_x1 },
@@ -1397,5 +1429,5 @@ static const struct { const char *sym; void (*fn)(void); } A64_RF_TABLE[] = {
     { "_tcc_credential_create_for_process_with_audit_token", __arm2x86_abi_at_tcc_credential_create_for_process_with_audit_token },
     { "_vproc_swap_integer", __arm2x86_abi_vproc_vproc_swap_integer },
 };
-#define A64_RF_TABLE_N 695
+#define A64_RF_TABLE_N 711
 

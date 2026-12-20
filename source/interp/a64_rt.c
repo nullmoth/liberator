@@ -256,11 +256,13 @@ extern unsigned a64_door_flags(const char *name);
 extern int a2x_c_vtail_nfixed(const void *fn);
 extern int a64_native_is_sret(const char *name);
 extern int __arm2x86_sig_applies(const char *name);
+extern void a2x_exc_front_prepare(void);
 struct a64_door {
     unsigned long tgt; unsigned gen;
     const char *nm;
     unsigned char chk, rf, swift, sigok, flags;      /* flags: 1 va_list · 2 CFGregorianDate · 4 variadic */
     signed char vnf;                                  /* fixed int args of a prologue-detected C variadic, -1 none */
+    unsigned char index_call;
     unsigned char sret;                               /* takes an indirect result: x8 goes to rdi (vararg.c) */
 };
 #define DOOR_N 8192
@@ -324,6 +326,16 @@ static void door_fill(unsigned long tgt, unsigned gen, struct a64_door *d) {
        a false "sigdb cannot type" refusal for a call a register-file handler already places correctly */
     d->sigok = (nm && !d->rf) ? (unsigned char)__arm2x86_sig_applies(nm) : 0;
     d->swift = door_swift(nm) ? 1 : 0;
+    /* A worker can acquire SpotlightIndex's thread exception handler long
+       after its first guest entry. Check at the return boundary, before
+       guest execution can trigger a fault. Classify only on a cache miss. */
+    const char *n = nm && nm[0] == '_' ? nm + 1 : nm;
+    d->index_call = n && n[0] == 'S' && n[1] == 'I' && (
+        !strcmp(n, "SIOpenIndex") || !strcmp(n, "SICreateNewIndex") ||
+        !strcmp(n, "SICloseIndex") || !strcmp(n, "SIPreHeatIndex") ||
+        !strcmp(n, "SIGetMaxTransactionID") || !strcmp(n, "SISetTransactionCount") ||
+        !strcmp(n, "SIExecuteQuery") || !strcmp(n, "SISetProperty") ||
+        !strcmp(n, "SIBulkGetAttributes") || !strcmp(n, "SIQueryCreateWithParameters"));
     /* a C variadic no name rule covers: its nfixed comes from its own prologue (vtail.h, B34) */
     d->sret = (nm && !d->rf && !d->swift && a64_native_is_sret(nm)) ? 1 : 0;
     d->vnf = (nm && !d->sret && !d->rf && !d->swift && !d->chk && !(d->flags & 7)) ? (signed char)a2x_c_vtail_nfixed((const void *)tgt) : -1;
@@ -715,6 +727,7 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
                     int rfth = imp_plan ? __arm2x86_eh_guard((void *)a2x_call_native_imp, &rfeo, tgt, (unsigned long)imp_plan, 0, 0, 0)
                                         : __arm2x86_eh_guard((void *)(uintptr_t)tgt, &rfeo, 0, 0, 0, 0, 0);
                     a2x_eh_pop(&s);
+                    if (dd.index_call) a2x_exc_front_prepare();
                     if (rfth) { if (!a2x_eh_land(&s, (void *)rfeo)) a2x_eh_fatal((void *)rfeo); ncalls++; continue; }
                     /* READ BACK THE WHOLE RETURN, NOT A QUARTER OF IT. AAPCS64 returns a composite
                           either in the PAIR x0:x1 (up to 16 bytes) or as an HFA in v0-v3 — and this read
@@ -768,6 +781,7 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
                     int sigth = __arm2x86_eh_guard((void *)__arm2x86_sig_door, &sigeo, (unsigned long)nm, tgt,
                                                    (unsigned long)xs2, (unsigned long)s.v, s.sp);
                     a2x_eh_pop(&s);
+                    if (dd.index_call) a2x_exc_front_prepare();
                     if (sigth) { if (!a2x_eh_land(&s, (void *)sigeo)) a2x_eh_fatal((void *)sigeo); ncalls++; continue; }
                     sigr = (int)sigeo;
                 }
@@ -890,6 +904,7 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
                     { extern __thread unsigned long a2x_native_lr; a2x_native_lr = s.x[30]; }   /* the call site, for the stack arguments' layout */
                     int ncth = __arm2x86_eh_guard((void *)ncall, &nceo, tgt, (unsigned long)xs2, (unsigned long)s.v, call_sp, 0);
                     a2x_eh_pop(&s);
+                    if (dd.index_call) a2x_exc_front_prepare();
                     if (ncth) { if (!a2x_eh_land(&s, (void *)nceo)) a2x_eh_fatal((void *)nceo); ncalls++; continue; }
                 }
                 ncalls++;

@@ -25,7 +25,7 @@ class Planted(unittest.TestCase):
         run = subprocess.run(["/usr/bin/arch", "-x86_64", exe], capture_output=True, text=True, timeout=60)
         self.assertEqual(run.returncode, 0, "planted arm failed:\n" + run.stdout)
         # positive control: both NEG arms and the listed arms printed, so an empty run cannot pass
-        self.assertEqual(run.stdout.count("ok  "), 5, run.stdout)
+        self.assertEqual(run.stdout.count("ok  "), 9, run.stdout)
         self.assertNotIn("FAIL", run.stdout)
 
 if __name__ == "__main__":

@@ -574,6 +574,30 @@ static void wback(E *e, const struct a64_dec *d, int wb, int64_t off) {
     if (off) lea(e, RCX, mb(RCX, (int32_t)off));
     gst(e, d->rn, RCX, 1, 1);
 }
+/* The slot templates issue direct x86 loads, bypassing mld and vzw.
+   Keep the fast path for heap and stack addresses above the entire guest
+   reservation (0x100000000..0x360000000). For a possible image read use
+   the existing single-instruction helper, which handles aliases and page
+   crossings and also performs the instruction's register writeback.
+   RAX is scratch here. Both the base and index must survive the fast path. */
+static int guard_image_load(E *e, const img_t *m, uint64_t pc, M addr) {
+#if A2X_SLOTS
+    if (a2x_pg_sealed) {
+        lea(e, RAX, addr);
+        /* 0x360000000 is 27 units of 512 MiB. Rounding up to 16 GiB
+           would also send the adjacent guest stack through the helper. */
+        sh_ri(e, 5, 1, RAX, 29);
+        alu_ri(e, 7, 1, RAX, 27);
+        int fast = jcc8(e, 3);  /* unsigned address >= 0x360000000 */
+        emit_helper_call(e, m, pc);
+        int done = jcc8(e, -1);
+        fix8(e, fast);
+        return done;
+    }
+#endif
+    return 0;
+}
+
 /* load n bytes from m into rax; sign/to64 as the interpreter's ldwrite */
 static void load_n(E *e, int h, M m, unsigned n, int sign, int to64) {
     switch (n) {
@@ -729,6 +753,7 @@ static int emit_inplace(E *e, const img_t *m, uint64_t A, int id, const struct a
             if (hi == RSP) return -1;
             a = hi < 0 ? mb(hb, 0) : (M){hb, hi, d.S, 0};
         } else a = mb(hb, d.op == 1 ? 0 : (int32_t)(int64_t)d.imm);
+        int done = is_load ? guard_image_load(e, m, A, a) : 0;
         if (is_load) {
             int ht = hreg(d.rd, 0);
             if (ht >= 0) { argmark(e, d.rd); load_n(e, ht, a, d.sf, sign, to64); }
@@ -744,6 +769,7 @@ static int emit_inplace(E *e, const img_t *m, uint64_t A, int id, const struct a
             } else store_n(e, a, opnd(e, d.rd, 0, RAX), d.sf);
         }
         if (wb) lea(e, hb, mb(hb, (int32_t)(int64_t)d.imm));
+        if (done) fix8(e, done);
         return K_TEMPLATE;
     }
     case A64X_CB: {
@@ -1158,32 +1184,28 @@ static int emit_insn(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall) {
     case A64X_LDST_REG: {
         int V = d.f & 1, is_load = (d.f >> 1) & 1, sign = (d.f >> 2) & 1, to64 = (d.f >> 3) & 1, prfm = (d.f >> 4) & 1;
         int64_t off; int wb;
-        if (V) {                                                    /* B H S D Q: a load zero-extends to 128 bits */
-            M a = ldst_addr(e, &d, 0, &off, &wb);
-            if (is_load) v_load(e, a, d.sf, d.rd); else v_store(e, a, d.sf, d.rd);
-            wback(e, &d, wb, off);
-            return K_TEMPLATE;
-        }
         M a = ldst_addr(e, &d, 0, &off, &wb);
-        if (!prfm) {
+        int done = is_load && !prfm ? guard_image_load(e, m, A, a) : 0;
+        if (V) {
+            if (is_load) v_load(e, a, d.sf, d.rd); else v_store(e, a, d.sf, d.rd);
+        } else if (!prfm) {
             if (is_load) { load_n(e, RAX, a, d.sf, sign, to64); ZXD = 1; gst(e, d.rd, RAX, sign ? to64 : d.sf == 8, 0); }
             else { gld(e, RAX, d.rd, 0); store_n(e, a, RAX, d.sf); }
         }
         wback(e, &d, wb, off);
+        if (done) fix8(e, done);
         return K_TEMPLATE;
     }
     case A64X_LDST_PAIR: {
         int V = d.f & 1, L = (d.f >> 1) & 1, sign = (d.f >> 2) & 1;
         int64_t off; int wb;
         M a = ldst_addr(e, &d, 1, &off, &wb);
+        int done = L ? guard_image_load(e, m, A, a) : 0;
         M a2 = a; a2.disp += d.sf;
         if (V) {
             if (L) { v_load(e, a, d.sf, d.rd); v_load(e, a2, d.sf, d.ra); }
             else { v_store(e, a, d.sf, d.rd); v_store(e, a2, d.sf, d.ra); }
-            wback(e, &d, wb, off);
-            return K_TEMPLATE;
-        }
-        if (L) {
+        } else if (L) {
             load_n(e, RAX, a, d.sf, sign, 1); load_n(e, RDX, a2, d.sf, sign, 1);
             int w = sign ? 1 : d.sf == 8;
             ZXD = 1; gst(e, d.rd, RAX, w, 0); ZXD = 1; gst(e, d.ra, RDX, w, 0);
@@ -1192,6 +1214,7 @@ static int emit_insn(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall) {
             store_n(e, a, RAX, d.sf); store_n(e, a2, RDX, d.sf);
         }
         wback(e, &d, wb, off);
+        if (done) fix8(e, done);
         return K_TEMPLATE;
     }
     default: break;

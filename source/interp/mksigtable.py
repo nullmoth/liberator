@@ -148,6 +148,45 @@ abi_module = importlib.util.module_from_spec(abi_spec)
 abi_spec.loader.exec_module(abi_module)
 abi_module.load_private_abi(sig)
 
+# Private block parameters observed at both ends of the 26B123 ABI.
+# Preserve a public declaration if the SDK acquires one.
+def block_spi(name, sizes, ret, *indices):
+    cret = {'void': 'void', 'i32': 'int', 'i64': 'void *'}[ret]
+    sig.setdefault(name, dict(argc=len(sizes), args='i' * len(sizes), sizes=list(sizes),
+                              ret=ret, cret=cret, va=0, fnp=[], blk=list(indices)))
+
+
+for name in ('async', 'async_with_cancel_call', 'propagating_async',
+             'propagating_async_with_cancel_call', 'sync', 'sync2'):
+    block_spi('mds_' + name, (8, 8), 'void', 1)
+    block_spi('token_' + name, (8, 8), 'i32', 1)
+for name in ('mds_after', 'mds_group_async_with_cancel_call', 'token_after'):
+    block_spi(name, (8, 8, 8), 'void', 2)
+for name in ('mds_qos_async', 'mds_qos_async_with_cancel_call', 'mds_qos_sync'):
+    block_spi(name, (8, 4, 8), 'void', 2)
+for name in ('token_qos_async', 'token_qos_async_with_cancel_call'):
+    block_spi(name, (8, 4, 8), 'i32', 2)
+for name in ('token_group_async', 'token_group_async_with_cancel_call'):
+    block_spi(name, (8, 8, 8), 'i32', 2)
+for name in ('mds_concurrent', 'mds_execute_block', 'mdsObjectGeneralBlock'):
+    block_spi(name, (8,), 'void', 0)
+
+# The repeating timer's second block is stack-passed on x86_64.
+block_spi('mds_create_oneshot_timer', (8,) * 6, 'i64', 4, 5)
+block_spi('mds_create_timer', (8,) * 7, 'i64', 5, 6)
+block_spi('MDStoreOIDArrayApplyBlock', (8,) * 4, 'void', 3)
+# The mutable array retains the fifth argument until the OID vector is
+# released. Metadata re-exports the private MetadataUtilities entry point.
+for name in ('MDStoreOIDArrayCreateMutableWithOids', '_MDStoreOIDArrayCreateMutableWithOids'):
+    block_spi(name, (8, 8, 4, 4, 8), 'i64', 4)
+block_spi('CacheDeleteRegisterInfoCallbacks', (8,) * 5, 'i32', 1, 2, 3, 4)
+block_spi('fakelink_group_iterate_mappings', (8, 8), 'i32', 1)
+block_spi('fakelink_group_iterate_mappings_with_filter', (8, 8, 8), 'i32', 2)
+for name in ('_MDPlistBytesCreateTrustedWithDeallocator',
+             '_MDPlistBytesCreateWithDeallocator', '_MDStoreOIDArrayCreateWithDeallocator'):
+    block_spi(name, (8, 8, 4, 8), 'i64', 3)
+block_spi('_MDPlistContainerCreateWithBytesAndDeallocator', (8,) * 4, 'i64', 3)
+
 # EVERY FIELD THE DOOR READS IS CHECKED BY NAME. sigdb.py could rename one and this would otherwise emit a
 #    table of zeros: argc 0, no sizes, every entry "typed" and every argument read from the wrong place.
 NEED = ('argc', 'args', 'sizes', 'ret', 'cret', 'va')
@@ -245,10 +284,18 @@ for name in sig:
     #    through the typed door by default; everything else keeps today's path unless ARM2X86_SIGDOOR=all.
     #     A float or double in a register is NOT in this set: the untyped door moves the raw low 64 bits of
     #       vN into xmmN, so a float's bits 0..31 land exactly where x86 reads them. See NOTES.md hole 4.
-    need = 1 if (spill or nb) else 0
+    # A block is a record, not a function address. Keep the argument index
+    # so sig_door can bridge the copy, dispose and invoke slots before use.
+    blocks = e.get('blk', [])
+    for index in blocks:
+        if (type(index) is not int or not 0 <= index < min(e['argc'], 32)
+                or e['args'][index] != 'i' or sizes[index] != 8):
+            sys.exit(f'mksigtable: invalid block parameter {index!r} in {name}')
+    block_mask = sum(1 << index for index in set(blocks))
+    need = 1 if (spill or nb or block_mask) else 0
     n_need += need
     flags = (va and 1) | (need and 2) | (4 if (e.get('fnp') or e.get('blk')) else 0)
-    rows.append((name.encode(), name, e['args'], szs, RETC[e['ret']], (nb << 1) | ns, flags))
+    rows.append((name.encode(), name, e['args'], szs, RETC[e['ret']], (nb << 1) | ns, flags, block_mask))
 
 # PRIVATE BOOL SPI IS NOT IN sigdb, SO IT WAS NEVER NARROWED. sigdb is clang over the public SDK
 #    headers; os/feature_private.h and os/variant_private.h are not in it, so these imports fell to the fixed
@@ -277,7 +324,7 @@ have = {r[1] for r in rows}
 for name, kinds in PRIVATE_BOOL_SPI.items():
     if name in have or name in sig:
         continue
-    rows.append((name.encode(), name, kinds, '8' * len(kinds), 'SIG_I32', (8 << 1) | 0, 2))
+    rows.append((name.encode(), name, kinds, '8' * len(kinds), 'SIG_I32', (8 << 1) | 0, 2, 0))
     n_need += 1
 
 # a half-generated table is the failure this whole file exists to prevent
@@ -324,12 +371,14 @@ out = [
     '    const char *kinds;',
     '    const char *sizes;',
     '    unsigned char argc, ret, narrow, flags;',
+    '    unsigned int block_mask; /* declared block argument positions */',
     '};',
     '',
     'static const struct a64_sig A64_SIG[] = {',
 ]
-for _, name, kinds, szs, ret, narrow, flags in rows:
-    out.append(f'    {{ "{name}", "{kinds}", "{szs}", {len(kinds)}, {ret}, {narrow}, {flags} }},')
+for _, name, kinds, szs, ret, narrow, flags, block_mask in rows:
+    block_field = f', {block_mask}u' if block_mask else ''
+    out.append(f'    {{ "{name}", "{kinds}", "{szs}", {len(kinds)}, {ret}, {narrow}, {flags}{block_field} }},')
 out += ['};', f'#define A64_SIG_N {len(rows)}', '']
 out += [
     '',

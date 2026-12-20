@@ -43,7 +43,7 @@ uint64_t a64_extend(uint64_t v, unsigned option, unsigned sh);
 typedef uint16_t __attribute__((aligned(1), may_alias)) a64_u16u;
 typedef uint32_t __attribute__((aligned(1), may_alias)) a64_u32u;
 typedef uint64_t __attribute__((aligned(1), may_alias)) a64_u64u;
-static inline void cpyn(void *d, const void *s, unsigned n) {
+static inline void cpyn_raw(void *d, const void *s, unsigned n) {
     switch (n) {
     case 1:  *(uint8_t *)d = *(const uint8_t *)s; break;
     case 2:  *(a64_u16u *)d = *(const a64_u16u *)s; break;
@@ -53,6 +53,35 @@ static inline void cpyn(void *d, const void *s, unsigned n) {
     default: memcpy(d, s, n); break;
     }
 }
+#if A2X_SLOTS
+/* The interpreter fetches code from its readable alias. A literal pool or
+   jump table in the same page needs the same view. Check each source page
+   independently and never redirect stores or reads of open pages. */
+extern unsigned char *a2x_pg_sealed;
+extern unsigned long a2x_alias_delta;
+static inline void cpyn(void *d, const void *s, unsigned n) {
+    uintptr_t a = (uintptr_t)s;
+    const uintptr_t base = 0x100000000UL, span = 0x260000000UL; /* host.c */
+    if (!a2x_pg_sealed || a - base >= span) {
+        cpyn_raw(d, s, n);
+        return;
+    }
+    while (n) {
+        unsigned chunk = 4096u - (unsigned)(a & 4095u);
+        if (chunk > n) chunk = n;
+        uintptr_t view = a;
+        if (a - base < span &&
+            __atomic_load_n(&a2x_pg_sealed[(a - base) >> 12], __ATOMIC_ACQUIRE) == 1)
+            view += a2x_alias_delta;
+        cpyn_raw(d, (const void *)view, chunk);
+        a += chunk;
+        d = (unsigned char *)d + chunk;
+        n -= chunk;
+    }
+}
+#else
+static inline void cpyn(void *d, const void *s, unsigned n) { cpyn_raw(d, s, n); }
+#endif
 static inline uint64_t mld(uint64_t a, unsigned n) {
     uint64_t v = 0; cpyn(&v, (const void *)(uintptr_t)a, n); return v;
 }

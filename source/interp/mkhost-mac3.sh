@@ -37,6 +37,7 @@ python3 "$D/mkcbslots.py" || { echo "mkhost: mkcbslots.py failed — REFUSING to
   -o "$O" \
   "$D/host.c" "$D/unwfix.c" "$D/machofix.c" "$D/a64_all.c" "$D/a64slot.c" "$D/a64_eh.c" "$D/vararg.c" \
   "$D/host_doors.c" "$D/cb_host.c" "$D/tlv.c" "$D/sig_door.c" "$D/gss_abi.c" "$D/audit_abi.c" "$D/sig_guest.c" "$D/armident.c" "$D/exc_front.c" "$D/spawn_arch.c" "$D/ws_quartz.c" "$D/sl_display.c" "$D/swift_xi.c" "$D/ls_gate.c" "$D/guest_sections.c" "$D/guest_infoplist.c" "$D/cb_slots.o" "$D/swift_door.o" "$D/objc_bridge.c" "$D/swift_vlb.c" "$D/cxx_bridge.cpp" "$D/kreq_auxkc.c" \
+  "$D/swift_objc_metadata.c" \
   -lffi -lobjc -lc++ -framework Foundation \
   "$D/native_door.o" "$D/eh_guard.o" || exit 3
 echo "host: $O"

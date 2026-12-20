@@ -15,12 +15,14 @@
  *    rebuilt as an x86 va_list (msg_send).
  */
 #include <stdio.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <sys/mman.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 #include <objc/runtime.h>
 extern FILE *a2x_errf(void);   /* the runtime's report stream (ARM2X86_ERRFILE, else stderr) */
@@ -71,6 +73,30 @@ static int hfa(ffi_type *t, int *isd);
          size == count * base. {double; float} is SSE on x86 yet NOT an HFA on arm64, which the element list cannot say,
          so each union's HFA answer is recorded here and hfa() reads it first. Not an HFA: <= 16 bytes rides x registers,
          larger goes by reference — the existing struct paths, unchanged. */
+/* Objective-C encodings describe C++ object layout, not C++ call ABI.
+ * libc++ std::function is non-trivial for calls on both Darwin ABIs: the
+ * caller constructs the parameter and passes its address. Treating its
+ * encoding as a C aggregate makes libffi copy a live C++ object (including
+ * a small callable's self pointer). The caller retains destruction duties.
+ *
+ * Restrict this rule to the verified libc++ __value_func encoding. Layout
+ * alone cannot establish the call ABI of an arbitrary C++ class. Keep
+ * parse_type unchanged for return values and aggregate members.
+ */
+static const char *parse_argument(const char *t, ffi_type **out) {
+    const char *start = skipq(t);
+    const char *end = parse_type(t, out);
+    if (*out && (*out)->type == FFI_TYPE_STRUCT &&
+        !strncmp(start, "{function<", sizeof("{function<") - 1)) {
+        const char *body = start + 1;
+        while (body < end && *body != '=') body++;
+        if ((size_t)(end - body) >= sizeof("={__value_func<") - 1 &&
+            !memcmp(body, "={__value_func<", sizeof("={__value_func<") - 1))
+            *out = &ffi_type_pointer;
+    }
+    return end;
+}
+
 struct uinfo { struct uinfo *next; ffi_type *t; int nh, isd; };
 static struct uinfo *gU;   /* append-only, prepended under gTm; read lock-free (a node is complete before it is linked) */
 static struct uinfo *ufind(ffi_type *t) {
@@ -511,7 +537,7 @@ static void make_writable(void *p, size_t n) {
 /* The trampoline is also understood by __arm2x86_lookup (shim_comp.c), so arm64 code that calls the SAME block later
  *    still lands in translated code: one pointer serves both worlds. */
 #include "block_signature.h"
-static IMP make_imp(unsigned long armimp, const char *types, const char *selname);
+static IMP make_imp(unsigned long armimp, const char *types, const char *selname, int si_open);
 /* Aggregate arguments require the typed route: the two ABIs may allocate them differently. */
 static const char *a2x_block_typed_signature(struct blk *b) {
     const char *sig = a2x_block_descriptor_signature((unsigned)b->flags, b->desc);
@@ -527,22 +553,66 @@ static const char *a2x_block_typed_signature(struct blk *b) {
     return indirect ? sig : NULL;
 }
 /* A block context is argument zero, so instances with the same invoke/signature share one typed door. */
-struct a2x_block_door { unsigned long invoke, door; char *signature; struct a2x_block_door *next; };
+struct a2x_block_door { unsigned long invoke, door; int si_open; char *signature; struct a2x_block_door *next; };
 static struct a2x_block_door *a2x_block_doors;
 static pthread_mutex_t a2x_block_doorm = PTHREAD_MUTEX_INITIALIZER;
-static unsigned long a2x_block_door(unsigned long invoke, const char *signature) {
+static unsigned long a2x_cached_door(unsigned long invoke, const char *signature, int si_open) {
     pthread_mutex_lock(&a2x_block_doorm);
     for (struct a2x_block_door *p = a2x_block_doors; p; p = p->next)
-        if (p->invoke == invoke && !strcmp(p->signature, signature)) {
+        if (p->invoke == invoke && p->si_open == si_open && !strcmp(p->signature, signature)) {
             unsigned long door = p->door; pthread_mutex_unlock(&a2x_block_doorm); return door;
         }
     struct a2x_block_door *p = calloc(1, sizeof *p);
     if (!p || !(p->signature = strdup(signature))) die2("block door allocation", signature);
-    p->invoke = invoke; p->door = (unsigned long)make_imp(invoke, signature, "block invoke");
+    p->invoke = invoke;
+    p->si_open = si_open;
+    p->door = (unsigned long)make_imp(invoke, signature, si_open ? "SI open" : "block invoke", si_open);
     p->next = a2x_block_doors; a2x_block_doors = p;
     pthread_mutex_unlock(&a2x_block_doorm);
     return p->door;
 }
+static unsigned long a2x_block_door(unsigned long invoke, const char *signature) {
+    return a2x_cached_door(invoke, signature, 0);
+}
+
+/* SIOpenIndex and SICreateNewIndex retain a table of three C callbacks.
+   Only open(path, flags, ...) needs a variadic entry. Keep its cached
+   closure distinct from fixed-argument callbacks with the same types. */
+static unsigned long a2x_si_open_callback(unsigned long fn) {
+    return fn && in_text(fn) ? a2x_cached_door(fn, "i16r*0i8i12", 1) : fn;
+}
+
+/* The argument following SIFileOps is a separate, owned SIIndexCallbacks
+   table. MDSIndexWrapper allocates it and its destructor frees that same
+   pointer via the disposal callback in slot 3. Preserve table identity
+   and leave disposal to the registered callback.
+   The first two callbacks take CIDocCounts by value. On macOS 27.2 the
+   native syncIndex supplies 96 inline bytes, while arm64 reads a copy
+   through x2 (sync) or x1 (preSync). Both are MEMORY class on x86_64. */
+static void a2x_si_index_callbacks(unsigned long table) {
+    if (!table) return;
+    unsigned long *slots = (unsigned long *)table;
+    static const char *const signatures[] = {
+        [0] = "i^vi{CIDocCounts=QQQQQQQQQQQQ}",
+        [1] = "i^v{CIDocCounts=QQQQQQQQQQQQ}",
+        [3] = "v^v",  /* dispose the original callback table */
+        /* syncIndex calls these with only the context at offset 0x90. */
+        [6] = "v^v",  /* holdImports */
+        [7] = "v^v",  /* resumeImports */
+        /* syncIndex brackets the work with a 32-bit power assertion ID.
+           Both callbacks also receive the source file, line and function. */
+        [8] = "I^vr*ir*",   /* assertPower */
+        [9] = "v^vIr*ir*",  /* releasePower */
+    };
+    for (unsigned i = 0; i < sizeof signatures / sizeof signatures[0]; ++i) {
+        if (!signatures[i]) continue;
+        unsigned long fn = __atomic_load_n(&slots[i], __ATOMIC_ACQUIRE);
+        if (!fn || !in_text(fn)) continue;
+        unsigned long native = a2x_cached_door(fn, signatures[i], 0);
+        __atomic_compare_exchange_n(&slots[i], &fn, native, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    }
+}
+
 void *__arm2x86_blk(void *b0) {
     struct blk *b = b0;
     if (!b) return b0;
@@ -983,7 +1053,7 @@ static struct a2x_plan *a2x_plan_add(Class cls, SEL sel, const char *types) {
     t = parse_type(t, &p->rt); while (*t >= '0' && *t <= '9') t++;
     while (*t) {
         if (p->na == 24) { free(p->types); free(p); return 0; }   /* refused here, reported by the uncached path */
-        p->aenc[p->na] = skipq(t); t = parse_type(t, &p->at[p->na]);
+        p->aenc[p->na] = skipq(t); t = parse_argument(t, &p->at[p->na]);
         while (*t >= '0' && *t <= '9') t++; p->na++;
     }
     if (p->na < 2 || ffi_prep_cif(&p->cif, FFI_DEFAULT_ABI, (unsigned)p->na, p->rt, p->at) != FFI_OK) {
@@ -1368,7 +1438,7 @@ static void msg_send(int super, struct a2x_plan *direct_plan, unsigned long dire
     }
     /* the encoding is "<ret><frame>@0:8<arg>16..." — offsets are interleaved digits; skip them */
     const char *t = types; t = parse_type(t, &rt); while (*t >= '0' && *t <= '9') t++;
-    while (*t) { if (na == A2X_MAXARG) die2("too many arguments for the bridge", sel_getName(sel)); aenc_l[na] = skipq(t); t = parse_type(t, &at_l[na]);
+    while (*t) { if (na == A2X_MAXARG) die2("too many arguments for the bridge", sel_getName(sel)); aenc_l[na] = skipq(t); t = parse_argument(t, &at_l[na]);
                  while (*t >= '0' && *t <= '9') t++; na++; }
     if (na < 2) die2("encoding has no self/_cmd", types);
     sig = types;
@@ -1526,27 +1596,34 @@ static void msg_send(int super, struct a2x_plan *direct_plan, unsigned long dire
     int stret = rt->type == FFI_TYPE_STRUCT && rt->size > 16;
     void (*fn)(void) = direct_target ? (void (*)(void))direct_target : super ? (stret ? (void (*)(void))objc_msgSendSuper2_stret : (void (*)(void))objc_msgSendSuper2)
                              : (stret ? (void (*)(void))objc_msgSend_stret : (void (*)(void))objc_msgSend);
-    /* the result buffer has the return's own size (>= 16: ffi writes a whole ffi_arg / both halves of a 16-byte pair).
-       x86: > 16 bytes is the hidden pointer of the _stret entry; arm64: the caller's buffer at x8 (copied below). */
+    int isd = -1, nh = (rt->type == FFI_TYPE_STRUCT) ? hfa4(rt, &isd) : 0;
+    uint64_t caller_x8 = RX(8);
     size_t rsz = rt->size < 16 ? 16 : (rt->size + 15) & ~15UL;
     if (rsz > 65536) die2("return larger than 64 KiB", sig);
-    unsigned char *ret = (unsigned char *)(((uintptr_t)__builtin_alloca(rsz + 15) + 15) & ~(uintptr_t)15);
-    memset(ret, 0, rsz);
+    unsigned char *ret;
+    if (stret && !nh) {
+        if (!caller_x8) die2("missing indirect result buffer", sig);
+        /* Both ABIs return this value in memory. Construct it at its final
+           address so an inline C++ callable continues to point to itself. */
+        ret = (unsigned char *)caller_x8;
+        memset(ret, 0, rt->size);
+    } else {
+        /* libffi can write a whole register even for a narrow result. */
+        ret = (unsigned char *)(((uintptr_t)__builtin_alloca(rsz + 15) + 15) & ~(uintptr_t)15);
+        memset(ret, 0, rsz);
+    }
     a2x_sret_via_x8 = 0;   /* only a callee that writes through x8 sets this (see the note above) */
-    uint64_t caller_x8 = RX(8);
     /* the integer-only path returned long before here (see the simple path above), so every send that
        reaches this line needs libffi to place its arguments: a float, a struct, an HFA, a va_list, more
        than eight arguments, or a memory return. */
     ffi_call(cif, fn, ret, av);
     /* the result, written back the arm64 way */
-    if (rt->type == FFI_TYPE_VOID) return;
-    int isd = -1, nh = (rt->type == FFI_TYPE_STRUCT) ? hfa4(rt, &isd) : 0;
+    if (rt->type == FFI_TYPE_VOID || (stret && !nh)) return;
     if (rt->type == FFI_TYPE_FLOAT || rt->type == FFI_TYPE_DOUBLE) { memset(RV(0), 0, 16); memcpy(RV(0), ret, rt->size); }
     else if (nh >= 1 && nh <= 4) {
         unsigned char *leaf[4]; size_t off = 0; int k = 0; hfa_leaves(rt, ret, &off, leaf, &k);
         for (int j = 0; j < nh; j++) { memset(RV(j), 0, 16); memcpy(RV(j), leaf[j], isd ? 8 : 4); }
-    } else if (rt->type == FFI_TYPE_STRUCT && rt->size > 16) memcpy((void *)RX(8), ret, rt->size);
-    else if (rt->type == FFI_TYPE_STRUCT && a2x_sret_via_x8) {
+    } else if (rt->type == FFI_TYPE_STRUCT && a2x_sret_via_x8) {
         /* the callee returned this through x8, so the arm64 caller reads its own buffer, not x0/x1.
            x0/x1 are set as well: they are call-clobbered, so a caller that ignores them is unharmed, and at -O0
            AAPCS64's "the result block's address is returned in x0" still holds. */
@@ -1862,6 +1939,52 @@ void __arm2x86_abi_swift_once(void) {
 #include "abi_swiftrepl.c" /* a function address compared by the Swift runtime must arrive unchanged */
 #include "abi_spi.c"     /* the rest of the stack-argument sweep */
 
+/* mds passes the completion function in the second ARM64 stack slot.
+   The generic door only converts register callbacks. Keep the options,
+   source and opaque pointers intact, including a null completion. */
+typedef void (*A2XBulkCompletion)(void *, int);
+void __arm2x86_abi_SIBulkSetAttributes(void) {
+    unsigned char (*bulk)(void *, const void *, const void *, long, const void *,
+                          const void *, const void *, unsigned, unsigned,
+                          A2XBulkCompletion, void *, void *, unsigned) =
+        a2x_need("SIBulkSetAttributes");
+    const unsigned char *stack = (const unsigned char *)__arm_sp;
+    unsigned source, transaction;
+    unsigned long completion;
+    void *context, *extra;
+    memcpy(&source, stack, sizeof source);
+    memcpy(&completion, stack + 8, sizeof completion);
+    memcpy(&context, stack + 16, sizeof context);
+    memcpy(&extra, stack + 24, sizeof extra);
+    memcpy(&transaction, stack + 32, sizeof transaction);
+    A2X_RX(0) = bulk((void *)A2X_RX(0), (const void *)A2X_RX(1), (const void *)A2X_RX(2),
+                     (long)A2X_RX(3), (const void *)A2X_RX(4), (const void *)A2X_RX(5),
+                     (const void *)A2X_RX(6), (unsigned)A2X_RX(7), source,
+                     (A2XBulkCompletion)__arm2x86_cb(completion), context, extra, transaction);
+}
+
+/* SIPathFilterCreate has a C callback with a 32-byte result. x86_64 puts the
+   result buffer in rdi ahead of context and path; ARM64 puts it in x8. Use the
+   measured signature at registration so the callback never has to infer the
+   ABI from a selector or the address of the caller's result buffer. */
+typedef struct { uint64_t values[2]; uint16_t flags[6]; } A2XPathFilterResult;
+_Static_assert(sizeof(A2XPathFilterResult) == 32, "SIPathFilterCreate result size");
+typedef A2XPathFilterResult (*A2XPathFilter)(void *, const char *);
+typedef const void *(*A2XPathRetain)(const void *);
+typedef void (*A2XPathRelease)(const void *);
+
+void __arm2x86_abi_SIPathFilterCreate(void) {
+    void *(*create)(void *, void *, A2XPathRetain, A2XPathRelease, A2XPathFilter) =
+        a2x_need("SIPathFilterCreate");
+    unsigned long filter = A2X_RX(4);
+    if (in_text(filter))
+        filter = a2x_block_door(filter, "{?=QQSSSSSS}16^v0r*8");
+    A2X_RX(0) = (unsigned long)create((void *)A2X_RX(0), (void *)A2X_RX(1),
+        (A2XPathRetain)__arm2x86_cb(A2X_RX(2)),
+        (A2XPathRelease)__arm2x86_cb(A2X_RX(3)), (A2XPathFilter)filter);
+    A2X_RX(1) = 0;
+}
+
 void __arm2x86_abi_NSPointInRect(void) {
     static signed char (*f)(a2x_p2, a2x_r4); if (!f) f = a2x_need("NSPointInRect");
     a2x_p2 p = { A2X_VD(0), A2X_VD(1) }; a2x_r4 r = { A2X_VD(2), A2X_VD(3), A2X_VD(4), A2X_VD(5) };
@@ -1950,7 +2073,7 @@ void __arm2x86_abi_CGRectEqualToRect(void) {
 }
 extern void __arm2x86_call_rf(unsigned long imp);   /* IR door (xlat.py): x0..x7,v0..v7 from rf -> fn -> x0,v0 back */
 void __arm2x86_ensure_stack(void);                    /* xlat main.c: give this thread an arm64 stack if it has none */
-struct imp_ctx { unsigned long imp; ffi_cif cif; ffi_type *at[A2X_MAXARG]; const char *aenc[A2X_MAXARG]; int na; ffi_type *rt; char *types; };
+struct imp_ctx { unsigned long imp; int si_open; ffi_cif cif; ffi_type *at[A2X_MAXARG]; const char *aenc[A2X_MAXARG]; int na; ffi_type *rt; char *types; };
 
 static void imp_handler(ffi_cif *cif, void *ret, void **args, void *ud) {
     struct imp_ctx *c = ud; (void)cif;
@@ -1962,6 +2085,16 @@ static void imp_handler(ffi_cif *cif, void *ret, void **args, void *ud) {
     int ngrn = 0, nsrn = 0; unsigned char stk[512] __attribute__((aligned(16))); size_t ns = 0;
     void *argument_copies[A2X_MAXARG]; unsigned n_copies = 0;
     for (int i = 0; i < c->na; i++) {
+        /* Darwin arm64 reads open's optional mode at [sp]. The native
+           caller supplies it in edx only when creating a file. */
+        if (c->si_open && i == 2) {
+            if (RX(1) & O_CREAT) {
+                unsigned long mode = *(const unsigned int *)args[i];
+                memcpy(stk, &mode, sizeof mode);
+                ns = sizeof mode;
+            }
+            break;
+        }
         ffi_type *ty = c->at[i]; size_t sz = ty->size, al = ty->alignment ? ty->alignment : 1;
         int isd = -1, nh = (ty->type == FFI_TYPE_STRUCT) ? hfa4(ty, &isd) : 0;
         if (ty->type == FFI_TYPE_FLOAT || ty->type == FFI_TYPE_DOUBLE) {
@@ -2045,7 +2178,14 @@ static void imp_handler(ffi_cif *cif, void *ret, void **args, void *ud) {
                 memcpy(ret, &RX(0), rt->size > 8 ? 8 : rt->size);
                 if (rt->size > 8) memcpy((unsigned char *)ret + 8, &RX(1), rt->size - 8);
             }
-        } else { ffi_arg v = (ffi_arg)RX(0); memcpy(ret, &v, sizeof v); }   /* libffi wants integer returns as ffi_arg */
+        } else {
+            ffi_arg v = (ffi_arg)RX(0);
+            /* A MIG server returns a stub. Only a declared function pointer
+               crosses a second callback boundary, never an ordinary pointer. */
+            if (rt->type == FFI_TYPE_POINTER && !strncmp(skipq(c->types), "^?", 2))
+                v = (ffi_arg)__arm2x86_cb((unsigned long)v);
+            memcpy(ret, &v, sizeof v);
+        }
     }
     memcpy(__arm2x86_rf, saved, sizeof saved);
 }
@@ -2494,8 +2634,8 @@ unsigned long __arm2x86_objc_imp_target(unsigned long t) {
     return 0;
 }
 
-static IMP make_imp(unsigned long armimp, const char *types, const char *selname) {
-    struct imp_ctx *c = calloc(1, sizeof *c); c->imp = armimp;
+static IMP make_imp(unsigned long armimp, const char *types, const char *selname, int si_open) {
+    struct imp_ctx *c = calloc(1, sizeof *c); c->imp = armimp; c->si_open = si_open;
     /* WAS strncpy into char[256]: a longer encoding was cut mid-type and parsed as a different signature */
     c->types = strdup(types);
     const char *t = parse_type(c->types, &c->rt);
@@ -2509,7 +2649,7 @@ static IMP make_imp(unsigned long armimp, const char *types, const char *selname
         if (c->na == A2X_MAXARG) die2("too many arguments for the bridge", selname);
         c->aenc[c->na] = skipq(t);
         a2x_lane_used = 0;
-        t = parse_type(t, &c->at[c->na]);
+        t = parse_argument(t, &c->at[c->na]);
         int haveoff = (*t >= '0' && *t <= '9');
         unsigned long off = 0;
         while (*t >= '0' && *t <= '9') off = off * 10 + (unsigned long)(*t++ - '0');
@@ -2544,15 +2684,29 @@ static IMP make_imp(unsigned long armimp, const char *types, const char *selname
       An oracle on a genuine macOS 27 Mac confirmed both halves: a normally compiled class's C++ ivar IS
       constructed, and a class built this bridge's way misses it, with .cxx_construct demonstrably installed.
     So the chain is run here instead, from a +allocWithZone: of our own (a2x_alloc_with_zone below).
-    AND THE TWO SELECTORS ARE DELIBERATELY NOT REGISTERED AS METHODS. objc4 propagates hasCxxCtor from
+    .cxx_construct is deliberately not registered as a method. objc4 propagates hasCxxCtor from
       the superclass, so a translated class under a NATIVE class that has C++ structors DOES get its
       .cxx_construct called by the runtime — measured, "HAZARD REAL" — and with it in the method list every
       such ivar would be constructed TWICE. Keeping it out of the list leaves exactly one caller: ours. */
-static int a2x_is_cxx_structor(const char *sel, int *is_ctor) {
-    if (!sel || sel[0] != '.') return 0;
-    if (!strcmp(sel, ".cxx_construct")) { *is_ctor = 1; return 1; }
-    if (!strcmp(sel, ".cxx_destruct"))  { *is_ctor = 0; return 1; }
-    return 0;
+/* The public runtime has no setter for the destructor bit. Preserve the
+   existing bridge behaviour on every unverified class layout. */
+static pthread_once_t a2x_dtor_once = PTHREAD_ONCE_INIT;
+static int a2x_dtor_supported;
+static void a2x_check_dtor_layout(void) {
+#if defined(__x86_64__)
+    char version[32];
+    size_t size = sizeof version;
+    a2x_dtor_supported = sysctlbyname("kern.osversion", version, &size, NULL, 0) == 0
+        && size == sizeof("26B123") && !memcmp(version, "26B123", size);
+#endif
+}
+static void a2x_enable_cxx_destructor(Class cls) {
+    /* x86_64 objc4 on 26B123: cache_t::_flags is at class byte 30 and
+       FAST_CACHE_HAS_CXX_DTOR is bit 2. Dynamically allocated classes are
+       already realized, so adding the method leaves this bit clear.
+       objc4 inherits the bit when allocating subsequent subclasses. */
+    uint16_t *flags = (uint16_t *)((char *)cls + 30);
+    __atomic_fetch_or(flags, 1u << 2, __ATOMIC_RELAXED);
 }
 
 /* Class -> its OWN .cxx_construct closure. A linear scan would be thousands of compares per allocation
@@ -2696,11 +2850,18 @@ static void add_methods(Class cls, unsigned long ml, int replace, IMP *cxx_ctor_
         if (A2X_DBGENV("ARM2X86_TRACE_METHODS"))
             fprintf(stderr, "[objc] %s %s types=%s (list %s, entsize %u)\n", class_getName(cls), sn, types,
                     (ef & 0x80000000u) ? "relative" : "absolute", es);
-        int is_ctor = 0;
-        IMP ni = make_imp(imp, types, sn);
-        if (a2x_is_cxx_structor(sn, &is_ctor)) {
-            /* captured, never installed — see the block above for why both halves matter */
-            if (is_ctor && cxx_ctor_out) *cxx_ctor_out = ni;
+        IMP ni = make_imp(imp, types, sn, 0);
+        if (!strcmp(sn, ".cxx_construct")) {
+            if (cxx_ctor_out) *cxx_ctor_out = ni;
+            continue;
+        }
+        if (!strcmp(sn, ".cxx_destruct")) {
+            /* This output is supplied only for a freshly allocated instance class. */
+            if (replace || !cxx_ctor_out || !ni || (strcmp(types, "v16@0:8") && strcmp(types, "v@:")))
+                continue;
+            pthread_once(&a2x_dtor_once, a2x_check_dtor_layout);
+            if (a2x_dtor_supported && class_addMethod(cls, sel, ni, types))
+                a2x_enable_cxx_destructor(cls);
             continue;
         }
         if (replace) class_replaceMethod(cls, sel, ni, types); else class_addMethod(cls, sel, ni, types);
@@ -2987,11 +3148,28 @@ static int a2x_guest_swift_class(unsigned long c) {
             return (*(unsigned long *)(gCls[i].a + 0x20) & 3) != 0;
     return 0;
 }
+extern void *a2x_arm_objc_metadata(void *metadata);
+extern void *a2x_arm_metadata_tree(void *metadata);
+
+void __arm2x86_abi_swift_getTypeByMangledNameInContext2(void) {
+    void *(*lookup)(const char *, size_t, const void *, const void *) =
+        a2x_need("swift_getTypeByMangledNameInContext2");
+    void *metadata = lookup((const char *)A2X_RX(0), (size_t)A2X_RX(1),
+                            (const void *)A2X_RX(2), (const void *)A2X_RX(3));
+    A2X_RX(0) = (unsigned long)a2x_arm_metadata_tree(metadata);
+}
+
+void __arm2x86_abi_swift_getDynamicType(void) {
+    void *(*lookup)(const void *, const void *, _Bool) = a2x_need("swift_getDynamicType");
+    void *metadata = lookup((const void *)A2X_RX(0), (const void *)A2X_RX(1), (_Bool)A2X_RX(2));
+    A2X_RX(0) = (unsigned long)a2x_arm_metadata_tree(metadata);
+}
+
 void __arm2x86_abi_swift_getObjCClassMetadata(void) {
     unsigned long c = __arm2x86_mapcls(A2X_RX(0));
     if (a2x_guest_swift_class(c)) { A2X_RX(0) = c; return; }
     static unsigned long (*f)(unsigned long); if (!f) f = a2x_need("swift_getObjCClassMetadata");
-    A2X_RX(0) = f(c);
+    A2X_RX(0) = (unsigned long)a2x_arm_objc_metadata((void *)f(c));
 }
 /* the matched pair: with the above, metadata for one of our Swift classes IS the class, so hand it straight
       back rather than letting the native unwrapper assert on a class without the stable-ABI bit. */
@@ -3090,7 +3268,7 @@ void __arm2x86_abi_swift_getObjectType(void) {
         if (a2x_guest_swift_class((unsigned long)k)) { A2X_RX(0) = (unsigned long)k; return; }
     }
     static unsigned long (*f)(unsigned long); if (!f) f = a2x_need("swift_getObjectType");
-    A2X_RX(0) = f(o);
+    A2X_RX(0) = (unsigned long)a2x_arm_objc_metadata((void *)f(o));
 }
 void __arm2x86_abi_swift_getObjCClassFromMetadata(void) {
     unsigned long m = __arm2x86_mapcls(A2X_RX(0));
@@ -3708,7 +3886,7 @@ static void a2x_record_native_imp(IMP imp, SEL sel, const char *types) {
     while (*t >= '0' && *t <= '9') ++t;
     while (*t) {
         if (p->na == A2X_MAXARG) die2("native IMP argument count", types);
-        p->aenc[p->na] = skipq(t); t = parse_type(t, &p->at[p->na++]);
+        p->aenc[p->na] = skipq(t); t = parse_argument(t, &p->at[p->na++]);
         while (*t >= '0' && *t <= '9') ++t;
     }
     if (p->na < 2 || ffi_prep_cif(&p->cif, FFI_DEFAULT_ABI, p->na, p->rt, p->at) != FFI_OK)
@@ -3743,4 +3921,134 @@ void __arm2x86_rf_method_getImplementation(void) {
     Method method = (Method)RX(0); IMP imp = method_getImplementation(method);
     if (method) a2x_record_native_imp(imp, method_getName(method), method_getTypeEncoding(method));
     RX(0) = (unsigned long)imp;
+}
+
+/* CoreFoundation copies these public callback records at creation. Keep the
+ * caller's version/info fields and adapt only declared function-pointer slots.
+ * Preparing the record before native creation covers later native-only calls. */
+static const void *a2x_cf_callback_record(uint64_t *copy, const void *record,
+                                        unsigned words, unsigned first_function) {
+    if (!record) return NULL;
+    memcpy(copy,record,words*sizeof(*copy));
+    for(unsigned i=first_function;i<words;i++) copy[i]=__arm2x86_cb(copy[i]);
+    return copy;
+}
+void __arm2x86_abi_CFAllocatorCreate(void) {
+    typedef uint64_t(*fn)(uint64_t,const void*);
+    uint64_t context[9];
+    const void *c=a2x_cf_callback_record(context,(const void*)A2X_RX(1),9,2);
+    A2X_RX(0)=((fn)a2x_need("CFAllocatorCreate"))(A2X_RX(0),c);A2X_RX(1)=0;
+}
+#define A2X_CF_COLLECTION_CREATE(name,words) \
+void __arm2x86_abi_##name(void) { \
+    typedef uint64_t(*fn)(uint64_t,uint64_t,uint64_t,const void*); \
+    uint64_t callbacks[words]; \
+    const void *c=a2x_cf_callback_record(callbacks,(const void*)A2X_RX(3),words,1); \
+    A2X_RX(0)=((fn)a2x_need(#name))(A2X_RX(0),A2X_RX(1),A2X_RX(2),c);A2X_RX(1)=0; \
+}
+#define A2X_CF_COLLECTION_MUTABLE(name,words) \
+void __arm2x86_abi_##name(void) { \
+    typedef uint64_t(*fn)(uint64_t,uint64_t,const void*); \
+    uint64_t callbacks[words]; \
+    const void *c=a2x_cf_callback_record(callbacks,(const void*)A2X_RX(2),words,1); \
+    A2X_RX(0)=((fn)a2x_need(#name))(A2X_RX(0),A2X_RX(1),c);A2X_RX(1)=0; \
+}
+A2X_CF_COLLECTION_CREATE(CFArrayCreate,5)
+A2X_CF_COLLECTION_CREATE(CFSetCreate,6)
+A2X_CF_COLLECTION_CREATE(CFBagCreate,6)
+A2X_CF_COLLECTION_MUTABLE(CFArrayCreateMutable,5)
+A2X_CF_COLLECTION_MUTABLE(CFSetCreateMutable,6)
+A2X_CF_COLLECTION_MUTABLE(CFBagCreateMutable,6)
+void __arm2x86_abi_CFDictionaryCreate(void) {
+    typedef uint64_t(*fn)(uint64_t,uint64_t,uint64_t,uint64_t,const void*,const void*);
+    uint64_t keys[6],values[5];
+    const void *k=a2x_cf_callback_record(keys,(const void*)A2X_RX(4),6,1);
+    const void *v=a2x_cf_callback_record(values,(const void*)A2X_RX(5),5,1);
+    A2X_RX(0)=((fn)a2x_need("CFDictionaryCreate"))(A2X_RX(0),A2X_RX(1),A2X_RX(2),A2X_RX(3),k,v);A2X_RX(1)=0;
+}
+void __arm2x86_abi_CFDictionaryCreateMutable(void) {
+    typedef uint64_t(*fn)(uint64_t,uint64_t,const void*,const void*);
+    uint64_t keys[6],values[5];
+    const void *k=a2x_cf_callback_record(keys,(const void*)A2X_RX(2),6,1);
+    const void *v=a2x_cf_callback_record(values,(const void*)A2X_RX(3),5,1);
+    A2X_RX(0)=((fn)a2x_need("CFDictionaryCreateMutable"))(A2X_RX(0),A2X_RX(1),k,v);A2X_RX(1)=0;
+}
+
+/* Heap values and comparison context have separate public callback records. */
+void __arm2x86_abi_CFBinaryHeapCreate(void) {
+    typedef uint64_t(*fn)(uint64_t,uint64_t,const void*,const void*);
+    uint64_t callbacks[5],context[5];
+    const void *c=a2x_cf_callback_record(callbacks,(const void*)A2X_RX(2),5,1);
+    const void *x=a2x_cf_callback_record(context,(const void*)A2X_RX(3),5,2);
+    A2X_RX(0)=((fn)a2x_need("CFBinaryHeapCreate"))(A2X_RX(0),A2X_RX(1),c,x);A2X_RX(1)=0;
+}
+
+/* CFRuntime retains the class-record pointer, unlike CF collection callbacks.
+ * Keep its identity/lifetime and bridge only declared guest function slots in
+ * place, as for block descriptors. Optional slots are gated by version flags;
+ * className and requiredAlignment are data, never callback addresses.
+ * Layout: Apple CFRuntime.h, verified against the 26B123 native provider. */
+void __arm2x86_abi_CFRuntimeRegisterClass(void) {
+    unsigned long *record=(void*)A2X_RX(0);
+    if (record) {
+        unsigned long version=record[0];
+        for(unsigned i=2;i<=10;i++) {
+            if (i==9 && !(version & (1UL<<2))) continue;
+            if (i==10 && !(version & (1UL<<3))) continue;
+            unsigned long old=__atomic_load_n(&record[i],__ATOMIC_ACQUIRE);
+            if (!in_text(old)) continue;
+            make_writable(&record[i],sizeof record[i]);
+            unsigned long door=__arm2x86_cb(old);
+            __atomic_compare_exchange_n(&record[i],&old,door,0,
+                                        __ATOMIC_RELEASE,__ATOMIC_ACQUIRE);
+        }
+    }
+    typedef uint64_t(*fn)(const void*);
+    A2X_RX(0)=((fn)a2x_need("_CFRuntimeRegisterClass"))(record);A2X_RX(1)=0;
+}
+
+/* Metadata's dispatch chain owns no subsystem copy. Its init computes cached
+ * reply sizes; native dispatch later reads the public MIG routine array.
+ * Preserve chain/table identity and policy, adapting only callback slots. */
+/* mach/mig.h's LP64 layout, kept local because the generated ABI file
+ * already declares audit_token_t. No message contents or server policy change. */
+struct a2x_mig_routine {
+    unsigned long impl_routine, stub_routine;
+    uint32_t argc, descr_count;
+    unsigned long arg_descr;
+    uint32_t max_reply_msg;
+};
+struct a2x_mig_subsystem {
+    unsigned long server;
+    int32_t start, end;
+    uint32_t maxsize;
+    unsigned long reserved;
+    struct a2x_mig_routine routine[];
+};
+_Static_assert(sizeof(struct a2x_mig_routine)==40, "MIG routine ABI");
+_Static_assert(__builtin_offsetof(struct a2x_mig_subsystem,routine)==32, "MIG subsystem ABI");
+struct a2x_mig_chain {
+    struct a2x_mig_subsystem *subsystem;
+    uint32_t maxsize, padding;
+    struct a2x_mig_chain *next;
+};
+static void a2x_mig_callback_slot(unsigned long *slot,int server) {
+    unsigned long old=__atomic_load_n(slot,__ATOMIC_ACQUIRE);
+    if (!in_text(old)) return;
+    unsigned long door=server ? a2x_block_door(old,"^?8^v0") : __arm2x86_cb(old);
+    make_writable(slot,sizeof *slot);
+    __atomic_compare_exchange_n(slot,&old,door,0,__ATOMIC_RELEASE,__ATOMIC_ACQUIRE);
+}
+void __arm2x86_abi_mach_msg_dispatch_chain_init(void) {
+    struct a2x_mig_chain *chain=(void*)A2X_RX(0);
+    for(struct a2x_mig_chain *p=chain;p;p=p->next) {
+        struct a2x_mig_subsystem *s=p->subsystem;
+        if (!s) continue;
+        a2x_mig_callback_slot(&s->server,1);
+        int64_t count=(int64_t)s->end-(int64_t)s->start;
+        for(int64_t i=0;i<count;i++)
+            a2x_mig_callback_slot(&s->routine[i].stub_routine,0);
+    }
+    typedef uint32_t(*fn)(void*);
+    A2X_RX(0)=((fn)a2x_need("mach_msg_dispatch_chain_init"))(chain);A2X_RX(1)=0;
 }
