@@ -570,6 +570,12 @@ pub fn specialize_visible_function_references(
         )?;
         append_dependency_module(&mut output, &rewritten);
     }
+    // Unresolved stubs still need rewriting above. With no supplied function
+    // in use, the inliner cannot match a call argument. Avoid parsing the
+    // entire module again on RenderBox's first pipeline for each fragment.
+    if used.is_empty() {
+        return Ok(output);
+    }
     let direct_functions = used
         .into_iter()
         .map(llvm_global)
@@ -637,9 +643,15 @@ fn rewrite_visible_reference_stubs<'a>(
         {
             continue;
         }
-        let mut line = line.to_string();
-        for (stub, target) in &replacements {
-            line = line.replace(stub, target);
+        // Each stub is a global. Copy ordinary instructions directly and
+        // preserve the original replacement order on lines that use globals.
+        let mut line = std::borrow::Cow::Borrowed(line);
+        if line.as_bytes().contains(&b'@') {
+            for (stub, target) in &replacements {
+                if line.contains(stub) {
+                    line = std::borrow::Cow::Owned(line.replace(stub, target));
+                }
+            }
         }
         output.push_str(&line);
         output.push('\n');
@@ -654,6 +666,9 @@ fn air_visible_function_references(
     let mut references = Vec::new();
     let mut stubs = HashMap::<String, String>::default();
     for line in module.lines() {
+        if !line.as_bytes().contains(&b'"') {
+            continue;
+        }
         let Some(marker) = line.find(MARKER) else {
             continue;
         };
@@ -2518,6 +2533,31 @@ fn split_top_level(text: &str, delimiter: char) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unresolved_references_are_rewritten_even_without_a_direct_callee() {
+        let entry = r#"define void @main() {
+  call void @use(ptr @stub, ptr @stub, ptr @other)
+  ret void
+}
+!air.visible_function_references = !{!0, !1}
+!0 = !{!"air.visible_function_reference", ptr @stub, !"leaf"}
+!1 = !{!"air.visible_function_reference", ptr @other, !"root"}
+"#;
+        let linked = specialize_visible_function_references(entry, &Default::default()).unwrap();
+        assert_eq!(
+            linked,
+            "define void @main() {\n  call void @use(ptr @leaf.MTL_UNRESOLVED_VISIBLE_FN, \
+             ptr @leaf.MTL_UNRESOLVED_VISIBLE_FN, ptr @root.MTL_UNRESOLVED_VISIBLE_FN)\n  ret void\n}\n"
+        );
+    }
+
+    #[test]
+    fn malformed_visible_reference_still_reports_the_missing_stub() {
+        let bad = r#"!0 = !{!"air.visible_function_reference", ptr null, !"leaf"}"#;
+        let error = visible_function_reference_symbols(bad).unwrap_err();
+        assert!(error.contains("no stub global"));
+    }
 
     #[test]
     fn direct_visible_references_close_the_authored_dependency_graph() {

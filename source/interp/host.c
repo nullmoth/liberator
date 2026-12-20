@@ -39,6 +39,9 @@ extern char ***_NSGetArgv(void);
 #define A2X_GUEST_EXT ".a2x64"
 #include "a64i.h"
 #include "rf_table.h"
+#include "dock_bind.h"
+#include "dock_slice.h"
+#include "dock_peer.h"
 #include <objc/runtime.h>
 #include <signal.h>
 #include <sys/ucontext.h>
@@ -637,6 +640,7 @@ static uint64_t guest_lookup(const char *name) {
       separately so one line of the log answers "did a class pointer stay NULL". */
 #define MISSING_MAX 32
 struct ctx {
+    struct a2x_dock_bind *dock;
     uint64_t text;              /* the image's __TEXT vmaddr — the slide is zero, we map where it asks */
     unsigned long nrebase, nbind, nmissing;
     const char *first_missing;
@@ -836,8 +840,10 @@ static void apply(const struct a64_fixup *f, void *vc) {
             return;
         }
     }
-    for (unsigned k = 0; k < A64_RF_TABLE_N; k++) {
-        if (strcmp(A64_RF_TABLE[k].sym, f->symbol)) continue;
+    unsigned k = 0;
+    if (c->dock) k = a2x_dock_rf_index(f->symbol);
+    else while (k < A64_RF_TABLE_N && strcmp(A64_RF_TABLE[k].sym, f->symbol)) ++k;
+    if (k < A64_RF_TABLE_N) {
         /* A route exists for when the function is native. Where this system has no native copy and the program
            brings its own (for example a framework inside the app that exists only as arm64 code), the program's
            own definition is the one to call; the route would stop with "native function not found". */
@@ -898,7 +904,7 @@ static void apply(const struct a64_fixup *f, void *vc) {
     if (!a && nm && f->lib_ordinal >= 1 && f->lib_ordinal <= 252) {
         void *t = a2x_twolevel_sym(c, f->lib_ordinal, nm);
         if (t) {
-            void *flat = dlsym(RTLD_DEFAULT, nm);
+            void *flat = c->dock ? a2x_dock_flat(c->dock, nm) : dlsym(RTLD_DEFAULT, nm);
             Dl_info di;
             if (flat && flat != t && dladdr(flat, &di) && di.dli_fname && a2x_flat_is_deliberate(di.dli_fname)) t = flat;
             else if (flat && flat != t) {
@@ -3512,7 +3518,7 @@ static void a2x_seal_code(unsigned first) {
     }
 }
 
-static int finish_images(unsigned first, uint64_t text, int trace) {
+static int finish_images(unsigned first, uint64_t text, int trace, int dock_helper) {
     /* new guest code: every decode cache starts a new epoch (fixups below rewrite bytes of these images) */
     { extern unsigned a64_code_gen; __atomic_add_fetch(&a64_code_gen, 1, __ATOMIC_RELEASE); }
     /* ── 3. fixups for every image, now that all exports are known ── */
@@ -3522,7 +3528,9 @@ static int finish_images(unsigned first, uint64_t text, int trace) {
     for (unsigned i = first; i < g_nimg; i++) {
         stage(ST_FIXUPS, (int)i, 0, g_img[i].path);
         cx.cur = i; memset(cx.dlh, 0, sizeof cx.dlh); memset(cx.dlh_done, 0, sizeof cx.dlh_done);
+        if (dock_helper && i == 0) cx.dock = calloc(1, sizeof *cx.dock);
         int rc = a64_walk_fixups_slide(g_img[i].file, g_img[i].flen, g_img[i].slide, apply, &cx);
+        if (cx.dock) { free(cx.dock); cx.dock = NULL; }
         if (rc && rc != -2) {       /* -2 is a classic image with LC_DYLD_INFO instead of chained fixups */
             fprintf(stderr, "[host] fixups failed for %s rc=%d\n", g_img[i].path, rc);
             return 5;
@@ -3850,7 +3858,7 @@ int a2x_late_guest_load(const char *path) {
     free(g_fnew); g_fnew = 0;
     install_fault_handler();
     fprintf(stderr, "[host] late guest image %s (images %u..%u)\n", use, n0, g_nimg - 1);
-    rc = finish_images(n0, g_img[0].text_vmaddr, trace);
+    rc = finish_images(n0, g_img[0].text_vmaddr, trace, 0);
     if (rc) { fprintf(stderr, "[host] late load of %s: registration failed (rc %d)\n", use, rc); goto out; }
     a2x_seal_code(n0);
     run_static_inits(n0, g_hargc, g_hargv, g_henvp, trace);
@@ -5497,7 +5505,7 @@ static void a2x_guest_env(const char *guest) {
     fclose(f);
 }
 
-#include "ent_key.h"
+#include "dock_route.h"
 static int a2x_one_exec(int *argcp, char ***argvp) {
     char **argv = *argvp;
     char self[4096]; uint32_t sz = sizeof self;
@@ -5513,15 +5521,8 @@ static int a2x_one_exec(int *argcp, char ***argvp) {
     void *m = mmap(0, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0); close(fd);
     if (m == MAP_FAILED) { fprintf(stderr, "a2xhost: cannot map the guest %s\n", guest); _exit(3); }
     cat = memmem(m, (size_t)st.st_size, "/System/iOSSupport", 18) != 0;
-    /* A host copy signed with this program's own entitlements, when the installer made one: the kernel rebuilds a
-       host's whole entitlement list on every start, and the general host carries every program's. */
-    char own[96]; own[0] = 0;
-    { const unsigned char *xml; size_t xl; char key[17];
-      if (!cat && a2x_ent_blob(m, (size_t)st.st_size, &xml, &xl)) {
-          a2x_ent_key(xml, xl, key);
-          snprintf(own, sizeof own, "/usr/libexec/a2x/hosts/%s/a2xhost-mac", key);
-          if (access(own, X_OK) != 0) own[0] = 0;
-      } }
+    char own[96] = {0};
+    if (!cat) a2x_mac_host(own, guest, m, (size_t)st.st_size);
     munmap(m, (size_t)st.st_size);
     if (setenv("CFProcessPath", guest, 1) != 0 || setenv("A2X_GUEST", guest, 1) != 0) {
         fprintf(stderr, "a2xhost: setenv failed: %s\n", strerror(errno)); _exit(4);
@@ -5765,6 +5766,8 @@ int main(int argc, char **argv, char **envp) {
         if (drc) return drc;
     }
 
+    const bool dock_helper = a2x_dock_helper_26b123(gpath, g_nimg, g_img[0].file, g_img[0].flen);
+
     /* The guest libc++ is loaded after everything else: initializers run last-loaded first, and its locale and
        iostream state must exist before any other image's initializer touches a stream. libc++abi and libunwind stay native
        (the exception runtime, and layout-identical), which is why its re-exports are not guest definitions. */
@@ -5792,7 +5795,7 @@ int main(int argc, char **argv, char **envp) {
                 g_fstart_dropped, FSTARTS_MAX, (unsigned long)g_nfstart + g_fstart_dropped);
     if (trace) fprintf(stderr, "[host] %u guest function start(s)\n", g_nfstart);
 
-    { int frc = finish_images(0, text, trace); if (frc) return frc; }
+    { int frc = finish_images(0, text, trace, dock_helper); if (frc) return frc; }
     a2x_seal_code(0);
     /* After the program is mapped and its code pages have their second view: the drawing helper loads libraries
        and opens the graphics device, and their memory must not land in a range the steps above still claim. */
@@ -5843,6 +5846,11 @@ int main(int argc, char **argv, char **envp) {
     if (trace) fprintf(stderr, "[host] entry 0x%llx\n", (unsigned long long)(text + entryoff));
     stage(ST_GUEST, 0, 0, gpath);
     install_fault_handler();
+    /* Start only after guest setup and initializers, while AppKit still has
+       application registration and the XPC listener handshake ahead of it. */
+    if (dock_helper)
+        dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
+                         NULL, a2x_dock_prepare_peer);
     int r = __arm2x86_interp_run(text + entryoff, xs, vs);
     if (r) { fprintf(stderr, "[host] the program did not complete (reason %d above)\n", r); return 7; }
     if (trace) fprintf(stderr, "[host] main returned %ld\n", (long)xs[0]);

@@ -5160,12 +5160,19 @@ static NSData *nvmtl_address_shader_g0(const void *data, size_t len, uint32_t fl
 }
 static NSData *nvmtl_address_shader(const void *data, size_t len) {
     uint32_t info[4];
-    NSData *d = nvmtl_address_shader_g(data, len, 0, info);
+    // Render pipelines always use the safe module when a physical access
+    // relies on an alignment promise. align_guard::guard reports the same
+    // accesses in both modes and returns the original bytes if none need
+    // clamping. Request the final module once, without changing compute
+    // variants, the cache key format or the opt-out for the guard.
+    const int direct_safe = atomic_load_explicit(&nvmtl_dock_air_enabled, memory_order_relaxed) &&
+                            nvmtl_xlate_ready() && xlate_lower_ex && nvmtl_align_guard_on();
+    NSData *d = nvmtl_address_shader_g(data, len, direct_safe ? 1u : 0u, info);
     if (d && (info[0] || info[2])) {
         const unsigned long long k = atomic_fetch_add(&g_ag_render_safe, 1) + 1;
         if (!(k & (k - 1))) nvlog("align guard: %llu render module(s) built SAFE - %u access(es) rested on a promised %u-byte alignment (bindings %#x%s)",
                                   k, info[3], info[1], info[0], info[2] ? ", untraceable" : "");
-        d = nvmtl_address_shader_g(data, len, 1, NULL);
+        if (!direct_safe) d = nvmtl_address_shader_g(data, len, 1, NULL);
     }
     return d;
 }

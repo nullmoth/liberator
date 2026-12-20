@@ -64,7 +64,7 @@ static const char *lab_host(const char *ship) {
 }
 #endif
 
-#include "ent_key.h"
+#include "dock_route.h"
 /* Scan the whole file for the needle. memmem is in libSystem, and the guest is mapped read-only
  * and never executed here, so this cannot run guest code. Returns -1 when the file is unreadable,
  * which is reported rather than guessed around. */
@@ -79,15 +79,8 @@ static int guest_is_catalyst(const char *path) {
     close(fd);
     if (m == MAP_FAILED) return -1;
     int hit = memmem(m, len, NEEDLE, sizeof NEEDLE - 1) != 0;
-    /* A host copy signed with this program's own entitlements, when the installer made one: the kernel rebuilds a
-       host's whole entitlement list on every start, and the general host carries every program's. */
     own_host[0] = 0;
-    { const unsigned char *xml; size_t xl; char key[17];
-      if (!hit && a2x_ent_blob(m, len, &xml, &xl)) {
-          a2x_ent_key(xml, xl, key);
-          snprintf(own_host, sizeof own_host, HOST_DIR "/hosts/%s/a2xhost-mac", key);
-          if (access(own_host, X_OK) != 0) own_host[0] = 0;
-      } }
+    if (!hit) a2x_mac_host(own_host, path, m, len);
     munmap(m, len);
     return hit;
 }

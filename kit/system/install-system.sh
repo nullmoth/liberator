@@ -177,6 +177,25 @@ run mkdir -p "$(r /usr/libexec/a2x)"
 # so TCC sees the app, not the launcher (it carries com.apple.private.responsibility.set-arbitrary).
 for f in a2xhost-cat a2xpre.dylib a2xresp; do place 755 "$HERE/a2x/$f" "$(r "/usr/libexec/a2x/$f")"; done
 place 755 "$SIGNED" "$(r /usr/libexec/a2x/a2xhost-mac)"
+# Only this exact service has been tested without the union entitlements.
+# Sign the same interpreter from the kit. Never use the shared empty key.
+install_dock_host() {
+  local guest digest host dir
+  guest=$(r /System/Library/CoreServices/Dock.app/Contents/XPCServices/DockHelper.xpc/Contents/MacOS/DockHelper)
+  [ -f "$guest" ] || return 0
+  digest=$(/usr/bin/shasum -a 256 "$guest" 2>/dev/null | awk '{print $1}') || return 0
+  [ "$digest" = 0019044ee7fe41e21fca7971355fe15e6601a30e1c98e66670eff89fcba5242c ] || return 0
+  for dir in /usr/libexec/a2x/hosts /usr/libexec/a2x/hosts/DockHelper-26B123; do
+    [ ! -L "$(r "$dir")" ] || die "unexpected symbolic link at $dir"
+  done
+  host=$(mktemp "$NM_WORK/dock.XXXXXX") || die "cannot stage DockHelper host"
+  cp "$HERE/a2x/a2xhost-mac.unsigned" "$host" || die "copy DockHelper host"
+  /usr/bin/codesign -f -s - -i .a2xhost-mac "$host" || die "could not sign DockHelper host"
+  /usr/bin/codesign --verify --strict "$host" || die "DockHelper host does not verify"
+  add 755 "$host" /usr/libexec/a2x/hosts/DockHelper-26B123/a2xhost-mac
+  rm -f "$host"
+}
+install_dock_host
 # The exec hook starts /usr/libexec/a2x/a2xhost for every Apple silicon program. It is the interpreter itself: it runs
 # xpcproxy without a second exec, so a service keeps the identity launchd gave it, and starts every other program
 # through a2xhost-mac or a2xhost-cat.
