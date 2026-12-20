@@ -3612,7 +3612,8 @@ static uint32_t nvmtl_bl_hash(const void *p) { uint64_t x = (uint64_t)(uintptr_t
 static int nvmtl_bl_find_locked(const void *v) { uint32_t h = nvmtl_bl_hash(v); while (g_bl_key[h]) { if (g_bl_key[h] == v) return (int)h; h = (h + 1) & (NVMTL_BL_CAP - 1); } return -1; }
 uint32_t nvmtl_bl_slot(void *view)
 {
-    if (!view || !g_heapSet) return 0;
+    // Metal permits binding textures before a pipeline. On a miss, nvmtl_vk_bindless_put initializes the heap.
+    if (!view) return 0;
     pthread_mutex_lock(&g_bl_lock);
     if (!g_bl_key) { g_bl_key = (void **)calloc(NVMTL_BL_CAP, sizeof *g_bl_key); g_bl_val = (uint32_t *)calloc(NVMTL_BL_CAP, sizeof *g_bl_val);
         if (!g_bl_key || !g_bl_val) { free(g_bl_key); free(g_bl_val); g_bl_key = NULL; g_bl_val = NULL; pthread_mutex_unlock(&g_bl_lock); return 0; } }
