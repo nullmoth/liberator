@@ -150,18 +150,23 @@ __thread unsigned long a2x_native_lr;
    tail on. plain = 1 means the caller's layout already is one 8-byte place per argument. */
 /* 32 = the width of the hand-over's stack window (native_door.ll); chosen by us, one call met so far has 22 */
 #define A2X_STK_ARGS 32
-struct a2x_stk_layout { unsigned long lr; int plain, n; unsigned short offs[A2X_STK_ARGS]; unsigned char sizes[A2X_STK_ARGS]; unsigned tail; };
-#define A2X_STK_SITES 1024
-static struct a2x_stk_layout *a2x_stk_site[A2X_STK_SITES];
+struct a2x_stk_layout { int plain, n; unsigned short offs[A2X_STK_ARGS]; unsigned char sizes[A2X_STK_ARGS]; unsigned tail; };
+#define A2X_STK_BITS 13
+#define A2X_STK_SITES (1u << A2X_STK_BITS)
+struct a2x_stk_entry {
+    unsigned long lr;  /* 0 = unused, 1 = being filled, otherwise an aligned return address */
+    unsigned generation;
+    struct a2x_stk_layout layout;
+};
+static struct a2x_stk_entry a2x_stk_site[A2X_STK_SITES];
+extern unsigned a64_code_gen;
 
 /* Reads the stores to the stack that precede the call at lr - 4 and works out how the caller laid its stack
    arguments out. Walks back at most 128 instructions and stops at an earlier call, a return, a jump, or a change
    of the stack pointer, since offsets before any of those mean something else. */
-static struct a2x_stk_layout *a2x_stk_scan(unsigned long lr) {
-    struct a2x_stk_layout *L = calloc(1, sizeof *L);
-    if (!L) return 0;
-    L->lr = lr; L->plain = 1;
-    if (lr < 8 || (lr & 3) || lr - 4 < __arm_text_base || lr - __arm_text_base > __arm_text_size) return L;
+static struct a2x_stk_layout *a2x_stk_scan(unsigned long lr, struct a2x_stk_layout *L) {
+    memset(L, 0, sizeof *L);
+    L->plain = 1;
     uint32_t call; memcpy(&call, a2x_code_view(lr - 4), 4);
     if ((call & 0xfc000000u) != 0x94000000u && (call & 0xfffff000u) != 0xd63f0000u) return L;   /* not a call: leave as is */
     struct { int off, size; } st[64]; int ns = 0;
@@ -209,6 +214,27 @@ static struct a2x_stk_layout *a2x_stk_scan(unsigned long lr) {
     return L;
 }
 
+/* Both doors borrow immutable records. Never replace a published entry: other
+   threads and nested callbacks may still be reading it. Bound both storage and
+   probing. A busy or full cluster must not block re-entry or lose a packed ABI. */
+static const struct a2x_stk_layout *a2x_stk_lookup(unsigned long lr, struct a2x_stk_layout *scratch) {
+    if (lr < 8 || (lr & 3) || lr - 4 < __arm_text_base || lr - __arm_text_base > __arm_text_size) return 0;
+    unsigned gen = __atomic_load_n(&a64_code_gen, __ATOMIC_ACQUIRE);
+    unsigned h = (unsigned)(((lr >> 2) * 0x9E3779B97F4A7C15UL) >> (64 - A2X_STK_BITS));
+    for (unsigned i = 0; i < 8; i++) {
+        struct a2x_stk_entry *e = &a2x_stk_site[(h + i) & (A2X_STK_SITES - 1)];
+        unsigned long key = __atomic_load_n(&e->lr, __ATOMIC_ACQUIRE);
+        if (!key && __atomic_compare_exchange_n(&e->lr, &key, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            e->generation = gen;
+            a2x_stk_scan(lr, &e->layout);
+            __atomic_store_n(&e->lr, lr, __ATOMIC_RELEASE);
+            return &e->layout;
+        }
+        if (key == lr && e->generation == gen) return &e->layout;
+    }
+    return a2x_stk_scan(lr, scratch);
+}
+
 /* the callee's stack arguments: AAPCS64 puts the 9th argument onward on the arm stack, and SysV expects
       them on ours, so the door copies a bounded window across. 16 words covers every signature we have met;
       a function wanting more would read our frame, which is why the count is fixed and documented. */
@@ -216,12 +242,8 @@ void __arm2x86_stack_args_n(unsigned long asp, unsigned long *out, int W) {
     if (!asp) { memset(out, 0, (size_t)W * sizeof *out); return; }
     unsigned long lr = a2x_native_lr;
     if (lr) {
-        unsigned h = (unsigned)((lr >> 2) * 0x9E3779B97F4A7C15UL >> 54) & (A2X_STK_SITES - 1);
-        struct a2x_stk_layout *L = __atomic_load_n(&a2x_stk_site[h], __ATOMIC_ACQUIRE);
-        if (!L || L->lr != lr) {
-            L = a2x_stk_scan(lr);                      /* an earlier record for another call site in this slot is left to leak: it may be in use */
-            if (L) __atomic_store_n(&a2x_stk_site[h], L, __ATOMIC_RELEASE);
-        }
+        struct a2x_stk_layout scratch;
+        const struct a2x_stk_layout *L = a2x_stk_lookup(lr, &scratch);
         if (L && !L->plain) {
             int n = 0;
             for (; n < L->n && n < W; n++) {
@@ -241,12 +263,8 @@ void __arm2x86_stack_args(unsigned long asp, unsigned long *out) { __arm2x86_sta
    0 (out untouched) when its layout already is one 8-byte place per argument or is not known. */
 int a2x_stk_relay(unsigned long lr, unsigned long asp, unsigned long *out, int W) {
     if (!asp || !lr) return 0;
-    unsigned h = (unsigned)((lr >> 2) * 0x9E3779B97F4A7C15UL >> 54) & (A2X_STK_SITES - 1);
-    struct a2x_stk_layout *L = __atomic_load_n(&a2x_stk_site[h], __ATOMIC_ACQUIRE);
-    if (!L || L->lr != lr) {
-        L = a2x_stk_scan(lr);
-        if (L) __atomic_store_n(&a2x_stk_site[h], L, __ATOMIC_RELEASE);
-    }
+    struct a2x_stk_layout scratch;
+    const struct a2x_stk_layout *L = a2x_stk_lookup(lr, &scratch);
     if (!L || L->plain) return 0;
     int n = 0;
     for (; n < L->n && n < W; n++) {
