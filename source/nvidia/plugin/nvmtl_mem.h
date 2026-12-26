@@ -1,4 +1,4 @@
-/* nvmtl_mem.h - every VkDeviceMemory this process allocates, with its base GPU address, for a fault report.
+/* nvmtl_mem.h - live and recent VkDeviceMemory allocations, with its base GPU address, for a fault report.
 
    NVK maps a device memory once: a buffer bound at offset 0 answers the memory's base address, and an image bound at
    offset O lives at base + O. So a fault address resolves to a memory (which kind of allocation, how large, created
@@ -17,11 +17,33 @@ typedef struct { const void *img, *mem; uint64_t off; } nvmtl_mb_entry;
 enum { NVMTL_MB_N = 4096 };
 typedef struct { nvmtl_mb_entry e[NVMTL_MB_N]; uint32_t n; } nvmtl_mb_state;   /* the last image binds: image -> memory + offset */
 
+/* These fault-report tables live for the lifetime of the device. At a capacity
+   boundary keep all live resources and the last 2048 creations, in order. Only
+   compact when this buys at least a quarter of the table, so the linear work
+   is amortized. The caller holds the same lock as for realloc. */
+enum { NVMTL_HISTORY_RECENT = 2048 };
+static inline void nvmtl_mm_compact(nvmtl_mm_state *s)
+{
+    if (s->n < 2 * NVMTL_HISTORY_RECENT) return;
+    uint32_t end = s->n - NVMTL_HISTORY_RECENT, dead = 0;
+    for (uint32_t i = 0; i < end; i++) dead += s->e[i].died != 0;
+    if (dead < s->n / 4) return;
+    uint32_t n = 0;
+    s->unbased = 0;
+    for (uint32_t i = 0; i < s->n; i++) {
+        if (i < end && s->e[i].died) continue;
+        if (!s->e[i].base) s->unbased++;
+        s->e[n++] = s->e[i];
+    }
+    s->n = n;
+}
+
 /* "ALIVE" or "DIED at seq N" */
 static inline const char *nvmtl_mm_liveness(uint64_t died, char *buf, size_t cap) { if (died) snprintf(buf, cap, "DIED at seq %llu", (unsigned long long)died); else snprintf(buf, cap, "ALIVE"); return buf; }
 static inline uint32_t nvmtl_mm_add(nvmtl_mm_state *s, const void *mem, uint64_t base, uint64_t size, uint32_t type, const char *kind, uint64_t seq)
 {
     if (!mem) return 0;
+    if (s->n == s->cap) nvmtl_mm_compact(s);
     if (s->n == s->cap) { const uint32_t cap = s->cap ? s->cap * 2 : 1024; nvmtl_mm_entry *e = (nvmtl_mm_entry *)realloc(s->e, (size_t)cap * sizeof *e); if (!e) return 0; s->e = e; s->cap = cap; }
     nvmtl_mm_entry *e = &s->e[s->n++];
     e->mem = mem; e->base = base; e->size = size; e->type = type; e->seq = seq; e->died = 0; snprintf(e->kind, sizeof e->kind, "%s", kind ? kind : "?");
@@ -49,7 +71,7 @@ static inline const nvmtl_mm_entry *nvmtl_mm_at(const nvmtl_mm_state *s, uint64_
 static inline void nvmtl_mm_describe(const nvmtl_mm_state *s, uint64_t addr, char *line, size_t cap)
 {
     const nvmtl_mm_entry *e = nvmtl_mm_at(s, addr);
-    if (!e) { snprintf(line, cap, "0x%llx is in no memory this process ever mapped (%u memories, %llu without a base address)", (unsigned long long)addr, s->n, (unsigned long long)s->unbased); return; }
+    if (!e) { snprintf(line, cap, "0x%llx is in no retained memory record (%u memories, %llu without a base address)", (unsigned long long)addr, s->n, (unsigned long long)s->unbased); return; }
     char lv[40]; nvmtl_mm_liveness(e->died, lv, sizeof lv);
     snprintf(line, cap, "0x%llx = %s memory %p (base 0x%llx, size %llu, created seq %llu, %s) + offset %llu", (unsigned long long)addr, e->kind, e->mem,
              (unsigned long long)e->base, (unsigned long long)e->size, (unsigned long long)e->seq, lv, (unsigned long long)(addr - e->base));

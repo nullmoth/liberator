@@ -39,7 +39,7 @@ int main(void)
     { char ml[300]; nvmtl_mm_describe(&mm, 0x2ef822000ull, ml, sizeof ml);
       ARM("an address inside a live memory resolves to it with the offset", strstr(ml, "0x2ef822000 = nvmtl_vk_heap_create_body memory 0xaa (base 0x2ef000000, size 67108864, created seq 90, ALIVE) + offset 8527872") != NULL);
       nvmtl_mm_describe(&mm, 0x1ull, ml, sizeof ml);
-      ARM("an address in no memory says so (negative control)", strstr(ml, "is in no memory this process ever mapped (1 memories, 0 without a base address)") != NULL);
+      ARM("an address in no memory says so (negative control)", strstr(ml, "is in no retained memory record (1 memories, 0 without a base address)") != NULL);
       nvmtl_mm_died(&mm, memA, 777); nvmtl_mm_describe(&mm, 0x2ef822000ull, ml, sizeof ml);
       ARM("after the memory is freed the same address resolves to it as DIED", strstr(ml, "DIED at seq 777) + offset 8527872") != NULL && mm.live == 0);
       nvmtl_mm_add(&mm, memA, 0x300000000ull, 4096, 1, "reuse", 800);

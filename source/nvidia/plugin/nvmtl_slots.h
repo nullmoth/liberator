@@ -24,7 +24,7 @@ typedef struct { nvmtl_sl_slot *s; uint32_t n; uint64_t writes, allocs, drops; }
 
 typedef struct { const void *img, *mem, *view; uint64_t off, size, seq, died, parked, avail; uint32_t w, h, fmt, storage, placed, pooled, layers, mips, flags, usage, samples, chain; } nvmtl_im_entry;
 /* parked: in a heap/buffer park since this seq, 0 when in use; size: the memory the image needs (its requirement); avail: the memory it was given from its bind offset (0 = unknown) */
-/* heads/chain: a hash index over the append-only history - heads[bucket] is 1 + the newest entry of that bucket, each
+/* heads/chain: a hash index over the retained history - heads[bucket] is 1 + the newest entry of that bucket, each
    entry's chain is 1 + the next older one. Without it every image death, park and reuse scanned the WHOLE history under
    g_sl_lock: Cyberpunk creates and frees textures every frame, the history only grows, and on 11-07 ~28% of the game's
    main-thread samples sat in that scan inside -[NVMTLTexture dealloc] (the 100-135 ms hitches). */
@@ -39,7 +39,7 @@ static inline uint32_t nvmtl_im_bucket(const void *img)
 typedef struct { const void *view, *img; uint32_t type, base_layer, layers, base_mip, mips; uint32_t s_idx, t_idx; uint64_t s_addr, t_addr, seq, died; uint32_t live_next; } nvmtl_vw_entry;
 /* type: VkImageViewType + 1 (0 = not recorded); s_/t_: the sampled and storage descriptor indices and the header addresses the view carried (0 = not read); seq/died: created / destroyed */
 enum { NVMTL_VW_LIVE_BUCKETS = 4096 };
-/* The history remains append-only. Only live records participate in the hot-path index.
+/* Only live records participate in the hot-path index.
    Indices, rather than pointers, survive growth of the history allocation. Callers retain
    the existing state lock for both the records and the index. */
 typedef struct { nvmtl_vw_entry *e; uint32_t n, cap, indexed_n, live_heads[NVMTL_VW_LIVE_BUCKETS]; } nvmtl_vw_state;
@@ -87,12 +87,49 @@ static inline void nvmtl_sl_drop(nvmtl_sl_state *s, uint32_t slot, uint64_t seq)
     s->s[slot].state = 2; s->s[slot].drop_seq = seq; s->drops++;
 }
 
+/* Rebuild both indices after moving records. Image IDs are only used to
+   set parameters immediately after insertion, before releasing g_sl_lock. */
+static inline void nvmtl_im_compact(nvmtl_im_state *s)
+{
+    if (s->n < 2 * NVMTL_HISTORY_RECENT) return;
+    uint32_t end = s->n - NVMTL_HISTORY_RECENT, dead = 0;
+    for (uint32_t i = 0; i < end; i++) dead += s->e[i].died != 0;
+    if (dead < s->n / 4) return;
+    memset(s->heads, 0, sizeof s->heads);
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < s->n; i++) {
+        if (i < end && s->e[i].died) continue;
+        uint32_t b = nvmtl_im_bucket(s->e[i].img);
+        s->e[n] = s->e[i];
+        s->e[n].chain = s->heads[b];
+        s->heads[b] = ++n;
+    }
+    s->n = n;
+}
+static inline void nvmtl_vw_compact(nvmtl_vw_state *s)
+{
+    if (s->n < 2 * NVMTL_HISTORY_RECENT) return;
+    uint32_t end = s->n - NVMTL_HISTORY_RECENT, dead = 0;
+    for (uint32_t i = 0; i < end; i++) dead += s->e[i].died != 0;
+    if (dead < s->n / 4) return;
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < s->n; i++) {
+        if (i < end && s->e[i].died) continue;
+        s->e[n++] = s->e[i];
+    }
+    s->n = n;
+    s->indexed_n = 0;
+    nvmtl_vw_live_sync(s);
+}
+
 static inline uint32_t nvmtl_im_add(nvmtl_im_state *s, const void *img, const void *mem, uint64_t off, uint64_t size, const void *view,
                                     uint32_t w, uint32_t h, uint32_t fmt, uint32_t storage, uint32_t placed, uint32_t pooled, uint64_t seq)
 {
     if (!img) return 0;
+    if (s->n == s->cap) nvmtl_im_compact(s);
     if (s->n == s->cap) { const uint32_t cap = s->cap ? s->cap * 2 : 4096; nvmtl_im_entry *e = (nvmtl_im_entry *)realloc(s->e, (size_t)cap * sizeof *e); if (!e) return 0; s->e = e; s->cap = cap; }
     nvmtl_im_entry *e = &s->e[s->n++];
+    memset(e, 0, sizeof *e);
     e->img = img; e->mem = mem; e->off = off; e->size = size; e->view = view; e->w = w; e->h = h; e->fmt = fmt; e->storage = storage; e->placed = placed; e->pooled = pooled; e->seq = seq; e->died = 0; e->parked = 0;
     { const uint32_t b = nvmtl_im_bucket(img); e->chain = s->heads[b]; s->heads[b] = s->n; }   /* s->n is already 1 + this entry */
     s->live++;
@@ -116,6 +153,7 @@ static inline void nvmtl_im_recycled(nvmtl_im_state *s, const void *img) { nvmtl
 static inline void nvmtl_vw_add_ex(nvmtl_vw_state *s, const void *view, const void *img, uint32_t type1, uint32_t base_layer, uint32_t layers, uint32_t base_mip, uint32_t mips)
 {
     if (!view || !img) return;
+    if (s->n == s->cap) nvmtl_vw_compact(s);
     if (s->n == s->cap) { const uint32_t cap = s->cap ? s->cap * 2 : 4096; nvmtl_vw_entry *e = (nvmtl_vw_entry *)realloc(s->e, (size_t)cap * sizeof *e); if (!e) return; s->e = e; s->cap = cap; }
     nvmtl_vw_live_sync(s);
     nvmtl_vw_entry *e = &s->e[s->n++]; e->view = view; e->img = img; e->type = type1; e->base_layer = base_layer; e->layers = layers; e->base_mip = base_mip; e->mips = mips;
@@ -156,7 +194,7 @@ static inline uint32_t nvmtl_vw_dump(const nvmtl_vw_state *s, FILE *f)
                 e->t_idx, (unsigned long long)e->t_addr, e->type ? e->type - 1 : 0, e->base_layer, e->layers, e->base_mip, e->mips, (unsigned long long)e->seq, (unsigned long long)e->died); }
     return s->n;
 }
-/* Every view that ever held descriptor index idx (either role), oldest first: the index's history. Emits one line per
+/* Every retained view that held descriptor index idx (either role), oldest first: the index's history. Emits one line per
    holder and a verdict; returns how many holders. */
 static inline unsigned nvmtl_vw_index_history(const nvmtl_vw_state *vw, const nvmtl_im_state *im, uint32_t idx, const void *now_view, nvmtl_sl_emit emit, void *ctx)
 {
