@@ -44,6 +44,33 @@ The auxiliary-collection loader runs under the kit's own names: job `com.nullmot
 `/usr/libexec/auxkcload`); an install removes those two files when, and only when, their content is the kit's own.
 `auxkcload-job.sh` holds the shared logic.
 
+## System Settings icons on the RTX 3080 and RTX 4070
+
+On build 26B123 the CPU fallback can draw a coloured tile without its symbol. The installer lets
+`iconservicesagent` use Metal when the only NVIDIA GPU is an RTX 3080 (`10de:2206`) or RTX 4070
+(`10de:2786`). The matching audio function (`1aef` or `22bc`, respectively) is optional. Both cards
+require the same stock rules and NVMTL and NVK checksums. The installer verifies the package,
+then removes the exclusion from the installed copy of `nvmtl-allow.txt`. It preserves custom
+rules and linked files on these configurations.
+
+IconServices can still return an old tile after the new policy takes effect. Once the icon agent
+is using Metal, run the following from the repository root as the logged-in user.
+
+    clang -fobjc-arc -framework Foundation -framework CoreGraphics tests/native/settings_icons.m -o settings_icons
+    ./settings_icons
+
+The test requests 24 pt and 32 pt images at both 1x and 2x regardless of the current display.
+Privacy & Security uses some of the same symbols as the sidebar under its own type identifiers.
+For example, Network and Local Network have independent entries. A zero foreground count means
+the white symbol is missing. A negative count indicates an invalid image or a failed lookup.
+
+For zero counts, `./settings_icons --refresh-blank` asks IconServices to render only the affected
+identifiers, sizes and scales again. Recheck with `./settings_icons` in a new process. No cache
+removal is needed. Reopen System Settings on the affected display before checking Files and
+Folders, Local Network, Bluetooth and FileVault in Privacy & Security, and Firewall in Network.
+Moving an open window between displays can reuse an image from the previous scale. Also check
+Safari, Maps and FaceTime in the Dock for transparent layered icons.
+
 ## Local AI (opt-in)
 
 `--local-ai` also stages Local AI: **[Hackintosh-cuda](https://github.com/GeekAudio/Hackintosh-cuda) by

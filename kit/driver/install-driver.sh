@@ -201,7 +201,8 @@ KITBUILD=$(sed -n 's/^BuildVersion:[[:space:]]*//p' "$PKG/BUILT-ON.txt" 2>/dev/n
 
 TMPM=$(mktemp /tmp/gg-driver-man.XXXXXX) && LLIST=$(mktemp /tmp/gg-driver-leg.XXXXXX) && MANP=$(mktemp /tmp/gg-driver-mp.XXXXXX) \
   || die "no temporary file"
-LIST=""; trap 'rm -f "$TMPM" "$LLIST" "$MANP" ${LIST:+"$LIST"}' EXIT
+LIST=""; ICON_LIST=""
+trap 'rm -f "$TMPM" "$LLIST" "$MANP" ${LIST:+"$LIST"} ${ICON_LIST:+"$ICON_LIST"}' EXIT
 WMAN=$MAN   # the manifest this run works from: MANIFEST, or MANIFEST with the Maxwell/Pascal collection in place of the standard one
 walk() { local fn=$1 src=${2:-$WMAN} line kind rest a b path
   while IFS= read -r line || [ -n "$line" ]; do
@@ -274,8 +275,9 @@ echo "== 0. which kernel collection: standard, or the experimental Maxwell/Pasca
 LOPT=0; [ -f "$LMARK" ] && LOPT=1
 [ "${GG_LEGACY_NVIDIA:-}" = 1 ] && LOPT=1
 case "$LEGREQ" in 1) LOPT=1;; 0) LOPT=0;; esac
-# shellcheck disable=SC2046 # one device id per word
-PICK=$(legacynv_pick "$LOPT" $(legacynv_ids))
+NV_IDS=$(legacynv_ids)
+# shellcheck disable=SC2086 # one device id per word
+PICK=$(legacynv_pick "$LOPT" $NV_IDS)
 # Asked for, but the package has no collection (it is made from macOS 26 by Golden Gate; macOS 27 cannot link one):
 # the standard collection, never a machine without a display driver.
 if [ "$PICK" = legacy ] && { [ ! -f "$LMAN" ] || [ ! -d "$LFILES" ]; }; then
@@ -342,6 +344,25 @@ if [ -f "$NVRM" ]; then
 else fwnote="no NVRM beside this package to compare with"; fi
 echo "  firmware: ${FWDIR##*/} ($fwnote)"
 echo "  ok: $nfile files, $nlink links$([ "$left" = 0 ] || echo "; $left files in the folder are never installed (NVIDIAShared.bundle, air-opt, hidden work folders, caches)")"
+
+# On 26B123 the CPU renderer leaves only the coloured tiles in System Settings. The old
+# exclusion protected layered app icons on other drivers. Match one NVIDIA GPU and
+# optionally its own audio function, in either PCI enumeration order.
+case "$(printf '%s\n' "$NV_IDS" | paste -sd, -)" in
+  2206|2206,1AEF|1AEF,2206) ICON_GPU="RTX 3080";;
+  2786|2786,22BC|22BC,2786) ICON_GPU="RTX 4070";;
+  *) ICON_GPU="";;
+esac
+NVMTL_ALLOW=/Library/GPUBundles/nvmtl-allow.txt
+ICON_MD=5c26c97a688b7b1f04dec067f1d06fe3
+if [ "$BUILD" = 26B123 ] && [ "$PICK" != legacy ] && [ -n "$ICON_GPU" ] \
+    && grep -Fxq "F 644 1de7e3b4f0205d2fc29dc76cf923d724 $NVMTL_ALLOW" "$WMAN" \
+    && grep -Fxq 'F 755 2495059cf4f9bae5139e0706b1ee7fab /Library/GPUBundles/NVMTLDriver.bundle/Contents/MacOS/NVMTLDriver' "$WMAN" \
+    && grep -Fxq 'F 755 908504968c9757d82340911ce5d63fda /Library/GPUBundles/nvmtl/libvulkan_nouveau.dylib' "$WMAN"; then
+  ICON_LIST=$(mktemp /tmp/gg-driver-icons.XXXXXX) || die "no temporary file"
+  sed '/^# the icon agent draws on the CPU:/d; /^-iconservicesagent$/d' "$FILES$NVMTL_ALLOW" > "$ICON_LIST" \
+    && [ "$(sum "$ICON_LIST")" = "$ICON_MD" ] || die "unexpected NVMTL rules after enabling Metal for iconservicesagent"
+fi
 
 SYSMNT=${SYS:-/}
 if mount | grep -F " on $SYSMNT (" | grep -q 'read-only'; then
@@ -443,17 +464,29 @@ KCCLASH=$({ for k in "$FILES"/Library/Extensions/*.kext; do [ -d "$k" ] && print
              printf '%s\n' "$KCOTHERS"; } | kc_clash_gate) \
   || die "two extensions define the same class, and the kernel would refuse the collection at start: $KCCLASH"
 echo "== 2. the driver's files"
-want=0; have=0; made=0; nsys=0; ndata=0
+want=0; have=0; made=0; nsys=0; ndata=0; icon_change=0
 # MEASURED on macOS 27.2: neither `cp -X` nor `ditto --noextattr --norsrc` drops com.apple.quarantine - the copy
 # carries it (macOS applies it to the destination; only com.apple.provenance is left when it is removed). launchd
 # refuses a job file that has it with error 155, and a kit unpacked from a downloaded archive has it on everything: a
 # laptop reported every one of the kit's jobs refused that way, so the collection loader never ran and macOS 27 started
 # with no driver at all. Removing the attribute is the only thing that works; do not "simplify" this back to cp -X.
 unquarantine() { /usr/bin/xattr -d com.apple.quarantine "$1" 2>/dev/null; return 0; }
-put() { local kind=$1 a=$2 md=$3 path=$4 d src; d=$(r "$4"); src=$(srcof "$4")
+put() { local kind=$1 a=$2 md=$3 path=$4 d src current; d=$(r "$4"); src=$(srcof "$4")
   # the loader and its job are placed in step 2b (the kit's own names, re-signed with its entitlement), never by this loop:
   # a copy placed here and then re-signed would no longer match its MANIFEST checksum
   case "$path" in "$AUX_OLD_BIN_PATH"|"$AUX_OLD_JOB_PATH"|"$AUX_BIN_PATH"|"$AUX_JOB_PATH") return 0;; esac
+  if [ "$path" = "$NVMTL_ALLOW" ] && [ -n "$ICON_LIST" ]; then
+    if [ -L "$d" ]; then say "  kept NVMTL rules linked at $d"; return 0; fi
+    if [ -f "$d" ]; then
+      current=$(sum "$d") || die "could not read the NVMTL rules in $d"
+      if [ "$current" != "$md" ] && [ "$current" != "$ICON_MD" ]; then
+        say "  kept custom NVMTL rules in $d"
+        return 0
+      fi
+    fi
+    src=$ICON_LIST; md=$ICON_MD
+    say "  NVMTL: allow Metal for iconservicesagent on the $ICON_GPU"
+  fi
   want=$((want+1))
   [ -d "$d" ] && [ ! -L "$d" ] && die "$path is a folder on the macOS being set up; nothing was placed there"
   case "$kind" in
@@ -462,6 +495,7 @@ put() { local kind=$1 a=$2 md=$3 path=$4 d src; d=$(r "$4"); src=$(srcof "$4")
     E) if [ -e "$d" ]; then have=$((have+1)); return 0; fi;;
   esac
   made=$((made+1)); case "$path" in /Library/*) ndata=$((ndata+1));; *) nsys=$((nsys+1));; esac
+  if [ "$src" = "$ICON_LIST" ]; then icon_change=1; fi
   if [ "$path" = "$AUXKC" ] && [ -z "$SYS" ] && [ -f "$d" ]; then
     bk=${TARGET_BOOTID:-$(booted_kcid)}
     if [ -n "$bk" ] && [ "$(kc_bootid "$d")" = "$bk" ] && [ "$(kc_bootid "$src")" != "$bk" ]; then
@@ -550,8 +584,8 @@ done
 
 echo "== 3b. saved icon images"
 # Icons drawn by an earlier driver stay in two caches and keep showing after an update (seen with Safari, Maps and
-# FaceTime in the Dock). The system rebuilds both on demand, so they are removed whenever driver files were placed.
-if [ "$MODE" = "--apply" ] && [ "$made" -gt 0 ]; then
+# FaceTime in the Dock). Changing just the icon agent's Metal policy needs no global cache removal.
+if [ "$MODE" = "--apply" ] && [ "$made" -gt "$icon_change" ]; then
   rm -rf "$DATA/Library/Caches/com.apple.iconservices.store"
   find "$DATA/private/var/folders" -maxdepth 4 -name com.apple.dock.iconcache -type f -delete 2>/dev/null
   say "  removed the saved icon images (rebuilt at the next start)"
