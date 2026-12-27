@@ -133,6 +133,46 @@ static int classify(const char *f, unsigned char *cls, int max, int cu) {
     return n;
 }
 
+/* scanf conversions take destination pointers, including %f. Suppressed conversions and %% take no argument.
+   Reported by Raijin451 in #94 after Chess's engine overwrote its FILE while reading sjeng.rc. */
+static int classify_scan(const char *f, unsigned char *cls, int max) {
+    int n = 0;
+    while (*f && n < max) {
+        if (*f++ != '%') continue;
+        if (*f == '%') { f++; continue; }
+        int pos = 0, suppressed = 0;
+        const char *digits = f;
+        while (*f >= '0' && *f <= '9') {
+            if (pos <= max) pos = pos * 10 + (*f - '0');
+            f++;
+        }
+        if (*f == '$' && f != digits) f++;
+        else { f = digits; pos = 0; }
+        if (*f == '*') { suppressed = 1; f++; }
+        while (*f && strchr("0123456789'hlLqjztm", *f)) f++;
+        if (*f == '[') {
+            f++;
+            if (*f == '^') f++;
+            if (*f == ']') f++;
+            while (*f && *f != ']') f++;
+        }
+        if (!*f) break;
+        f++;
+        if (!suppressed) {
+            int count = pos ? pos : n + 1;
+            if (count > max) count = max;
+            while (n < count) cls[n++] = 0;
+        }
+    }
+    return n;
+}
+
+static int vfmt_is_scan(const char *name) {
+    for (int k = 0; VFMTG[k].name; k++)
+        if (!strcmp(VFMTG[k].name, name)) return VFMTG[k].scan;
+    return 0;
+}
+
 /* Returns 1 when the call was re-marshalled. xs/vs are the register arrays the native door will pass. */
 /* WHICH OF THE FAMILY TAKE AN OBJECT AS THE FORMAT. Kept as a list rather than a flag column so
       the table above stays readable as "name -> which argument is the format". */
@@ -912,7 +952,7 @@ int a64_variadic_fixup(const char *name, const a64 *s, unsigned long *xs, unsign
     }
 
     unsigned char cls[32];
-    int n = classify(fmt, cls, 32, vfmt_coreutils(name));
+    int n = vfmt_is_scan(name) ? classify_scan(fmt, cls, 32) : classify(fmt, cls, 32, vfmt_coreutils(name));
     if (!n) return 1;                            /* a format with no conversions needs no arguments */
 
     /* THE FIXED ARGUMENTS STAY WHERE THEY ARE and the variadic ones come off the arm stack in order.
