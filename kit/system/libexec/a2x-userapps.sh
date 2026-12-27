@@ -92,12 +92,38 @@ one() { local app=$1 f=$2 own=$3 keep=$4 strict=${5:-} host ident id new old b t
   else failed=$((failed+1)); log "FAILED to replace $f (refused: a link or another owner on its path)"; fi
   rm -f "$tmp"
 }
+# A native Intel slice belongs to the app unless it is one of our routed hosts.
+native_half() { local id
+  /usr/bin/file -b "$1" 2>/dev/null | /usr/bin/grep -q 'x86_64' || return 1
+  id=$(/usr/bin/codesign -dv -a x86_64 "$1" 2>&1 | sed -n 's/^Identifier=//p')
+  case "$id" in .a2xhost-mac|.a2xhost-cat) return 1;; esac
+  return 0; }
+# A native nested bundle also seals its own children. Keep those children intact.
+native_parent() { local outer=$1 child=$2 own=$3 strict=$4 p=${2%/*} x
+  while [ "$p" != "$outer" ] && [ -n "$p" ]; do
+    case "$p" in
+      *.app)
+        chain_ok "$outer" "$p" "$own" "$strict" || return 0
+        x=$(exe_of "$p" "$own" "$strict") &&
+          chain_ok "$outer" "$p/Contents/MacOS/$x" "$own" "$strict" &&
+          [ -f "$p/Contents/MacOS/$x" ] &&
+          native_half "$p/Contents/MacOS/$x" && return 0 ;;
+    esac
+    p=${p%/*}
+  done
+  return 1; }
 # app <app> <owner> <keep folder> [strict]: the app's main program and those of the apps inside it (at most 64).
 app() { local a=$1 own=$2 keep=$3 strict=${4:-} x n=0 h
   chain_ok "$a" "$a" "$own" "$strict" || return 0
-  x=$(exe_of "$a" "$own" "$strict") && [ -f "$a/Contents/MacOS/$x" ] && one "$a" "$a/Contents/MacOS/$x" "$own" "$keep" "$strict"
+  # Changing any nested helper would invalidate the native bundle's signature.
+  if x=$(exe_of "$a" "$own" "$strict") && [ -f "$a/Contents/MacOS/$x" ]; then
+    chain_ok "$a" "$a/Contents/MacOS/$x" "$own" "$strict" || return 0
+    native_half "$a/Contents/MacOS/$x" && return 0
+    one "$a" "$a/Contents/MacOS/$x" "$own" "$keep" "$strict"
+  fi
   while IFS= read -r h; do n=$((n+1)); [ $n -gt 64 ] && break
     chain_ok "$a" "$h" "$own" "$strict" || continue
+    native_parent "$a" "$h" "$own" "$strict" && continue
     x=$(exe_of "$h" "$own" "$strict") && [ -f "$h/Contents/MacOS/$x" ] && one "$a" "$h/Contents/MacOS/$x" "$own" "$keep" "$strict" </dev/null
   done < <(find "$a/Contents" -maxdepth 4 -name '*.app' -type d 2>/dev/null)
 }
