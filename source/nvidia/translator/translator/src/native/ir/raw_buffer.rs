@@ -578,7 +578,7 @@ impl LlModule {
     }
 
     pub(in crate::native) fn propagate_data_buffer_params(&mut self) {
-        let call_edges = self.param_call_edges();
+        let call_edges = self.param_call_edges_with_casts(true);
         Self::propagate_param_fact(&call_edges, &mut self.metadata_data_buffer_params);
     }
 
@@ -660,11 +660,28 @@ impl LlModule {
     }
 
     pub(in crate::native) fn param_call_edges(&self) -> Vec<ParamCallEdge> {
+        self.param_call_edges_with_casts(false)
+    }
+
+    fn param_call_edges_with_casts(&self, follow_generic_casts: bool) -> Vec<ParamCallEdge> {
         let funcs: HashMap<String, &LlFunction> =
             self.functions.iter().map(|f| (f.name.clone(), f)).collect();
         let mut seen = HashSet::default();
         let mut edges = Vec::new();
         for f in &self.functions {
+            // MSL 4.1 array_ref tables pass through a generic cast before a helper call.
+            // After address-space normalization both ends are ptr. The helper still
+            // needs the table's device address, even when its parameter is inlined.
+            let mut aliases = HashMap::default();
+            if follow_generic_casts && f.params.iter().any(|(_, ty)| *ty == LlType::Ptr(0)) {
+                for inst in f.carrier_insts() {
+                    if let (Some(result), Some((src, "ptr"))) = (&inst.result, inst.bitcast()) {
+                        if let (LlType::Ptr(0), LlValue::Local(base)) = (src.ty, src.value) {
+                            aliases.insert(result.as_str(), base);
+                        }
+                    }
+                }
+            }
             let caller_params = f
                 .params
                 .iter()
@@ -681,6 +698,13 @@ impl LlModule {
                     let LlValue::Local(caller_param) = &arg.value else {
                         continue;
                     };
+                    let mut caller_param = caller_param;
+                    for _ in 0..aliases.len() {
+                        let Some(base) = aliases.get(caller_param.as_str()) else {
+                            break;
+                        };
+                        caller_param = base;
+                    }
                     if !caller_params.contains(caller_param.as_str()) {
                         continue;
                     }

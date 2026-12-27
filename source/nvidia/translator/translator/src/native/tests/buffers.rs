@@ -503,6 +503,52 @@ entry:
 !2 = !{!3}
 !3 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, ptr addrspace(2) @next_buffer, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_name", !"array_ref<void>", !"air.arg_name", !"buffers"}
 "#;
+    check_helper_table_store(ll);
+}
+
+#[test]
+fn native_generic_buffer_array_cast_preserves_the_table_in_a_helper() {
+    // The wrapper normalizes MSL 4.1 generic pointers to plain ptr before translation.
+    let ll = r#"
+target triple = "spirv-unknown-vulkan1.2"
+%ArrayRef = type { ptr, i64 }
+%State = type { %ArrayRef }
+@next_buffer = internal addrspace(2) global i32 5
+
+define void @k(ptr %buffers) {
+entry:
+  %t = addrspacecast ptr %buffers to ptr
+  call void @tmpl(ptr %t)
+  ret void
+}
+
+define internal void @tmpl(ptr %tab) {
+entry:
+  %state = alloca %State, align 8
+  %f = getelementptr inbounds %State, ptr %state, i64 0, i32 0, i32 0
+  store ptr %tab, ptr %f, align 8
+  %loaded = load ptr, ptr %f, align 8
+  %slot = getelementptr inbounds ptr addrspace(1), ptr %loaded, i64 4
+  %dst = load ptr addrspace(1), ptr %slot, align 8
+  store float 1.0, ptr addrspace(1) %dst, align 4
+  ret void
+}
+
+!air.kernel = !{!0}
+!0 = !{ptr @k, !1, !2}
+!1 = !{}
+!2 = !{!3}
+!3 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, ptr addrspace(2) @next_buffer, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_name", !"array_ref<void>", !"air.arg_name", !"buffers"}
+"#;
+    check_helper_table_store(ll);
+    check_helper_table_store(&ll.replace("addrspacecast", "bitcast"));
+    check_helper_table_store(&ll.replace(
+        "  call void @tmpl(ptr %t)",
+        "  %u = bitcast ptr %t to ptr\n  call void @tmpl(ptr %u)",
+    ));
+}
+
+fn check_helper_table_store(ll: &str) {
     let spv = crate::translate_native_no_retry_constructed_with_options(
         ll,
         Stage::Kernel,
