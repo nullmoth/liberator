@@ -2075,7 +2075,7 @@ static void imp_handler(ffi_cif *cif, void *ret, void **args, void *ud) {
 #define A2X_BV_ARGS 12
 enum { A2X_BV_INT, A2X_BV_D, A2X_BV_F, A2X_BV_HFAMEM, A2X_BV_HFAREG, A2X_BV_IND, A2X_BV_GPW };
 struct a2x_bv_arg { unsigned char k, n, isd; unsigned short size; };
-struct a2x_bv_e { unsigned long imp; unsigned char n; struct a2x_bv_arg a[A2X_BV_ARGS]; };
+struct a2x_bv_e { unsigned long imp; unsigned char n, stack_int; struct a2x_bv_arg a[A2X_BV_ARGS]; };
 static struct a2x_bv_e a2x_bv_tab[A2X_BV_N];
 static unsigned a2x_bv_n;
 /* leaves of a struct's text: *nd doubles, *nf floats, *nw 8-byte integer or pointer words. 0 = something else is in it. */
@@ -2102,7 +2102,7 @@ static void a2x_bv_put(unsigned long imp, const char *ty) {
     const char *t = skip_type(ty);
     if (!t) return;
     struct a2x_bv_e e; memset(&e, 0, sizeof e); e.imp = imp;
-    int idx = 0, gi = 2, fi = 0, mem = 0;
+    int idx = 0, gi = 2, fi = 0, mem = 0, packed = 0, words = 0;
     for (;;) {
         while (*t >= '0' && *t <= '9') t++;
         if (*t == '-') { t++; while (*t >= '0' && *t <= '9') t++; }
@@ -2127,16 +2127,28 @@ static void a2x_bv_put(unsigned long imp, const char *ty) {
                 mem = 1;
                 if (fp >= 1 && fp <= 4) { a->k = A2X_BV_HFAMEM; fi += fp; }
                 else { a->k = A2X_BV_IND; gi++; }
-            } else if (fp) { a->k = A2X_BV_HFAREG; fi += fp; }
-            else { a->k = A2X_BV_GPW; a->n = (unsigned char)nw; gi += nw; }
+            } else if (fp) { a->k = A2X_BV_HFAREG; fi += fp; if (nf > 1) packed = 1; }
+            else { a->k = A2X_BV_GPW; a->n = (unsigned char)nw; gi += nw; words = 1; }
         } else if (c == 'd') { a->k = A2X_BV_D; fi++; }
         else if (c == 'f') { a->k = A2X_BV_F; fi++; }
-        else if (strchr("cislqCISLQB@#:*^", c)) { a->k = A2X_BV_INT; gi++; }
+        else if (strchr("cislqCISLQB@#:*^", c)) {
+            /* Darwin arm64 packs narrow stack arguments, unlike x86-64's
+               eight-byte slots. The stack copy below handles whole words only. */
+            if (gi >= 8 && !strchr("qQ@#:*^", c)) return;
+            a->k = A2X_BV_INT; gi++;
+        }
         else return;
-        if (gi > 8 || fi > 8) return;
+        if (fi > 8) return;
         t = nx;
     }
-    if (!mem) return;
+    /* TWO TO FOUR FLOATS IN 16 BYTES OR LESS need an entry too: x86-64 packs two floats into each xmm, arm64 gives each its
+       own s register. DockHelper's -popupWithMenu:direction:rect:... takes {FloatRect=ffff}; the guest read left, right, 0, 0
+       for left, top, right, bottom, and every Dock menu opened in the bottom left corner of the screen. */
+    if (!mem && !packed) return;
+    /* past x7 the caller of a2x_tramp_byval copies the x86 stack words from the third one on, which is only the arm64 stack
+       when nothing but single integer words is there */
+    if (gi > 8 && (mem || words)) return;
+    e.stack_int = gi > 8;
     if (a2x_bv_n >= A2X_BV_N / 2) {
         static int said; if (!said) { said = 1; fprintf(stderr, "objc_bridge: by-value table full (%u), later IMPs keep the old entry mapping\n", a2x_bv_n); }
         return;
@@ -2159,13 +2171,14 @@ int a2x_tramp_byval(unsigned long imp, int is_sret, const unsigned long *gpr, co
         if (!v) return 0;
         if (v == imp) { e = &a2x_bv_tab[h]; break; }
     }
-    if (!e) return 0;
+    /* The caller's stack copy assumes no hidden result pointer. */
+    if (!e || (is_sret && e->stack_int)) return 0;
     int g = is_sret ? 1 : 0, xi = 0, fi = 0, ai = 0; const unsigned long *s = stack;
     xs[ai++] = gpr[g++]; xs[ai++] = gpr[g++];
     for (int i = 0; i < e->n; i++) {
         const struct a2x_bv_arg *a = &e->a[i];
         switch (a->k) {
-        case A2X_BV_INT: xs[ai++] = g < 6 ? gpr[g++] : *s++; break;
+        case A2X_BV_INT: if (ai < 8) xs[ai++] = g < 6 ? gpr[g++] : *s++; break;
         case A2X_BV_D: case A2X_BV_F: {
             memset(vs + 16 * fi, 0, 16);
             if (xi < 8) memcpy(vs + 16 * fi, xmm + 16 * xi++, 8); else memcpy(vs + 16 * fi, s++, 8);
