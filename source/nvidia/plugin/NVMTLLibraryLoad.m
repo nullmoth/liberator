@@ -10,6 +10,7 @@
 #include <dirent.h>
 #import "NVMTLObjects.h"
 #import "nvmtl4_codec.h"
+#import "nvmtl_conditional_alias.h"
 #include <dlfcn.h>
 #include <stdatomic.h>
 #include <spawn.h>
@@ -81,7 +82,7 @@ static char gXlateTag[NVMTL_SPVCACHE_TAG_MAX] = "untagged";
 // The translator build alone, without the mode suffixes (-u2, -p5, ...) gXlateTag adds: the stale-entry sweep keys on it.
 static char gXlateBuildTag[NVMTL_SPVCACHE_TAG_MAX] = "untagged";
 static void nvmtl_translator_cache_tag(const char *path, char *tag, size_t capacity) {
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    int fd = path ? open(path, O_RDONLY | O_CLOEXEC) : -1;
     CC_SHA256_CTX context; CC_SHA256_Init(&context);
     BOOL complete = fd >= 0; uint8_t buffer[65536];
     if (fd >= 0) {
@@ -145,7 +146,14 @@ static int nvmtl_xlate_ready(void) {
             bundled = [[@(info.dli_fname) stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"libnvmtl_translate.dylib"];
         const char *xpath = bundled && access(bundled.fileSystemRepresentation,R_OK)==0 ? bundled.fileSystemRepresentation : NVMTL_XLATE_LIB;
         void *h = dlopen(xpath, RTLD_NOW | RTLD_LOCAL);
-        if (h) nvmtl_translator_cache_tag(xpath, gXlateTag, sizeof gXlateTag);
+        if (h) {
+            xlate = (nvmtl_translate_fn)dlsym(h, "nvmtl_translate");
+            Dl_info translator = {0};
+            // dyld may resolve the requested name to a different translator image.
+            const char *loaded = xlate && dladdr((const void *)xlate, &translator)
+                               ? translator.dli_fname : NULL;
+            nvmtl_translator_cache_tag(loaded, gXlateTag, sizeof gXlateTag);
+        }
         strlcpy(gXlateBuildTag, gXlateTag, sizeof gXlateBuildTag);
         // Each mode below changes the SPIR-V a module translates to, so a cache entry written in one mode must never be
         // served in another: unrolled AIR, canonical pointers, argument-buffer samplers, and the two translator switches
@@ -163,7 +171,6 @@ static int nvmtl_xlate_ready(void) {
         { extern int nvmtl_typed_dummies_wanted(void);
           if (h && strcmp(gXlateTag, "untagged") && nvmtl_typed_dummies_wanted()) strlcat(gXlateTag, "-td1", sizeof gXlateTag); }
         if (!h) { nvlog("translate: dlopen(%s): %s", NVMTL_XLATE_LIB, dlerror()); return; }
-        xlate = (nvmtl_translate_fn)dlsym(h, "nvmtl_translate");
         { char tid[1200];
           nvlog("translate: opened %s (cache tag %s)%s", nvmtl_image_ident((const void *)xlate, tid, sizeof tid), gXlateTag,
                 xlate ? "" : " - it has NO nvmtl_translate"); }
@@ -3049,7 +3056,7 @@ static BOOL nvmtl_canon_on(void) {
 // result does not depend on the order the kernel mentions them in), constants folded, inlined and reduced; nil with
 // the reason in *why.
 static NSString *nvmtl_canon_link(NVMTLFunction *fn, NSArray *refs, NSDictionary<NSString *, NSString *> *mods,
-                                  NSDictionary *fc, NSString **why)
+                                  NSDictionary *fc, BOOL requireExact, NSString **why)
 {
     static nvmtl_canon_api api; static const char *missing; static BOOL loaded; static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -3086,6 +3093,12 @@ static NSString *nvmtl_canon_link(NVMTLFunction *fn, NSArray *refs, NSDictionary
     char *out = kd ? nvmtl_canon_run(&api, kd.bytes, kd.length, mt, ml, nm, cf, nfc, &st, e, sizeof e) : NULL;
     free(mt); free(ml); free(cf);
     if (!out) { *why = [NSString stringWithUTF8String:e[0] ? e : "no output"]; return nil; }
+    if (requireExact && (st.adapted || st.unbound || st.unfolded || !st.folded ||
+                         !st.bound || st.linked != nm)) {
+        api.DisposeMessage(out);
+        *why = @"conditional buffer specialization requires exact signatures and constant values";
+        return nil;
+    }
     NSString *text = [NSString stringWithUTF8String:out];
     api.DisposeMessage(out);
     if (!text) { *why = @"the canonical module is not UTF-8"; return nil; }
@@ -3266,7 +3279,7 @@ id<MTLFunction> nvmtl_link_stage(id<MTLFunction> kIn, MTLLinkedFunctions *lfIn, 
     } else {
         if (nvmtl_canon_on()) {   // NVMTL_CANON=1 only; with it unset this block is never entered
             NSString *cwhy = nil;
-            canonLinked = nvmtl_canon_link(fn, refs, mods, fc, &cwhy);
+            canonLinked = nvmtl_canon_link(fn, refs, mods, fc, NO, &cwhy);
             if (!canonLinked) {
                 FILE *lg = fopen(nvmtl_log_path(), "a");
                 if (lg) { fprintf(lg, "pid %d NVMTL: link: \"%s\" canonicalization FAILED (%s) - the textual linker is used\n",
@@ -3341,7 +3354,22 @@ id<MTLFunction> nvmtl_link_stage(id<MTLFunction> kIn, MTLLinkedFunctions *lfIn, 
         }
     }
     NSString *te = nil;
-    NSData *spv = nvmtl_translate_link_cached(linked, fn->_stage, idx, sz, pay, k2, &te);
+    NSData *spv = nil;
+    if (!usesTable && !canonLinked && k2 && refs.count && !missing.count &&
+        [fn->_stage isEqualToString:@"kernel"] && nvmtl_has_conditional_buffer_alias(fn->_air, fn->_fname)) {
+        NSString *detail = nil;
+        NSString *reduced = nvmtl_canon_link(fn, refs, mods, fc, YES, &detail);
+        if (reduced) spv = nvmtl_translate_link_cached(reduced, fn->_stage, idx, sz, pay, k2, &detail);
+        if (spv) {
+            linked = reduced;
+            if (dumpDir) [reduced writeToFile:[dumpDir stringByAppendingFormat:@"/%@.canon.ll", fn->_fname]
+                                   atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+        } else {
+            nvlog("link: conditional-buffer specialization for %s: %s; trying the original link",
+                  fn->_fname.UTF8String, detail.UTF8String ?: "no translation");
+        }
+    }
+    if (!spv) spv = nvmtl_translate_link_cached(linked, fn->_stage, idx, sz, pay, k2, &te);
     free(idx); free(sz); free(bytes); free(pay);
     if (!spv && dumpDir)
         [(te ?: @"(no reason)") writeToFile:[dumpDir stringByAppendingFormat:@"/%@.err.txt", fn->_fname] atomically:YES encoding:NSUTF8StringEncoding error:NULL];
