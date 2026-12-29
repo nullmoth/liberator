@@ -2071,7 +2071,7 @@ static void imp_handler(ffi_cif *cif, void *ret, void **args, void *ud) {
       NSInternalInconsistencyException in _reallySetFrame:, no menu bar contents.
       The layout is read from the method's own encoding at registration with no runtime call and no parse_type (which aborts on
       types only a pointer carries). An encoding this reader does not fully understand gets no entry and keeps the old mapping. */
-#define A2X_BV_N 8192u
+#define A2X_BV_N 32768u
 #define A2X_BV_ARGS 12
 enum { A2X_BV_INT, A2X_BV_D, A2X_BV_F, A2X_BV_HFAMEM, A2X_BV_HFAREG, A2X_BV_IND, A2X_BV_GPW };
 struct a2x_bv_arg { unsigned char k, n, isd; unsigned short size; };
@@ -2102,7 +2102,7 @@ static void a2x_bv_put(unsigned long imp, const char *ty) {
     const char *t = skip_type(ty);
     if (!t) return;
     struct a2x_bv_e e; memset(&e, 0, sizeof e); e.imp = imp;
-    int idx = 0, gi = 2, fi = 0, mem = 0;
+    int idx = 0, gx = 2, ai = 2, fi = 0, asi = 0, mem = 0;
     for (;;) {
         while (*t >= '0' && *t <= '9') t++;
         if (*t == '-') { t++; while (*t >= '0' && *t <= '9') t++; }
@@ -2125,15 +2125,37 @@ static void a2x_bv_put(unsigned long imp, const char *ty) {
             a->size = (unsigned short)size; a->isd = nd > 0; a->n = (unsigned char)fp;
             if (size > 16) {
                 mem = 1;
-                if (fp >= 1 && fp <= 4) { a->k = A2X_BV_HFAMEM; fi += fp; }
-                else { a->k = A2X_BV_IND; gi++; }
-            } else if (fp) { a->k = A2X_BV_HFAREG; fi += fp; }
-            else { a->k = A2X_BV_GPW; a->n = (unsigned char)nw; gi += nw; }
-        } else if (c == 'd') { a->k = A2X_BV_D; fi++; }
-        else if (c == 'f') { a->k = A2X_BV_F; fi++; }
-        else if (strchr("cislqCISLQB@#:*^", c)) { a->k = A2X_BV_INT; gi++; }
-        else return;
-        if (gi > 8 || fi > 8) return;
+                if (fp >= 1 && fp <= 4) {
+                    a->k = A2X_BV_HFAMEM;
+                    if (fi + fp <= 8) fi += fp; else { fi = 8; asi += (size + 7) / 8; }
+                } else {
+                    a->k = A2X_BV_IND;
+                    if (ai < 8) ai++; else asi++;
+                }
+            } else if (fp) {
+                a->k = A2X_BV_HFAREG;
+                if (fi + fp <= 8) fi += fp; else { fi = 8; asi += (size + 7) / 8; mem = 1; }
+            } else {
+                /* A 16-byte GP struct (e.g. NSRange {_NSRange=QQ}) cannot split across the last GP register and
+                   the stack on either ABI: SysV x86-64 spills it whole when gx+nw > 6 (or gx >= 4 under sret)
+                   and AAPCS64 skips x7 and spills it whole to [sp] when ai+nw > 8. */
+                a->k = A2X_BV_GPW; a->n = (unsigned char)nw;
+                if (nw >= 2 && (gx >= 4 || ai + nw > 8)) mem = 1;
+                if (gx + nw <= 6) gx += nw;
+                if (ai + nw <= 8) ai += nw; else { ai = 8; asi += nw; }
+            }
+        } else if (c == 'd') {
+            a->k = A2X_BV_D;
+            if (fi < 8) fi++; else { asi++; mem = 1; }
+        } else if (c == 'f') {
+            a->k = A2X_BV_F;
+            if (fi < 8) fi++; else { asi++; mem = 1; }
+        } else if (strchr("cislqCISLQB@#:*^", c)) {
+            a->k = A2X_BV_INT;
+            if (gx < 6) gx++;
+            if (ai < 8) ai++; else asi++;
+        } else return;
+        if (asi > 8) return;
         t = nx;
     }
     if (!mem) return;
@@ -2149,9 +2171,19 @@ static void a2x_bv_put(unsigned long imp, const char *ty) {
     a2x_bv_n++;
     if (A2X_DBGENV("ARM2X86_TRACE_SRET")) fprintf(stderr, "[byval] imp %#lx %s\n", imp, ty);
 }
+int a2x_tramp_byval_has(unsigned long imp) {
+    if (!a2x_bv_n || !imp) return 0;
+    unsigned h = (unsigned)(imp >> 2) & (A2X_BV_N - 1);
+    for (unsigned k = 0; k < A2X_BV_N; k++, h = (h + 1) & (A2X_BV_N - 1)) {
+        unsigned long v = __atomic_load_n(&a2x_bv_tab[h].imp, __ATOMIC_ACQUIRE);
+        if (!v) return 0;
+        if (v == imp) return 1;
+    }
+    return 0;
+}
 /* Called from the trampoline: a table lookup, then register and stack reads only. gpr = rdi rsi rdx rcx r8 r9, stack = the word
-   above the return address, xmm = 8 x 16 bytes as they arrived. Fills x0.. and v0.. exactly as AAPCS64 expects. */
-int a2x_tramp_byval(unsigned long imp, int is_sret, const unsigned long *gpr, const unsigned long *stack, const unsigned char *xmm, unsigned long *xs, unsigned char *vs) {
+   above the return address, xmm = 8 x 16 bytes as they arrived. Fills x0..x7, v0..v7, and arm_stk[0..7] as AAPCS64 expects. */
+int a2x_tramp_byval(unsigned long imp, int is_sret, const unsigned long *gpr, const unsigned long *stack, const unsigned char *xmm, unsigned long *xs, unsigned char *vs, unsigned long *arm_stk) {
     if (!a2x_bv_n) return 0;
     unsigned h = (unsigned)(imp >> 2) & (A2X_BV_N - 1); const struct a2x_bv_e *e = 0;
     for (unsigned k = 0; k < A2X_BV_N; k++, h = (h + 1) & (A2X_BV_N - 1)) {
@@ -2160,31 +2192,60 @@ int a2x_tramp_byval(unsigned long imp, int is_sret, const unsigned long *gpr, co
         if (v == imp) { e = &a2x_bv_tab[h]; break; }
     }
     if (!e) return 0;
-    int g = is_sret ? 1 : 0, xi = 0, fi = 0, ai = 0; const unsigned long *s = stack;
+    int g = is_sret ? 1 : 0, xi = 0, fi = 0, ai = 0, asi = 0; const unsigned long *s = stack;
+    if (arm_stk) memset(arm_stk, 0, 64);
     xs[ai++] = gpr[g++]; xs[ai++] = gpr[g++];
     for (int i = 0; i < e->n; i++) {
         const struct a2x_bv_arg *a = &e->a[i];
         switch (a->k) {
-        case A2X_BV_INT: xs[ai++] = g < 6 ? gpr[g++] : *s++; break;
+        case A2X_BV_INT: {
+            unsigned long v = g < 6 ? gpr[g++] : *s++;
+            if (ai < 8) xs[ai++] = v;
+            else if (arm_stk && asi < 8) arm_stk[asi++] = v;
+            break; }
         case A2X_BV_D: case A2X_BV_F: {
-            memset(vs + 16 * fi, 0, 16);
-            if (xi < 8) memcpy(vs + 16 * fi, xmm + 16 * xi++, 8); else memcpy(vs + 16 * fi, s++, 8);
-            fi++; break; }
+            unsigned long bits = 0;
+            if (xi < 8) memcpy(&bits, xmm + 16 * xi++, 8); else bits = *s++;
+            if (fi < 8) { memset(vs + 16 * fi, 0, 16); memcpy(vs + 16 * fi, &bits, 8); fi++; }
+            else if (arm_stk && asi < 8) arm_stk[asi++] = bits;
+            break; }
         case A2X_BV_HFAMEM: {
             const unsigned char *m = (const unsigned char *)s; int w = a->isd ? 8 : 4;
-            for (int j = 0; j < a->n; j++, fi++) { memset(vs + 16 * fi, 0, 16); memcpy(vs + 16 * fi, m + j * w, w); }
-            s += (a->size + 7) / 8; break; }
+            int nw_ = (a->size + 7) / 8;
+            if (fi + a->n <= 8) {
+                for (int j = 0; j < a->n; j++, fi++) { memset(vs + 16 * fi, 0, 16); memcpy(vs + 16 * fi, m + j * w, w); }
+            } else {
+                fi = 8;
+                for (int j = 0; j < nw_; j++) if (arm_stk && asi < 8) arm_stk[asi++] = s[j];
+            }
+            s += nw_; break; }
         case A2X_BV_HFAREG: {
             int words = (a->size + 7) / 8, w = a->isd ? 8 : 4; unsigned char tmp[16];
+            memset(tmp, 0, sizeof tmp);
             if (xi + words <= 8) { for (int j = 0; j < words; j++) memcpy(tmp + 8 * j, xmm + 16 * xi++, 8); }
             else { memcpy(tmp, s, 8 * words); s += words; }
-            for (int j = 0; j < a->n; j++, fi++) { memset(vs + 16 * fi, 0, 16); memcpy(vs + 16 * fi, tmp + j * w, w); }
+            if (fi + a->n <= 8) {
+                for (int j = 0; j < a->n; j++, fi++) { memset(vs + 16 * fi, 0, 16); memcpy(vs + 16 * fi, tmp + j * w, w); }
+            } else {
+                fi = 8;
+                for (int j = 0; j < words; j++) if (arm_stk && asi < 8) memcpy(&arm_stk[asi++], tmp + 8 * j, 8);
+            }
             break; }
-        case A2X_BV_IND: xs[ai++] = (unsigned long)s; s += (a->size + 7) / 8; break;
-        case A2X_BV_GPW:
-            if (g + a->n <= 6) { for (int j = 0; j < a->n; j++) xs[ai++] = gpr[g++]; }
-            else { for (int j = 0; j < a->n; j++) xs[ai++] = *s++; }
-            break;
+        case A2X_BV_IND: {
+            unsigned long ptr = (unsigned long)s; s += (a->size + 7) / 8;
+            if (ai < 8) xs[ai++] = ptr;
+            else if (arm_stk && asi < 8) arm_stk[asi++] = ptr;
+            break; }
+        case A2X_BV_GPW: {
+            unsigned long w[2] = {0, 0};
+            if (g + a->n <= 6) { for (int j = 0; j < a->n; j++) w[j] = gpr[g++]; }
+            else { for (int j = 0; j < a->n; j++) w[j] = *s++; }
+            if (ai + a->n <= 8) { for (int j = 0; j < a->n; j++) xs[ai++] = w[j]; }
+            else {
+                ai = 8;
+                for (int j = 0; j < a->n; j++) if (arm_stk && asi < 8) arm_stk[asi++] = w[j];
+            }
+            break; }
         }
     }
     return 1;

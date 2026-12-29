@@ -1876,6 +1876,7 @@ static void a2x_abscell_redirect(const _STRUCT_X86_THREAD_STATE64 *ss, unsigned 
         a2x_abscell_range(0, "swift_retain");
         a2x_abscell_range(1, "objc_msgSend");
     }
+    { extern int a2x_tramp_byval_has(unsigned long); if (a2x_tramp_byval_has(tgt)) goto out; }
     if (g_abscell_n >= A2X_ABSCELL_MAX || !a2x_pg_sealed) goto out;
     if (!((ret >= g_abs_rlo[0] && ret < g_abs_rhi[0]) || (ret >= g_abs_rlo[1] && ret < g_abs_rhi[1]))) goto out;
     {
@@ -2015,12 +2016,6 @@ static int recover_guest_call(void *uc_, unsigned long tgt) {
     memcpy(vs + 32, &fs->__fpu_xmm2, 16); memcpy(vs +  48, &fs->__fpu_xmm3, 16);
     memcpy(vs + 64, &fs->__fpu_xmm4, 16); memcpy(vs +  80, &fs->__fpu_xmm5, 16);
     memcpy(vs + 96, &fs->__fpu_xmm6, 16); memcpy(vs + 112, &fs->__fpu_xmm7, 16);
-    {   /* a by-value struct wider than 16 bytes: see a2x_tramp_byval */
-        extern int a2x_tramp_byval(unsigned long, int, const unsigned long *, const unsigned long *, const unsigned char *, unsigned long *, unsigned char *);
-        const unsigned long gp_[6] = { ss->__rdi, ss->__rsi, ss->__rdx, ss->__rcx, ss->__r8, ss->__r9 };
-        unsigned char xm_[128]; memcpy(xm_, vs, sizeof xm_);
-        a2x_tramp_byval(tgt, is_sret, gp_, (const unsigned long *)(uintptr_t)(ss->__rsp + 8), xm_, xs, vs);
-    }
     __arm2x86_ensure_stack();
     /* THE 9TH INTEGER ARGUMENT AND BEYOND. x86 passes args 7.. on the stack (words 0,1 became x6/x7 above); arm64
           passes args 9.. at [sp], [sp+8], ... on entry. Leaving the arm stack untouched handed a guest method with ten
@@ -2030,7 +2025,14 @@ static int recover_guest_call(void *uc_, unsigned long tgt) {
           window of 8 words is copied: the words above a call site are the caller own own frame and always mapped, a callee
           with fewer arguments never reads them, and nothing is written back. */
     unsigned long asp = (__arm_sp - 64) & ~15UL;
-    {
+    int a2x_bv_hit = 0;
+    {   /* by-value structs (wider than 16 bytes, or 16-byte GP structs straddling the SysV/AAPCS64 register limit) */
+        extern int a2x_tramp_byval(unsigned long, int, const unsigned long *, const unsigned long *, const unsigned char *, unsigned long *, unsigned char *, unsigned long *);
+        const unsigned long gp_[6] = { ss->__rdi, ss->__rsi, ss->__rdx, ss->__rcx, ss->__r8, ss->__r9 };
+        unsigned char xm_[128]; memcpy(xm_, vs, sizeof xm_);
+        a2x_bv_hit = a2x_tramp_byval(tgt, is_sret, gp_, (const unsigned long *)(uintptr_t)(ss->__rsp + 8), xm_, xs, vs, (unsigned long *)(uintptr_t)asp);
+    }
+    if (!a2x_bv_hit) {
         const unsigned long *sa = (const unsigned long *)(uintptr_t)(ss->__rsp + 8);
         for (int k = 0; k < 8; k++) ((unsigned long *)(uintptr_t)asp)[k] = sa[2 + k];
     }
