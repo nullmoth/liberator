@@ -2036,10 +2036,41 @@ static int recover_guest_call(void *uc_, unsigned long tgt) {
     }
     xs[31] = asp;
 
+    int a2x_async_pre = 0;
+    {
+        unsigned int ip0[2] = {0, 0};
+        a2x_async_guest_word(tgt, &ip0[0]);
+        if (tgt <= ~0UL - 4) a2x_async_guest_word(tgt + 4, &ip0[1]);
+        const unsigned char *rp0 = (const unsigned char *)(uintptr_t)ret;
+        int asyncsite0 = rp0[0] == 0x48 && rp0[1] == 0x83 && rp0[2] == 0xec && rp0[3] == 0x08;
+        int taskresume0 = asyncsite0 && a2x_ret_is_task_resume(ret);
+        if (asyncsite0 && !taskresume0 && ip0[0] != 0xb24403bdu && !(ip0[0] == 0xd503237fu && ip0[1] == 0xb24403bdu)
+            && !a2x_callee_uses_async_ctx(tgt)) asyncsite0 = 0;
+        a2x_async_pre = asyncsite0 || ip0[0] == 0xb24403bdu || (ip0[0] == 0xd503237fu && ip0[1] == 0xb24403bdu);
+    }
+    extern __thread unsigned long *a2x_tail_out;
+    unsigned long *a2x_prev_tail = a2x_tail_out;
+    unsigned long a2x_tail_tgt = 0;
+    a2x_tail_out = (a2x_async_pre && !is_sret && !cxx_small) ? &a2x_tail_tgt : 0;
     unsigned long a2x_sp0 = __arm_sp;   /* restored below: see cb_host.c, */
     int a2x_rr = __arm2x86_interp_run(tgt, xs, vs);
+    a2x_tail_out = a2x_prev_tail;
     __arm_sp = a2x_sp0;
     if (a2x_rr) return 0;    /* could not run it: report the fault as before */
+    if (a2x_tail_tgt) {
+        /* O(1)-stack swifttailcc musttail handoff: unwind this signal frame and jump straight to native callee */
+        ss->__rdi = xs[0]; ss->__rsi = xs[1]; ss->__rdx = xs[2];
+        ss->__rcx = xs[3]; ss->__r8  = xs[4]; ss->__r9  = xs[5];
+        ss->__rax = xs[8];
+        ss->__r13 = xs[20]; ss->__r12 = xs[21]; ss->__r14 = xs[22];
+        memcpy(&fs->__fpu_xmm0, vs +   0, 16); memcpy(&fs->__fpu_xmm1, vs +  16, 16);
+        memcpy(&fs->__fpu_xmm2, vs +  32, 16); memcpy(&fs->__fpu_xmm3, vs +  48, 16);
+        memcpy(&fs->__fpu_xmm4, vs +  64, 16); memcpy(&fs->__fpu_xmm5, vs +  80, 16);
+        memcpy(&fs->__fpu_xmm6, vs +  96, 16); memcpy(&fs->__fpu_xmm7, vs + 112, 16);
+        ss->__rip = a2x_tail_tgt;
+        g_tramp_n++;
+        return 1;
+    }
     /* r15a: what the guest popped of its incoming stack arguments (swifttailcc is callee-pop on both sides) */
     unsigned long a2x_gpop = xs[31] - asp;
     if (a2x_gpop > 64 || (a2x_gpop & 7)) {
@@ -2662,6 +2693,9 @@ void a2x_stop_objc(const char *sel, const char *cls) { g_stop_sel = sel; g_stop_
 static unsigned long fault_stack_left(void *uc) {
     if (!uc) return ~0ul;
     unsigned long rsp = (unsigned long)((ucontext_t *)uc)->uc_mcontext->__ss.__rsp;
+    extern void a2x_bs_bounds(unsigned long *, unsigned long *);
+    unsigned long blo = 0, bhi = 0; a2x_bs_bounds(&blo, &bhi);
+    if (blo && rsp >= blo && rsp <= bhi) return rsp > blo + 0x4000 ? rsp - (blo + 0x4000) : 0;
     unsigned long hi = (unsigned long)(uintptr_t)pthread_get_stackaddr_np(pthread_self());
     unsigned long sz = (unsigned long)pthread_get_stacksize_np(pthread_self());
     if (!hi || !sz || rsp > hi || rsp < hi - sz) return ~0ul;      /* on another stack: this test says nothing */

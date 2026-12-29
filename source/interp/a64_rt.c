@@ -276,6 +276,28 @@ static pthread_mutex_t g_doorm = PTHREAD_MUTEX_INITIALIZER;
    ARM2X86_TRACE_X21=1 prints every call whose r12 came back different, with the verdict. */
 /* the large stack a deep chain moves to; see __arm2x86_interp_run. Read by the swifterror test below. */
 static __thread unsigned long a2x_bs_lo, a2x_bs_hi, a2x_th_lo;
+void a2x_bs_bounds(unsigned long *lo, unsigned long *hi) { *lo = a2x_bs_lo; *hi = a2x_bs_hi; }
+__thread unsigned long *a2x_tail_out;
+static int a64_is_async_rt_le6(const char *nm) {
+    if (!nm) return 0;
+    const char *b = (nm[0] == '_' && nm[1] == 's' && nm[2] == 'w') ? nm + 1 : nm;
+    return !strcmp(b, "swift_task_switch")
+        || !strcmp(b, "swift_continuation_await")
+        || !strncmp(b, "swift_task_future_wait", 22)
+        || !strncmp(b, "swift_taskGroup_wait_next", 25)
+        || !strncmp(b, "swift_asyncLet_get", 18)
+        || !strncmp(b, "swift_asyncLet_wait", 19)
+        || !strncmp(b, "swift_asyncLet_consume", 22)
+        || !strcmp(b, "swift_asyncLet_finish");
+}
+static int a64_is_swifttail_target(const char *nm) {
+    if (!nm) return 1;
+    if (a64_is_async_rt_le6(nm)) return 1;
+    if (nm[0] == '$' ? nm[1] == 's' : (nm[0] == '_' && nm[1] == '$' && nm[2] == 's')) {
+        if (strstr(nm, "Ya") || strstr(nm, "TQ") || strstr(nm, "TY")) return 1;
+    }
+    return 0;
+}
 static int a64_on_native_stack(unsigned long a) {
     if (a2x_bs_lo && a >= a2x_bs_lo && a < a2x_bs_hi) return 1;
     pthread_t me = pthread_self();
@@ -479,6 +501,9 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
     uint32_t prev_insn = a64_cur_insn;
     /* recover_guest_call() can hand over x0..x5 and x8; the 7th and 8th integer arguments of a native
           caller sit on ITS stack, so they are unknown here and start as "not written for any call". */
+    unsigned long *my_tail = a2x_tail_out;
+    a2x_tail_out = 0;
+    unsigned long init_sp = xs[31], init_x6 = xs[6], init_x7 = xs[7];
     unsigned long a64_s6 = s.x[6], a64_s7 = s.x[7];
     /* A function entered from native code holds its own incoming arguments in x6 and x7, exactly as one entered by a
        guest call does (there the caller's writes left both flags set). The flags started clear here, so a function that
@@ -827,6 +852,22 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
                     _Alignas(16) unsigned char native_stack[512];
                     unsigned long dpop = 0;   /* bytes the native callee popped off the x86 stack (callee-pop swifttailcc) */
                     int dprep = 0;
+                    if (my_tail && ev == A64_JUMP && s.x[30] == A64_RET_SENTINEL && s.sp == init_sp
+                        && a64_is_swifttail_target(nm)) {
+                        int tail_le6 = (nint <= 6) || a64_is_async_rt_le6(nm)
+                                       || (!nm && ncalls == 0 && xs2[6] == init_x6 && xs2[7] == init_x7);
+                        int tail_prep = nm ? a2x_swift_stack_prepare(nm, tgt, xs2, (unsigned char *)s.v, s.sp, native_stack) : 0;
+                        if (tail_le6 && !tail_prep) {
+                            memcpy(xs, xs2, 31 * sizeof(unsigned long));
+                            xs[31] = s.sp;
+                            memcpy(vs, s.v, sizeof s.v);
+                            *my_tail = tgt;
+                            a64_cur_state = prev_state; a64_cur_pc = prev_pc; a64_cur_insn = prev_insn;
+                            memcpy(__arm2x86_rf, enclosing_rf, sizeof enclosing_rf);
+                            memcpy(__arm2x86_rfall, enclosing_rfall, sizeof enclosing_rfall);
+                            return RT_OK;
+                        }
+                    }
                     extern int a2x_stk_relay(unsigned long, unsigned long, unsigned long *, int);
                     if (nm && (dprep = a2x_swift_stack_prepare(nm, tgt, xs2, (unsigned char *)s.v, s.sp, native_stack)))
                         __arm2x86_swift_door(tgt, xs2, (unsigned char *)s.v, (unsigned long)native_stack, 6, &dpop);
