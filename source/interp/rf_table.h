@@ -32,6 +32,7 @@ extern void __arm2x86_abi_gen_CATransform3DRotate(void);
 extern void __arm2x86_abi_gen_CATransform3DScale(void);
 extern void __arm2x86_abi_gen_CATransform3DTranslate(void);
 extern void __arm2x86_abi_spi_CA_CGPointApplyTransform(void);
+extern void __arm2x86_abi_spi_CA_CGRectApplyTransform(void);
 extern void __arm2x86_abi_cf_CFAbsoluteTimeAddGregorianUnits(void);
 extern void __arm2x86_abi_cf_CFAbsoluteTimeGetGregorianDate(void);
 extern void __arm2x86_abi_gen_CFArrayAppendArray(void);
@@ -218,6 +219,7 @@ extern void __arm2x86_abi_CGRectOffset(void);
 extern void __arm2x86_abi_gen_CGRectStandardize(void);
 extern void __arm2x86_abi_CGRectUnion(void);
 extern void __arm2x86_abi_spi_CGRegionCreateWithRect(void);
+extern void __arm2x86_abi_spi_CGRegionGetBoundingBox(void);
 extern void __arm2x86_abi_gen_CGShadingCreateAxial(void);
 extern void __arm2x86_abi_gen_CGShadingCreateAxialWithContentHeadroom(void);
 extern void __arm2x86_abi_gen_CGShadingCreateRadial(void);
@@ -729,6 +731,7 @@ static const struct { const char *sym; void (*fn)(void); } A64_RF_TABLE[] = {
     { "_CATransform3DScale", __arm2x86_abi_gen_CATransform3DScale },
     { "_CATransform3DTranslate", __arm2x86_abi_gen_CATransform3DTranslate },
     { "_CA_CGPointApplyTransform", __arm2x86_abi_spi_CA_CGPointApplyTransform },
+    { "_CA_CGRectApplyTransform", __arm2x86_abi_spi_CA_CGRectApplyTransform },
     { "_CFAbsoluteTimeAddGregorianUnits", __arm2x86_abi_cf_CFAbsoluteTimeAddGregorianUnits },
     { "_CFAbsoluteTimeGetGregorianDate", __arm2x86_abi_cf_CFAbsoluteTimeGetGregorianDate },
     { "_CFArrayAppendArray", __arm2x86_abi_gen_CFArrayAppendArray },
@@ -915,6 +918,7 @@ static const struct { const char *sym; void (*fn)(void); } A64_RF_TABLE[] = {
     { "_CGRectStandardize", __arm2x86_abi_gen_CGRectStandardize },
     { "_CGRectUnion", __arm2x86_abi_CGRectUnion },
     { "_CGRegionCreateWithRect", __arm2x86_abi_spi_CGRegionCreateWithRect },
+    { "_CGRegionGetBoundingBox", __arm2x86_abi_spi_CGRegionGetBoundingBox },
     { "_CGShadingCreateAxial", __arm2x86_abi_gen_CGShadingCreateAxial },
     { "_CGShadingCreateAxialWithContentHeadroom", __arm2x86_abi_gen_CGShadingCreateAxialWithContentHeadroom },
     { "_CGShadingCreateRadial", __arm2x86_abi_gen_CGShadingCreateRadial },
@@ -1397,5 +1401,5 @@ static const struct { const char *sym; void (*fn)(void); } A64_RF_TABLE[] = {
     { "_tcc_credential_create_for_process_with_audit_token", __arm2x86_abi_at_tcc_credential_create_for_process_with_audit_token },
     { "_vproc_swap_integer", __arm2x86_abi_vproc_vproc_swap_integer },
 };
-#define A64_RF_TABLE_N 695
+#define A64_RF_TABLE_N 697
 

@@ -20,6 +20,14 @@ void __arm2x86_abi_spi_CGRegionCreateWithRect(void) {
     static void *(*f)(CGRect); if (!f) f = a2x_need("CGRegionCreateWithRect");
     A2X_RX(0) = (unsigned long)f((CGRect){ A2X_VD(0), A2X_VD(1), A2X_VD(2), A2X_VD(3) });
 }
+/* arm64 (CGRegionRef x0) -> CGRect in d0-d3 · x86-64 (sret CGRect* rdi, CGRegionRef rsi).
+   loginwindow's applicationHasAVisibleWindowOrContext calls this on app quit (Cmd+Q). */
+void __arm2x86_abi_spi_CGRegionGetBoundingBox(void) {
+    static CGRect (*f)(void *); if (!f) f = a2x_need("CGRegionGetBoundingBox");
+    CGRect r = f((void *)A2X_RX(0));
+    memset(__arm2x86_rf + 80, 0, 64);
+    A2X_VD(0) = r.x; A2X_VD(1) = r.y; A2X_VD(2) = r.w; A2X_VD(3) = r.h;
+}
 void __arm2x86_abi_spi_BSStringFromCGRect(void) {
     static void *(*f)(CGRect); if (!f) f = a2x_need("BSStringFromCGRect");
     A2X_RX(0) = (unsigned long)f((CGRect){ A2X_VD(0), A2X_VD(1), A2X_VD(2), A2X_VD(3) });
@@ -32,6 +40,13 @@ void __arm2x86_abi_spi_CA_CGPointApplyTransform(void) {
     CGPoint r = f(p, t);
     memset(__arm2x86_rf + 80, 0, 64);
     A2X_VD(0) = r.x; A2X_VD(1) = r.y;
+}
+/* arm64 (CGRect d0-d3; const CATransform3D *x0) -> CGRect in d0-d3 · x86-64 (sret rdi; CGRect + CATransform3D on stack) */
+void __arm2x86_abi_spi_CA_CGRectApplyTransform(void) {
+    static CGRect (*f)(CGRect, CATransform3D); if (!f) f = a2x_need("CA_CGRectApplyTransform");
+    CGRect r = f((CGRect){ A2X_VD(0), A2X_VD(1), A2X_VD(2), A2X_VD(3) }, *(const CATransform3D *)(A2X_RX(0)));
+    memset(__arm2x86_rf + 80, 0, 64);
+    A2X_VD(0) = r.x; A2X_VD(1) = r.y; A2X_VD(2) = r.w; A2X_VD(3) = r.h;
 }
 /* arm64 (result x8, const ColorMatrix *x0, const ColorMatrix *x1) · x86-64 (sret rdi, both matrices on the stack) */
 void __arm2x86_abi_spi_CAColorMatrixConcat(void) {
