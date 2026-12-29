@@ -1505,10 +1505,13 @@ static void msg_send(int super, struct a2x_plan *direct_plan, unsigned long dire
           unregister unknown __weak variable at 0x180cd4..." (the guest stack) and "__weak variable at 0x7ff7bfee...
           holds 0x2 instead of ..." (imp_handler's dead frame), then a dangling weak was messaged after its object
           died: SIGSEGV, rc 139, a launchd crash loop. Calculator and TextEdit: 0 such lines.
+        The same holds for larger non-trivially-copyable returns such as Finder's 48-byte libc++ std::function
+          from -[... nodeHitHandler], whose small-buffer pointer __f_ points at &__buf_ and dangles after a memcpy
+          from the x86 scratch buffer, crashing ~function() when clicking Finder's pane.
         When the method is ours, the guest caller already laid out an AAPCS64 call, x8 included, so it is run AS
-          that call: same registers, same sp, the callee writes its result (weak slot and all) at its final address.
-          No poison buffer, no copy. Only this return shape needs it; every other send keeps the ffi path. */
-    if (rt->type == FFI_TYPE_STRUCT && rt->size <= 16) {
+          that call: same registers, same sp, the callee writes its result directly at its final address for any
+          non-HFA struct return size. No poison buffer, no copy. Every other send keeps the ffi path. */
+    if (rt->type == FFI_TYPE_STRUCT) {
         int gisd = -1, gnh = hfa4(rt, &gisd);
         if (!(gnh >= 1 && gnh <= 4)) {
             Class lc = super ? cls : object_getClass((id)x0);   /* Super2: lookup starts at the superclass */
