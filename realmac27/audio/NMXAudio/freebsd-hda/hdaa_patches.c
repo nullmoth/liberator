@@ -361,6 +361,7 @@ hdac_pin_patch(struct hdaa_widget *w)
 	} else if (id == HDA_CODEC_ALC257 &&
 	    (subid == LENOVO_L5AMD_SUBVENDOR ||
 	    subid == LENOVO_L5INTEL_SUBVENDOR ||
+	    subid == 0x380e17aa ||	/* Lenovo Legion 5 Pro / Y9000P Intel (17aa:380e) */
 	    subid == LENOVO_IDEAPAD3_SUBVENDOR ||
 	    subid == LENOVO_V15_SUBVENDOR)) {
 		switch (nid) {
