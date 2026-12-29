@@ -43,6 +43,8 @@ for sym, fn in re.findall(r"'([A-Za-z0-9_$]+)':\s*'(__arm2x86[A-Za-z0-9_]*)'", m
 pairs['_class_getMethodImplementation'] = '__arm2x86_rf_class_getMethodImplementation'
 pairs['_method_getImplementation'] = '__arm2x86_rf_method_getImplementation'
 pairs['_imp_implementationWithBlock'] = '__arm2x86_rf_imp_implementationWithBlock'
+pairs['_swift_getEnumTagSinglePayloadGeneric'] = '__arm2x86_rf_swift_getEnumTagSinglePayloadGeneric'
+pairs['_swift_storeEnumTagSinglePayloadGeneric'] = '__arm2x86_rf_swift_storeEnumTagSinglePayloadGeneric'
 pairs['___chkstk_darwin'] = '__arm2x86_chkstk_noop'   # stack probe: a no-op, all registers preserved
 # audit_token_t BY VALUE in imports sigdb has no header for (abi_audit.c). Generic-bound, the native
 #    callee read the token off its own stack: MenuBarAgent saw every peer as LSAuditToken = 32 zero bytes and

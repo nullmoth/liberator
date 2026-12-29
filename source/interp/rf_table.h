@@ -634,6 +634,7 @@ extern void __arm2x86_abi_sbx_sandbox_check(void);
 extern void __arm2x86_abi_at_sandbox_check_by_audit_token(void);
 extern void __arm2x86_abi_spi_sandbox_container_path_for_audit_token(void);
 extern void __arm2x86_abi_spi_sandbox_extension_issue_file_to_process(void);
+extern void __arm2x86_rf_swift_getEnumTagSinglePayloadGeneric(void);
 extern void __arm2x86_abi_swift_getFunctionReplacement(void);
 extern void __arm2x86_abi_swift_getObjCClassFromMetadata(void);
 extern void __arm2x86_abi_swift_getObjCClassMetadata(void);
@@ -695,6 +696,7 @@ extern void __arm2x86_swift_retain_x6(void);
 extern void __arm2x86_swift_retain_x7(void);
 extern void __arm2x86_swift_retain_x8(void);
 extern void __arm2x86_swift_retain_x9(void);
+extern void __arm2x86_rf_swift_storeEnumTagSinglePayloadGeneric(void);
 extern void __arm2x86_abi_swift_updateClassMetadata(void);
 extern void __arm2x86_abi_swift_updateClassMetadata2(void);
 extern void __arm2x86_abi_at_tcc_credential_create_for_process_with_audit_token(void);
@@ -1331,6 +1333,7 @@ static const struct { const char *sym; void (*fn)(void); } A64_RF_TABLE[] = {
     { "_sandbox_check_by_audit_token", __arm2x86_abi_at_sandbox_check_by_audit_token },
     { "_sandbox_container_path_for_audit_token", __arm2x86_abi_spi_sandbox_container_path_for_audit_token },
     { "_sandbox_extension_issue_file_to_process", __arm2x86_abi_spi_sandbox_extension_issue_file_to_process },
+    { "_swift_getEnumTagSinglePayloadGeneric", __arm2x86_rf_swift_getEnumTagSinglePayloadGeneric },
     { "_swift_getFunctionReplacement", __arm2x86_abi_swift_getFunctionReplacement },
     { "_swift_getObjCClassFromMetadata", __arm2x86_abi_swift_getObjCClassFromMetadata },
     { "_swift_getObjCClassMetadata", __arm2x86_abi_swift_getObjCClassMetadata },
@@ -1392,10 +1395,11 @@ static const struct { const char *sym; void (*fn)(void); } A64_RF_TABLE[] = {
     { "_swift_retain_x7", __arm2x86_swift_retain_x7 },
     { "_swift_retain_x8", __arm2x86_swift_retain_x8 },
     { "_swift_retain_x9", __arm2x86_swift_retain_x9 },
+    { "_swift_storeEnumTagSinglePayloadGeneric", __arm2x86_rf_swift_storeEnumTagSinglePayloadGeneric },
     { "_swift_updateClassMetadata", __arm2x86_abi_swift_updateClassMetadata },
     { "_swift_updateClassMetadata2", __arm2x86_abi_swift_updateClassMetadata2 },
     { "_tcc_credential_create_for_process_with_audit_token", __arm2x86_abi_at_tcc_credential_create_for_process_with_audit_token },
     { "_vproc_swap_integer", __arm2x86_abi_vproc_vproc_swap_integer },
 };
-#define A64_RF_TABLE_N 695
+#define A64_RF_TABLE_N 697
 
