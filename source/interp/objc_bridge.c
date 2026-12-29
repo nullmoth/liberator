@@ -709,20 +709,37 @@ __attribute__((noinline)) static int var_send(void) {
                      !strcmp(sn, "initWithObjects:") || !strcmp(sn, "initWithObjectsAndKeys:") ||
                      !strcmp(sn, "logFromCodeLocation:subsystem:level:format:");
       if (!inst_sel && !object_isClass(self)) return 0; }
+    /* Verify the receiver actually implements the rewritten counterpart before hijacking a
+       selector name: custom classes (e.g. -[ICUMessageFormat initWithFormat:]) reuse Foundation
+       selector names for ordinary non-variadic methods and do not implement the va_list/count twin. */
     #define FMT_INIT(obj) ((id (*)(id, SEL, id, va_list))objc_msgSend)(obj, sel_registerName("initWithFormat:arguments:"), (id)RX(2), ap)
-    if (!strcmp(sn, "stringWithFormat:")) { arm_va2(ap); r = msg(FMT_INIT(msg(self, "alloc")), "autorelease"); }
-    else if (!strcmp(sn, "initWithFormat:")) { arm_va2(ap); r = FMT_INIT(self); }
-    else if (!strcmp(sn, "localizedStringWithFormat:")) { arm_va2(ap);
+    if (!strcmp(sn, "stringWithFormat:")) {
+        if (!class_respondsToSelector((Class)self, sel_registerName("initWithFormat:arguments:"))) return 0;
+        arm_va2(ap); r = msg(FMT_INIT(msg(self, "alloc")), "autorelease"); }
+    else if (!strcmp(sn, "initWithFormat:")) {
+        if (!class_respondsToSelector(object_getClass(self), sel_registerName("initWithFormat:arguments:"))) return 0;
+        arm_va2(ap); r = FMT_INIT(self); }
+    else if (!strcmp(sn, "localizedStringWithFormat:")) {
+        if (!class_respondsToSelector((Class)self, sel_registerName("initWithFormat:locale:arguments:"))) return 0;
+        arm_va2(ap);
         r = ((id (*)(id, SEL, id, id, va_list))objc_msgSend)(msg(self, "alloc"), sel_registerName("initWithFormat:locale:arguments:"),
                                                            (id)RX(2), msg((id)objc_getClass("NSLocale"), "currentLocale"), ap);
         r = msg(r, "autorelease"); }
-    else if (!strcmp(sn, "stringByAppendingFormat:")) { arm_va2(ap); id t = FMT_INIT(msg((id)objc_getClass("NSString"), "alloc"));
+    else if (!strcmp(sn, "stringByAppendingFormat:")) {
+        if (!class_respondsToSelector(object_getClass(self), sel_registerName("stringByAppendingString:"))) return 0;
+        arm_va2(ap); id t = FMT_INIT(msg((id)objc_getClass("NSString"), "alloc"));
         r = ((id (*)(id, SEL, id))objc_msgSend)(self, sel_registerName("stringByAppendingString:"), msg(t, "autorelease")); }
-    else if (!strcmp(sn, "appendFormat:")) { arm_va2(ap); id t = FMT_INIT(msg((id)objc_getClass("NSString"), "alloc"));
+    else if (!strcmp(sn, "appendFormat:")) {
+        if (!class_respondsToSelector(object_getClass(self), sel_registerName("appendString:"))) return 0;
+        arm_va2(ap); id t = FMT_INIT(msg((id)objc_getClass("NSString"), "alloc"));
         ((void (*)(id, SEL, id))objc_msgSend)(self, sel_registerName("appendString:"), msg(t, "autorelease")); }
-    else if (!strcmp(sn, "predicateWithFormat:")) { arm_va2(ap);
+    else if (!strcmp(sn, "predicateWithFormat:")) {
+        if (!class_respondsToSelector(object_getClass(self), sel_registerName("predicateWithFormat:arguments:"))) return 0;
+        arm_va2(ap);
         r = ((id (*)(id, SEL, id, va_list))objc_msgSend)(self, sel_registerName("predicateWithFormat:arguments:"), (id)RX(2), ap); }
-    else if (!strcmp(sn, "raise:format:")) { arm_va2(ap);
+    else if (!strcmp(sn, "raise:format:")) {
+        if (!class_respondsToSelector(object_getClass(self), sel_registerName("raise:format:arguments:"))) return 0;
+        arm_va2(ap);
         ((void (*)(id, SEL, id, id, va_list))objc_msgSend)(self, sel_registerName("raise:format:arguments:"), (id)RX(2), (id)RX(3), ap); }
     else if (!strcmp(sn, "logFromCodeLocation:subsystem:level:format:")) {
         /* The Photos logger. The code location is a structure of five pointers: the caller passes its address, the
@@ -750,17 +767,22 @@ __attribute__((noinline)) static int var_send(void) {
         r = msg(r, "autorelease"); }
     else if (!strcmp(sn, "arrayWithObjects:") || !strcmp(sn, "setWithObjects:") || !strcmp(sn, "initWithObjects:") ||
              !strcmp(sn, "orderedSetWithObjects:")) {
+        const char *cs = !strcmp(sn, "initWithObjects:") ? "initWithObjects:count:" :
+                         !strcmp(sn, "setWithObjects:") ? "setWithObjects:count:" :
+                         !strcmp(sn, "orderedSetWithObjects:") ? "orderedSetWithObjects:count:" : "arrayWithObjects:count:";
+        SEL csel = sel_registerName(cs);
+        if (!class_respondsToSelector(object_getClass(self), csel)) return 0;
         unsigned long n = 0; id first = (id)RX(2), o = first;
         unsigned long *st = (unsigned long *)__arm_sp;
         while (o && n < 4096) { n++; o = (id)st[n - 1]; }
         id *objs = (id *)__builtin_alloca((n ? n : 1) * sizeof *objs);
         if (n) objs[0] = first;
         for (unsigned long i = 1; i < n; i++) objs[i] = (id)st[i - 1];
-        const char *cs = !strcmp(sn, "initWithObjects:") ? "initWithObjects:count:" :
-                         !strcmp(sn, "setWithObjects:") ? "setWithObjects:count:" :
-                         !strcmp(sn, "orderedSetWithObjects:") ? "orderedSetWithObjects:count:" : "arrayWithObjects:count:";
-        r = ((id (*)(id, SEL, id *, unsigned long))objc_msgSend)(self, sel_registerName(cs), objs, n); }
+        r = ((id (*)(id, SEL, id *, unsigned long))objc_msgSend)(self, csel, objs, n); }
     else if (!strcmp(sn, "dictionaryWithObjectsAndKeys:") || !strcmp(sn, "initWithObjectsAndKeys:")) {
+        SEL csel = sel_registerName(!strcmp(sn, "initWithObjectsAndKeys:") ? "initWithObjects:forKeys:count:"
+                                                                           : "dictionaryWithObjects:forKeys:count:");
+        if (!class_respondsToSelector(object_getClass(self), csel)) return 0;
         unsigned long n = 0; unsigned long *st = (unsigned long *)__arm_sp;
         id first = (id)RX(2), v = first;
         while (v && n < 2048) { n++; v = (id)st[2 * n - 1]; }
@@ -770,9 +792,7 @@ __attribute__((noinline)) static int var_send(void) {
             vals[i] = i ? (id)st[2 * i - 1] : first;
             keys[i] = (id)st[2 * i];
         }
-        r = ((id (*)(id, SEL, id *, id *, unsigned long))objc_msgSend)(self, sel_registerName(
-                !strcmp(sn, "initWithObjectsAndKeys:") ? "initWithObjects:forKeys:count:" : "dictionaryWithObjects:forKeys:count:"),
-                vals, keys, n); }
+        r = ((id (*)(id, SEL, id *, id *, unsigned long))objc_msgSend)(self, csel, vals, keys, n); }
     else return 0;
     RX(0) = (uint64_t)r; return 1;
 }
