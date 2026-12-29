@@ -3710,19 +3710,20 @@ static void run_static_inits(unsigned first, int gargc, char **gargv, char **env
         if (apple) apple++;
         for (unsigned ii = g_nimg; ii-- > first;) {
             const struct image *im = &g_img[ii];
-            unsigned long list[1024]; unsigned nl = 0;
-            for (uint64_t k = 0; k < im->objc.ninitoff && nl < 1024; k++) {
-                uint32_t off; memcpy(&off, (const void *)(uintptr_t)(im->objc.initoff + k * 4), 4);
-                list[nl++] = im->text_vmaddr + im->slide + off;
+            uint64_t cap = im->objc.ninitoff + im->objc.nmodinit;
+            unsigned long *list = cap ? (unsigned long *)malloc((size_t)cap * sizeof(unsigned long)) : NULL;
+            unsigned nl = 0;
+            if (list) {
+                for (uint64_t k = 0; k < im->objc.ninitoff; k++) {
+                    uint32_t off; memcpy(&off, (const void *)(uintptr_t)(im->objc.initoff + k * 4), 4);
+                    list[nl++] = im->text_vmaddr + im->slide + off;
+                }
+                for (uint64_t k = 0; k < im->objc.nmodinit; k++) {
+                    unsigned long f; memcpy(&f, (const void *)(uintptr_t)(im->objc.modinit + k * 8), 8);
+                    f &= 0x0000ffffffffffffUL;                  /* an arm64e pointer may still carry its signature */
+                    if (f) list[nl++] = f;
+                }
             }
-            for (uint64_t k = 0; k < im->objc.nmodinit && nl < 1024; k++) {
-                unsigned long f; memcpy(&f, (const void *)(uintptr_t)(im->objc.modinit + k * 8), 8);
-                f &= 0x0000ffffffffffffUL;                      /* an arm64e pointer may still carry its signature */
-                if (f) list[nl++] = f;
-            }
-            if (im->objc.ninitoff + im->objc.nmodinit > 1024)
-                fprintf(stderr, "[host] %s has %llu static initializers; only the first 1024 run\n", im->path,
-                        (unsigned long long)(im->objc.ninitoff + im->objc.nmodinit));
             if (trace && nl) fprintf(stderr, "[host] %u static initializer(s) in %s\n", nl, im->path);
             for (unsigned k = 0; k < nl; k++) {
                 unsigned long ixs[32]; memset(ixs, 0, sizeof ixs);
@@ -3736,6 +3737,7 @@ static void run_static_inits(unsigned first, int gargc, char **gargv, char **env
                 __arm_sp = a2x_sp0;
                 if (ir) fprintf(stderr, "[host] static initializer 0x%lx in %s did not complete (reason %d)\n", list[k], im->path, ir);
             }
+            free(list);
         }
     }
 }
