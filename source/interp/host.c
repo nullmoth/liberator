@@ -666,8 +666,8 @@ static unsigned g_nnames;
 #define NAMES_HN (2 * NAMES_MAX)
 static unsigned long g_nh_key[NAMES_HN];
 static const char *g_nh_val[NAMES_HN];
-#define RF_MAX 512
-#define RF_HN 1024
+#define RF_MAX 2048
+#define RF_HN 4096
 static unsigned long g_rh_key[RF_HN];
 static unsigned g_nrf;
 static pthread_mutex_t g_namesm = PTHREAD_MUTEX_INITIALIZER;

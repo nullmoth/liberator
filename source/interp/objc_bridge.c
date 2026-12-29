@@ -901,8 +901,8 @@ extern void __arm2x86_call_rf(unsigned long imp);
  *    class_addMethod keep working; only the TYPE SIGNATURE is remembered, and that does not change for a (class, selector).
  * Entries are never freed: a Class that is unloaded would leave a stale key, and objc class unloading does not happen
  *    in a translated process (no dlclose of an image whose classes we registered). */
-#define A2X_PLANS 4096                 /* a power of two: the index is a mask of the hash */
-#define A2X_PLAN_PROBE 8               /* linear probes before giving up and taking the uncached path */
+#define A2X_PLANS 65536                /* a power of two: the index is a mask of the hash */
+#define A2X_PLAN_PROBE 16              /* linear probes before giving up and taking the uncached path */
 struct a2x_plan {
     Class cls; SEL sel;
     char *types;                       /* owned copy: aenc[] points into it */
@@ -982,7 +982,7 @@ static struct a2x_plan *a2x_plan_add(Class cls, SEL sel, const char *types) {
     const char *t = p->types;
     t = parse_type(t, &p->rt); while (*t >= '0' && *t <= '9') t++;
     while (*t) {
-        if (p->na == 24) { free(p->types); free(p); return 0; }   /* refused here, reported by the uncached path */
+        if (p->na == A2X_MAXARG) { free(p->types); free(p); return 0; }   /* refused here, reported by the uncached path */
         p->aenc[p->na] = skipq(t); t = parse_type(t, &p->at[p->na]);
         while (*t >= '0' && *t <= '9') t++; p->na++;
     }
@@ -1265,8 +1265,9 @@ static void msg_send(int super, struct a2x_plan *direct_plan, unsigned long dire
     ffi_type *rt = 0; int na = 0; ffi_type *const *at = 0; const char *const *aenc = 0; ffi_cif *cif = 0;
     const char *sig = 0;               /* the encoding, for the diagnostics after this block */
     ffi_type *at_l[A2X_MAXARG]; const char *aenc_l[A2X_MAXARG]; ffi_cif cif_l;
+    char tbuf[512]; /* function scope: aenc_l[] and sig point into tbuf across the uncached ffi_call path */
     if (!pl) {
-    char tbuf[512]; char *types = tbuf; size_t tcap = sizeof tbuf; types[0] = 0;
+    char *types = tbuf; size_t tcap = sizeof tbuf; types[0] = 0;
     if (m) {
         const char *te = method_getTypeEncoding(m);
         if (te) {
