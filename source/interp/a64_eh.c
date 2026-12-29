@@ -256,18 +256,47 @@ static int lsda_scan(const struct gimg *g, const struct cu *c, uint64_t ip, void
                 if (!raw) { *sel_out = ti; *adj_out = exc_obj(ue); return LS_HANDLER; }    /* catch (...) */
                 if (!T) { unk("unbound type_info", ip); goto next_action; }
                 if (typed) {
-                    cc_t f = (*(cc_t *const *)(uintptr_t)T)[4];
+                    static const void *objc_vt, *objc_id;
+                    static int objc_init;
+                    if (!objc_init) {
+                        void *v = dlsym(RTLD_DEFAULT, "objc_ehtype_vtable");
+                        objc_vt = v ? (const char *)v + 16 : 0;
+                        objc_id = dlsym(RTLD_DEFAULT, "OBJC_EHTYPE_id");
+                        objc_init = 1;
+                    }
+                    struct { const void *vtable; const char *name; void *cls; } objc_mapped;
+                    const void *ct = (const void *)(uintptr_t)T;
+                    int is_objc = 0;
+                    if (objc_vt && *(const void *const *)ct == objc_vt) {
+                        is_objc = 1;
+                        if (ct != objc_id) {
+                            extern unsigned long __arm2x86_mapcls(unsigned long);
+                            extern void *objc_lookUpClass(const char *);
+                            const struct { const void *vtable; const char *name; void *cls; } *o = ct;
+                            void *mc = o->cls ? (void *)(uintptr_t)__arm2x86_mapcls((unsigned long)(uintptr_t)o->cls) : 0;
+                            if ((!mc || mc == o->cls) && o->name) {
+                                void *bn = objc_lookUpClass(o->name);
+                                if (bn) mc = bn;
+                            }
+                            objc_mapped.vtable = o->vtable;
+                            objc_mapped.name = o->name;
+                            objc_mapped.cls = mc;
+                            ct = &objc_mapped;
+                        }
+                    }
+                    cc_t f = (*(cc_t *const *)ct)[4];
                     if (__arm2x86_guest_text((uint64_t)(uintptr_t)f)) { unk("guest type_info vtable", ip); }
                     else { void *adj = exc_obj(ue);
-                           if (f((const void *)(uintptr_t)T, exc_type(ue), &adj)) { *sel_out = ti; *adj_out = adj; return LS_HANDLER; }
+                           if (f(ct, exc_type(ue), &adj)) { *sel_out = ti; *adj_out = adj; return LS_HANDLER; }
                            /* arm64 NON-UNIQUE RTTI: a guest's own weak copy of a type_info sets bit 63 of its name
                               pointer = "compare by string". x86 libc++abi compares pointers only, so the same type
                               from two images never matched. Exact type by name; base-class search stays pointer-based. */
-                           uint64_t cn = *(const uint64_t *)(uintptr_t)(T + 8);
-                           uint64_t tn = *(const uint64_t *)((const char *)exc_type(ue) + 8);
-                           if ((cn >> 63) && !strcmp((const char *)(uintptr_t)(cn & ~(1ULL << 63)),
-                                                     (const char *)(uintptr_t)(tn & ~(1ULL << 63)))) {
-                               *sel_out = ti; *adj_out = exc_obj(ue); return LS_HANDLER; } }
+                           if (!is_objc) {
+                               uint64_t cn = *(const uint64_t *)(uintptr_t)(T + 8);
+                               uint64_t tn = *(const uint64_t *)((const char *)exc_type(ue) + 8);
+                               if ((cn >> 63) && !strcmp((const char *)(uintptr_t)(cn & ~(1ULL << 63)),
+                                                         (const char *)(uintptr_t)(tn & ~(1ULL << 63)))) {
+                                   *sel_out = ti; *adj_out = exc_obj(ue); return LS_HANDLER; } } }
                 }
             next_action:;
             } else if (ti < 0) {
@@ -294,8 +323,10 @@ static int guest_walk(struct gf f, void *ue, int mode, uint64_t handler_cfa, str
         if (!cu_find(&g, f.pc - 1, &c)) { unk("no compact unwind entry", f.pc); return 0; }
         uint64_t cfa = f.x[29] + 16;
         if (c.pers && c.lsda) {
-            int typed = c.pers == (uint64_t)(uintptr_t)gxx;
-            if (!typed && c.pers != (uint64_t)(uintptr_t)objc) { unk("unknown personality", f.pc); return 0; }
+            if (c.pers != (uint64_t)(uintptr_t)gxx && c.pers != (uint64_t)(uintptr_t)objc) {
+                unk("unknown personality", f.pc); return 0;
+            }
+            int typed = 1;
             uint64_t lp = 0; int64_t sel = 0; void *adj = 0;
             int r = lsda_scan(&g, &c, f.pc - 1, ue, typed, &lp, &sel, &adj);
             if (r == LS_UNKNOWN) { unk("unreadable LSDA", f.pc); return 0; }
