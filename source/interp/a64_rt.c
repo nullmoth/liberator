@@ -676,6 +676,17 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
                    the argument registers. Calling the Intel helper through the
                    C adapter corrupts arguments before the function saves them.
                    Probe the guest stack directly and preserve the ARM state. */
+                /* ARM64 Darwin tlv_get_addr preserves every register except x0 (including x1..x15, v0..v31, flags).
+                   Without this, a64_native_name(&__arm2x86_tlv_get) is NULL -> door_swift(NULL)=1 -> swiftcc door
+                   returns rdx/rcx/r8 into x1/x2/x3, shifting x2/x3/x4 down by one register. */
+                { extern void *__arm2x86_tlv_get(unsigned long *);
+                  if (tgt == (unsigned long)&__arm2x86_tlv_get) {
+                      s.x[0] = (unsigned long)(uintptr_t)__arm2x86_tlv_get((unsigned long *)(uintptr_t)s.x[0]);
+                      ncalls++;
+                      s.pc = s.x[30];
+                      if (s.pc == A64_RET_SENTINEL) goto done;
+                      continue;
+                  } }
                 if (dd.chk) {
                     if (s.x[9] > s.sp) {
                         rc = RT_TRAP; fault_at = s.pc; goto done;
