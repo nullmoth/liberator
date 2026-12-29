@@ -376,6 +376,7 @@ extern void __arm2x86_abi_spi_MKMetersBetweenMapPoints(void);
 extern void __arm2x86_abi_hfa_MORectWithAspectRatioCenteredInsideRect(void);
 extern void __arm2x86_abi_gen_NSAccessibilityFrameInView(void);
 extern void __arm2x86_abi_gen_NSAccessibilityPointInView(void);
+extern void __arm2x86_abi_NSAllocateObject(void);
 extern void __arm2x86_abi_gen_NSContainsRect(void);
 extern void __arm2x86_abi_gen_NSCopyBits(void);
 extern void __arm2x86_abi_gen_NSDivideRect(void);
@@ -422,6 +423,7 @@ extern void __arm2x86_abi_gen_NSRectFillUsingOperation(void);
 extern void __arm2x86_abi_gen_NSRectFromString(void);
 extern void __arm2x86_abi_gen_NSShowAnimationEffect(void);
 extern void __arm2x86_abi_gen_NSSizeFromString(void);
+extern void __arm2x86_abi_NSStringFromClass(void);
 extern void __arm2x86_abi_gen_NSStringFromPoint(void);
 extern void __arm2x86_abi_gen_NSStringFromRange(void);
 extern void __arm2x86_abi_gen_NSStringFromRect(void);
@@ -557,14 +559,34 @@ extern void __arm2x86_abi_at_audit_token_to_pid(void);
 extern void __arm2x86_abi_at_audit_token_to_pidversion(void);
 extern void __arm2x86_abi_at_audit_token_to_rgid(void);
 extern void __arm2x86_abi_at_audit_token_to_ruid(void);
+extern void __arm2x86_rf_class_addMethod(void);
+extern void __arm2x86_abi_class_conformsToProtocol(void);
+extern void __arm2x86_abi_class_copyIvarList(void);
+extern void __arm2x86_abi_class_copyMethodList(void);
+extern void __arm2x86_abi_class_copyPropertyList(void);
+extern void __arm2x86_abi_class_copyProtocolList(void);
+extern void __arm2x86_abi_class_createInstance(void);
+extern void __arm2x86_abi_class_getClassMethod(void);
+extern void __arm2x86_abi_class_getInstanceMethod(void);
+extern void __arm2x86_abi_class_getInstanceSize(void);
+extern void __arm2x86_abi_class_getInstanceVariable(void);
 extern void __arm2x86_rf_class_getMethodImplementation(void);
+extern void __arm2x86_abi_class_getName(void);
+extern void __arm2x86_abi_class_getSuperclass(void);
+extern void __arm2x86_abi_class_isMetaClass(void);
+extern void __arm2x86_rf_class_replaceMethod(void);
+extern void __arm2x86_abi_class_respondsToSelector(void);
 extern void __arm2x86_abi_curl_easy_getinfo(void);
 extern void __arm2x86_abi_curl_easy_setopt(void);
 extern void __arm2x86_rf_imp_implementationWithBlock(void);
 extern void __arm2x86_rf_method_getImplementation(void);
+extern void __arm2x86_rf_method_setImplementation(void);
 extern void __arm2x86_abi_objc_alloc(void);
 extern void __arm2x86_abi_objc_allocWithZone(void);
 extern void __arm2x86_abi_objc_alloc_init(void);
+extern void __arm2x86_abi_objc_allocateClassPair(void);
+extern void __arm2x86_abi_objc_constructInstance(void);
+extern void __arm2x86_abi_objc_getAssociatedObject(void);
 extern void __arm2x86_objc_msgSend(void);
 extern void __arm2x86_objc_msgSendSuper2(void);
 extern void __arm2x86_abi_objc_opt_class(void);
@@ -572,6 +594,7 @@ extern void __arm2x86_abi_objc_opt_isKindOfClass(void);
 extern void __arm2x86_abi_objc_opt_new(void);
 extern void __arm2x86_abi_objc_opt_respondsToSelector(void);
 extern void __arm2x86_abi_objc_opt_self(void);
+extern void __arm2x86_abi_objc_registerClassPair(void);
 extern void __arm2x86_objc_release_x0(void);
 extern void __arm2x86_objc_release_x1(void);
 extern void __arm2x86_objc_release_x10(void);
@@ -628,6 +651,8 @@ extern void __arm2x86_objc_retain_x6(void);
 extern void __arm2x86_objc_retain_x7(void);
 extern void __arm2x86_objc_retain_x8(void);
 extern void __arm2x86_objc_retain_x9(void);
+extern void __arm2x86_abi_objc_setAssociatedObject(void);
+extern void __arm2x86_abi_object_setClass(void);
 extern void __arm2x86_abi_gen_proc_signal_delegate(void);
 extern void __arm2x86_abi_gen_proc_terminate_delegate(void);
 extern void __arm2x86_abi_sbx_sandbox_check(void);
@@ -1073,6 +1098,7 @@ static const struct { const char *sym; void (*fn)(void); } A64_RF_TABLE[] = {
     { "_MORectWithAspectRatioCenteredInsideRect", __arm2x86_abi_hfa_MORectWithAspectRatioCenteredInsideRect },
     { "_NSAccessibilityFrameInView", __arm2x86_abi_gen_NSAccessibilityFrameInView },
     { "_NSAccessibilityPointInView", __arm2x86_abi_gen_NSAccessibilityPointInView },
+    { "_NSAllocateObject", __arm2x86_abi_NSAllocateObject },
     { "_NSContainsRect", __arm2x86_abi_gen_NSContainsRect },
     { "_NSCopyBits", __arm2x86_abi_gen_NSCopyBits },
     { "_NSDivideRect", __arm2x86_abi_gen_NSDivideRect },
@@ -1119,6 +1145,7 @@ static const struct { const char *sym; void (*fn)(void); } A64_RF_TABLE[] = {
     { "_NSRectFromString", __arm2x86_abi_gen_NSRectFromString },
     { "_NSShowAnimationEffect", __arm2x86_abi_gen_NSShowAnimationEffect },
     { "_NSSizeFromString", __arm2x86_abi_gen_NSSizeFromString },
+    { "_NSStringFromClass", __arm2x86_abi_NSStringFromClass },
     { "_NSStringFromPoint", __arm2x86_abi_gen_NSStringFromPoint },
     { "_NSStringFromRange", __arm2x86_abi_gen_NSStringFromRange },
     { "_NSStringFromRect", __arm2x86_abi_gen_NSStringFromRect },
@@ -1254,14 +1281,34 @@ static const struct { const char *sym; void (*fn)(void); } A64_RF_TABLE[] = {
     { "_audit_token_to_pidversion", __arm2x86_abi_at_audit_token_to_pidversion },
     { "_audit_token_to_rgid", __arm2x86_abi_at_audit_token_to_rgid },
     { "_audit_token_to_ruid", __arm2x86_abi_at_audit_token_to_ruid },
+    { "_class_addMethod", __arm2x86_rf_class_addMethod },
+    { "_class_conformsToProtocol", __arm2x86_abi_class_conformsToProtocol },
+    { "_class_copyIvarList", __arm2x86_abi_class_copyIvarList },
+    { "_class_copyMethodList", __arm2x86_abi_class_copyMethodList },
+    { "_class_copyPropertyList", __arm2x86_abi_class_copyPropertyList },
+    { "_class_copyProtocolList", __arm2x86_abi_class_copyProtocolList },
+    { "_class_createInstance", __arm2x86_abi_class_createInstance },
+    { "_class_getClassMethod", __arm2x86_abi_class_getClassMethod },
+    { "_class_getInstanceMethod", __arm2x86_abi_class_getInstanceMethod },
+    { "_class_getInstanceSize", __arm2x86_abi_class_getInstanceSize },
+    { "_class_getInstanceVariable", __arm2x86_abi_class_getInstanceVariable },
     { "_class_getMethodImplementation", __arm2x86_rf_class_getMethodImplementation },
+    { "_class_getName", __arm2x86_abi_class_getName },
+    { "_class_getSuperclass", __arm2x86_abi_class_getSuperclass },
+    { "_class_isMetaClass", __arm2x86_abi_class_isMetaClass },
+    { "_class_replaceMethod", __arm2x86_rf_class_replaceMethod },
+    { "_class_respondsToSelector", __arm2x86_abi_class_respondsToSelector },
     { "_curl_easy_getinfo", __arm2x86_abi_curl_easy_getinfo },
     { "_curl_easy_setopt", __arm2x86_abi_curl_easy_setopt },
     { "_imp_implementationWithBlock", __arm2x86_rf_imp_implementationWithBlock },
     { "_method_getImplementation", __arm2x86_rf_method_getImplementation },
+    { "_method_setImplementation", __arm2x86_rf_method_setImplementation },
     { "_objc_alloc", __arm2x86_abi_objc_alloc },
     { "_objc_allocWithZone", __arm2x86_abi_objc_allocWithZone },
     { "_objc_alloc_init", __arm2x86_abi_objc_alloc_init },
+    { "_objc_allocateClassPair", __arm2x86_abi_objc_allocateClassPair },
+    { "_objc_constructInstance", __arm2x86_abi_objc_constructInstance },
+    { "_objc_getAssociatedObject", __arm2x86_abi_objc_getAssociatedObject },
     { "_objc_msgSend", __arm2x86_objc_msgSend },
     { "_objc_msgSendSuper2", __arm2x86_objc_msgSendSuper2 },
     { "_objc_opt_class", __arm2x86_abi_objc_opt_class },
@@ -1269,6 +1316,7 @@ static const struct { const char *sym; void (*fn)(void); } A64_RF_TABLE[] = {
     { "_objc_opt_new", __arm2x86_abi_objc_opt_new },
     { "_objc_opt_respondsToSelector", __arm2x86_abi_objc_opt_respondsToSelector },
     { "_objc_opt_self", __arm2x86_abi_objc_opt_self },
+    { "_objc_registerClassPair", __arm2x86_abi_objc_registerClassPair },
     { "_objc_release_x0", __arm2x86_objc_release_x0 },
     { "_objc_release_x1", __arm2x86_objc_release_x1 },
     { "_objc_release_x10", __arm2x86_objc_release_x10 },
@@ -1325,6 +1373,8 @@ static const struct { const char *sym; void (*fn)(void); } A64_RF_TABLE[] = {
     { "_objc_retain_x7", __arm2x86_objc_retain_x7 },
     { "_objc_retain_x8", __arm2x86_objc_retain_x8 },
     { "_objc_retain_x9", __arm2x86_objc_retain_x9 },
+    { "_objc_setAssociatedObject", __arm2x86_abi_objc_setAssociatedObject },
+    { "_object_setClass", __arm2x86_abi_object_setClass },
     { "_proc_signal_delegate", __arm2x86_abi_gen_proc_signal_delegate },
     { "_proc_terminate_delegate", __arm2x86_abi_gen_proc_terminate_delegate },
     { "_sandbox_check", __arm2x86_abi_sbx_sandbox_check },
@@ -1397,5 +1447,5 @@ static const struct { const char *sym; void (*fn)(void); } A64_RF_TABLE[] = {
     { "_tcc_credential_create_for_process_with_audit_token", __arm2x86_abi_at_tcc_credential_create_for_process_with_audit_token },
     { "_vproc_swap_integer", __arm2x86_abi_vproc_vproc_swap_integer },
 };
-#define A64_RF_TABLE_N 695
+#define A64_RF_TABLE_N 720
 

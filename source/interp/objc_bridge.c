@@ -1266,6 +1266,39 @@ static void msg_send(int super, struct a2x_plan *direct_plan, unsigned long dire
     const char *sig = 0;               /* the encoding, for the diagnostics after this block */
     ffi_type *at_l[A2X_MAXARG]; const char *aenc_l[A2X_MAXARG]; ffi_cif cif_l;
     if (!pl) {
+    /* Dynamic method resolution (@dynamic properties, GPBMessage, CoreData): libobjc calls
+       +resolveInstanceMethod: / +resolveClassMethod: BEFORE forwardingTargetForSelector: or
+       methodSignatureForSelector:. Because we fetch the method encoding before calling objc_msgSend,
+       class_getInstanceMethod alone never triggered dynamic resolution. */
+    if (!m && cls && !((uintptr_t)cls & 7) && !is_arm((unsigned long)cls)) {
+        static SEL s_rim, s_rcm;
+        static IMP nsobj_rim, nsobj_rcm;
+        if (!s_rim) {
+            s_rim = sel_registerName("resolveInstanceMethod:");
+            s_rcm = sel_registerName("resolveClassMethod:");
+            Class nso = objc_getClass("NSObject");
+            if (nso) {
+                Method m1 = class_getClassMethod(nso, s_rim);
+                Method m2 = class_getClassMethod(nso, s_rcm);
+                nsobj_rim = m1 ? method_getImplementation(m1) : 0;
+                nsobj_rcm = m2 ? method_getImplementation(m2) : 0;
+            }
+        }
+        if (sel != s_rim && sel != s_rcm) {
+            int is_meta = class_isMetaClass(cls);
+            id target_cls = is_meta ? (super ? sup_copy.receiver : (id)x0) : (id)cls;
+            Class meta = (target_cls && !((uintptr_t)target_cls & 7) && !is_arm((unsigned long)target_cls))
+                         ? object_getClass(target_cls) : Nil;
+            SEL rsel = is_meta ? s_rcm : s_rim;
+            Method rm = (meta && !((uintptr_t)meta & 7) && !is_arm((unsigned long)meta))
+                        ? class_getInstanceMethod(meta, rsel) : NULL;
+            IMP rimp = rm ? method_getImplementation(rm) : NULL;
+            if (rimp && rimp != (is_meta ? nsobj_rcm : nsobj_rim)) {
+                if (((BOOL (*)(id, SEL, SEL))objc_msgSend)(target_cls, rsel, sel))
+                    m = class_getInstanceMethod(cls, sel);
+            }
+        }
+    }
     char tbuf[512]; char *types = tbuf; size_t tcap = sizeof tbuf; types[0] = 0;
     if (m) {
         const char *te = method_getTypeEncoding(m);
@@ -1708,6 +1741,79 @@ A2X_OPT1(objc_opt_new)
 A2X_OPT1(objc_alloc)
 A2X_OPT1(objc_alloc_init)
 A2X_OPT1(objc_allocWithZone)
+/* Class-taking allocation and introspection C APIs: raw guest Class pointers from static tables or
+   adrp/add _OBJC_CLASS_$_* must be mapped to their native twin so allocated objects never carry a
+   raw guest isa (which breaks -[NSObject isKindOfClass:] on GPBMessage / NSAllocateObject). */
+void __arm2x86_abi_NSAllocateObject(void) {
+    static void *(*f)(unsigned long, unsigned long, unsigned long);
+    if (!f) f = a2x_need("NSAllocateObject");
+    A2X_RX(0) = (uint64_t)(uintptr_t)f(__arm2x86_mapcls(A2X_RX(0)), A2X_RX(1), A2X_RX(2));
+}
+void __arm2x86_abi_class_createInstance(void) {
+    static void *(*f)(unsigned long, unsigned long);
+    if (!f) f = a2x_need("class_createInstance");
+    A2X_RX(0) = (uint64_t)(uintptr_t)f(__arm2x86_mapcls(A2X_RX(0)), A2X_RX(1));
+}
+void __arm2x86_abi_objc_constructInstance(void) {
+    static void *(*f)(unsigned long, unsigned long);
+    if (!f) f = a2x_need("objc_constructInstance");
+    A2X_RX(0) = (uint64_t)(uintptr_t)f(__arm2x86_mapcls(A2X_RX(0)), A2X_RX(1));
+}
+void __arm2x86_abi_object_setClass(void) {
+    static unsigned long (*f)(unsigned long, unsigned long);
+    if (!f) f = a2x_need("object_setClass");
+    A2X_RX(0) = (uint64_t)f(__arm2x86_mapcls(A2X_RX(0)), __arm2x86_mapcls(A2X_RX(1)));
+}
+void __arm2x86_abi_NSStringFromClass(void) {
+    static void *(*f)(unsigned long);
+    if (!f) f = a2x_need("NSStringFromClass");
+    A2X_RX(0) = (uint64_t)(uintptr_t)f(__arm2x86_mapcls(A2X_RX(0)));
+}
+void __arm2x86_abi_class_getName(void) {
+    static const char *(*f)(unsigned long);
+    if (!f) f = a2x_need("class_getName");
+    A2X_RX(0) = (uint64_t)(uintptr_t)f(__arm2x86_mapcls(A2X_RX(0)));
+}
+void __arm2x86_abi_class_getSuperclass(void) {
+    static unsigned long (*f)(unsigned long);
+    if (!f) f = a2x_need("class_getSuperclass");
+    A2X_RX(0) = (uint64_t)f(__arm2x86_mapcls(A2X_RX(0)));
+}
+void __arm2x86_abi_class_getInstanceSize(void) {
+    static size_t (*f)(unsigned long);
+    if (!f) f = a2x_need("class_getInstanceSize");
+    A2X_RX(0) = (uint64_t)f(__arm2x86_mapcls(A2X_RX(0)));
+}
+void __arm2x86_abi_class_getInstanceMethod(void) {
+    static void *(*f)(unsigned long, unsigned long);
+    if (!f) f = a2x_need("class_getInstanceMethod");
+    A2X_RX(0) = (uint64_t)(uintptr_t)f(__arm2x86_mapcls(A2X_RX(0)), A2X_RX(1));
+}
+void __arm2x86_abi_class_getClassMethod(void) {
+    static void *(*f)(unsigned long, unsigned long);
+    if (!f) f = a2x_need("class_getClassMethod");
+    A2X_RX(0) = (uint64_t)(uintptr_t)f(__arm2x86_mapcls(A2X_RX(0)), A2X_RX(1));
+}
+void __arm2x86_abi_class_getInstanceVariable(void) {
+    static void *(*f)(unsigned long, unsigned long);
+    if (!f) f = a2x_need("class_getInstanceVariable");
+    A2X_RX(0) = (uint64_t)(uintptr_t)f(__arm2x86_mapcls(A2X_RX(0)), A2X_RX(1));
+}
+void __arm2x86_abi_class_isMetaClass(void) {
+    static unsigned long (*f)(unsigned long);
+    if (!f) f = a2x_need("class_isMetaClass");
+    A2X_RX(0) = (uint64_t)f(__arm2x86_mapcls(A2X_RX(0)));
+}
+void __arm2x86_abi_class_conformsToProtocol(void) {
+    static unsigned long (*f)(unsigned long, unsigned long);
+    if (!f) f = a2x_need("class_conformsToProtocol");
+    A2X_RX(0) = (uint64_t)f(__arm2x86_mapcls(A2X_RX(0)), A2X_RX(1));
+}
+void __arm2x86_abi_objc_allocateClassPair(void) {
+    static unsigned long (*f)(unsigned long, unsigned long, unsigned long);
+    if (!f) f = a2x_need("objc_allocateClassPair");
+    A2X_RX(0) = (uint64_t)f(__arm2x86_mapcls(A2X_RX(0)), A2X_RX(1), A2X_RX(2));
+}
 void __arm2x86_abi_objc_opt_isKindOfClass(void) {
     static unsigned long (*f)(unsigned long, unsigned long); if (!f) f = a2x_need("objc_opt_isKindOfClass");
     A2X_RX(0) = (uint64_t)f(__arm2x86_mapcls(A2X_RX(0)), __arm2x86_mapcls(A2X_RX(1)));
@@ -3731,6 +3837,30 @@ void *a2x_native_imp_plan(unsigned long target, unsigned long selector) {
     return NULL;
 }
 void a2x_call_native_imp(unsigned long target, void *plan) { msg_send(0, plan, target); }
+void __arm2x86_rf_class_addMethod(void) {
+    Class cls = (Class)__arm2x86_mapcls(A2X_RX(0));
+    SEL sel = (SEL)A2X_RX(1);
+    unsigned long imp = A2X_RX(2);
+    const char *types = (const char *)A2X_RX(3);
+    IMP ni = (IMP)imp;
+    if (imp && is_arm(imp) && types && types[0]) {
+        a2x_sret_put(imp, types);
+        ni = make_imp(imp, types, sel ? sel_getName(sel) : "class_addMethod");
+    }
+    A2X_RX(0) = (uint64_t)class_addMethod(cls, sel, ni, types);
+}
+void __arm2x86_rf_class_replaceMethod(void) {
+    Class cls = (Class)__arm2x86_mapcls(A2X_RX(0));
+    SEL sel = (SEL)A2X_RX(1);
+    unsigned long imp = A2X_RX(2);
+    const char *types = (const char *)A2X_RX(3);
+    IMP ni = (IMP)imp;
+    if (imp && is_arm(imp) && types && types[0]) {
+        a2x_sret_put(imp, types);
+        ni = make_imp(imp, types, sel ? sel_getName(sel) : "class_replaceMethod");
+    }
+    A2X_RX(0) = (uint64_t)class_replaceMethod(cls, sel, ni, types);
+}
 void __arm2x86_rf_class_getMethodImplementation(void) {
     Class cls = (Class)__arm2x86_mapcls(RX(0)); SEL sel = (SEL)RX(1);
     IMP imp = class_getMethodImplementation(cls, sel);
@@ -3743,4 +3873,44 @@ void __arm2x86_rf_method_getImplementation(void) {
     Method method = (Method)RX(0); IMP imp = method_getImplementation(method);
     if (method) a2x_record_native_imp(imp, method_getName(method), method_getTypeEncoding(method));
     RX(0) = (unsigned long)imp;
+}
+
+void __arm2x86_abi_class_copyIvarList(void) {
+    A2X_RX(0) = (uint64_t)(uintptr_t)class_copyIvarList((Class)__arm2x86_mapcls(A2X_RX(0)), (unsigned int *)(uintptr_t)A2X_RX(1));
+}
+void __arm2x86_abi_class_copyMethodList(void) {
+    A2X_RX(0) = (uint64_t)(uintptr_t)class_copyMethodList((Class)__arm2x86_mapcls(A2X_RX(0)), (unsigned int *)(uintptr_t)A2X_RX(1));
+}
+void __arm2x86_abi_class_copyPropertyList(void) {
+    A2X_RX(0) = (uint64_t)(uintptr_t)class_copyPropertyList((Class)__arm2x86_mapcls(A2X_RX(0)), (unsigned int *)(uintptr_t)A2X_RX(1));
+}
+void __arm2x86_abi_class_copyProtocolList(void) {
+    A2X_RX(0) = (uint64_t)(uintptr_t)class_copyProtocolList((Class)__arm2x86_mapcls(A2X_RX(0)), (unsigned int *)(uintptr_t)A2X_RX(1));
+}
+void __arm2x86_abi_class_respondsToSelector(void) {
+    A2X_RX(0) = (uint64_t)class_respondsToSelector((Class)__arm2x86_mapcls(A2X_RX(0)), (SEL)(uintptr_t)A2X_RX(1));
+}
+void __arm2x86_abi_objc_registerClassPair(void) {
+    objc_registerClassPair((Class)__arm2x86_mapcls(A2X_RX(0)));
+}
+void __arm2x86_abi_objc_getAssociatedObject(void) {
+    A2X_RX(0) = (uint64_t)(uintptr_t)objc_getAssociatedObject((id)__arm2x86_mapcls(A2X_RX(0)), (const void *)(uintptr_t)A2X_RX(1));
+}
+void __arm2x86_abi_objc_setAssociatedObject(void) {
+    objc_setAssociatedObject((id)__arm2x86_mapcls(A2X_RX(0)), (const void *)(uintptr_t)A2X_RX(1),
+                             (id)__arm2x86_mapcls(A2X_RX(2)), (objc_AssociationPolicy)A2X_RX(3));
+}
+void __arm2x86_rf_method_setImplementation(void) {
+    Method m = (Method)(uintptr_t)A2X_RX(0);
+    unsigned long imp = A2X_RX(1);
+    IMP ni = (IMP)(uintptr_t)imp;
+    if (m && imp && is_arm(imp)) {
+        const char *types = method_getTypeEncoding(m);
+        if (types && types[0]) {
+            SEL sel = method_getName(m);
+            a2x_sret_put(imp, types);
+            ni = make_imp(imp, types, sel ? sel_getName(sel) : "method_setImplementation");
+        }
+    }
+    A2X_RX(0) = (uint64_t)(uintptr_t)method_setImplementation(m, ni);
 }
