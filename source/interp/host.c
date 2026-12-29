@@ -5101,6 +5101,34 @@ static void a2x_fix_responsibility(void) {
     }
 }
 
+/* ═══ REGISTER GUEST BUNDLE XPC SERVICES ═══════════════════════════════════════════════════════════════════
+   launchd creates a process's per-PID XPC domain before main() runs, while the kernel image is still
+   /usr/libexec/a2x/a2xhost-mac, so the domain records `originator = /usr/libexec/a2x` and never scans the
+   guest bundle's Contents/XPCServices/. Every app-scoped XPC service then fails lookup with error 3 (No such
+   process) — for example Dock.app's com.apple.dock.helper (DockHelper.xpc), which serves Dock right-click
+   menus and leaves the Dock frozen when missing, plus com.apple.dock.extra, Activity Monitor's helper, etc.
+   Calling libxpc's xpc_add_bundle(bundle, 0) once the guest path is known asks launchd to scan the guest
+   bundle and add its XPCServices to this process's pid/<pid> domain. Gated on <bundle>/Contents/XPCServices
+   so plain executables and bundles without XPC services pay a single stat(). */
+static void a2x_register_bundle_xpc(const char *guest) {
+    if (!guest || !guest[0] || A2X_DBGENV("ARM2X86_NO_XPC_BUNDLE")) return;
+    const char *marker = "/Contents/MacOS/";
+    const char *hit = NULL, *p = guest;
+    while ((p = strstr(p, marker)) != NULL) { hit = p; p += 1; }
+    if (!hit || hit == guest) return;
+    size_t blen = (size_t)(hit - guest);
+    if (blen >= PATH_MAX - 24) return;
+    char bundle[PATH_MAX], xpcdir[PATH_MAX];
+    memcpy(bundle, guest, blen);
+    bundle[blen] = '\0';
+    snprintf(xpcdir, sizeof xpcdir, "%s/Contents/XPCServices", bundle);
+    struct stat st;
+    if (stat(xpcdir, &st) != 0 || !S_ISDIR(st.st_mode)) return;
+    void (*add_bundle)(const char *, int) =
+        (void (*)(const char *, int))dlsym(RTLD_DEFAULT, "xpc_add_bundle");
+    if (add_bundle) add_bundle(bundle, 0);
+}
+
 static void a2x_adopt_signature(const char *guest) {
     if (!guest || !guest[0] || A2X_DBGENV("ARM2X86_NO_ADOPT")) { ADOPT_LOG("R1"); return; }
     /* gated on the KERNEL's switch, not ours: with a2xa.adopt_enable 0 (the boot default) or the node
@@ -5710,6 +5738,7 @@ int main(int argc, char **argv, char **envp) {
     a2x_jetsam_raise();
     a2x_adopt_signature(gpath);
     a2x_fix_responsibility();
+    a2x_register_bundle_xpc(gpath);
     /* a2x_adopt_signature() was NOT CALLED from here until. It registered a copy of the app's signature with
           codeLimit cut to nCodeSlots << 12 (this kernel takes only 4K pages; Apple signs 16K), so every guest
           page past ~100 KB became an "Invalid Page". An unentitled host shrugs that off; the union-entitled
