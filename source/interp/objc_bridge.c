@@ -2770,6 +2770,8 @@ static unsigned long a2x_stub_of_class(Class k) {
     return r ? p + (long)r : 0;
 }
 static void add_methods(Class cls, unsigned long ml, int replace, IMP *cxx_ctor_out);
+static void a2x_add_protocols(Class cls, unsigned long pl);
+static void a2x_rewrite_ro_protocols(unsigned long ro);
 /* returns 1 when a category was attached to a class in the receiver's chain during this call */
 static int a2x_stubcat_poll(id rcv) {
     Class c = object_getClass(rcv);
@@ -2793,6 +2795,7 @@ static int a2x_stubcat_poll(id rcv) {
                 gSC[i].done = 1; gNSCopen--; hit = 1;
                 add_methods(k, *(unsigned long *)(ct + 16), 1, 0);
                 add_methods(object_getClass((id)k), *(unsigned long *)(ct + 24), 1, 0);
+                a2x_add_protocols(k, *(unsigned long *)(ct + 32));
                 if (A2X_DBGENV("ARM2X86_TRACE_REGCLS"))
                     fprintf(a2x_errf(), "[stubcat] attached category %s to %s (%p) through class stub %#lx\n",
                             *(const char **)ct ? *(const char **)ct : "(unnamed)", class_getName(k), (void *)k, stub);
@@ -2897,6 +2900,7 @@ static void a2x_pc_poll(unsigned long a) {
                     *(const char **)(ct) ? *(const char **)(ct) : "?", class_getName(tc), (void *)tc, *(unsigned long *)(a + 8));
         add_methods(tc, *(unsigned long *)(ct + 16), 1, 0);
         add_methods(object_getClass((id)tc), *(unsigned long *)(ct + 24), 1, 0);
+        a2x_add_protocols(tc, *(unsigned long *)(ct + 32));
         if (A2X_DBGENV("ARM2X86_TRACE_REGCLS")) {
             unsigned long ml = *(unsigned long *)(ct + 16);
             if (ml) { uint32_t ef = *(uint32_t *)ml, es = ef & 0xFFFC, n = *(uint32_t *)(ml + 4);
@@ -3183,6 +3187,31 @@ static Protocol *a2x_map_protocol(unsigned long p, int depth) {
     }
     return pr;
 }
+static void a2x_add_protocols(Class cls, unsigned long pl) {
+    if (!cls || !pl) return;
+    unsigned long n = *(unsigned long *)pl;
+    if (n > 4096) return;
+    for (unsigned long k = 0; k < n; k++) {
+        unsigned long p = ((unsigned long *)(pl + 8))[k];
+        if (!p) continue;
+        Protocol *pr = a2x_map_protocol(p, 0);
+        if (pr) class_addProtocol(cls, pr);
+    }
+}
+static void a2x_rewrite_ro_protocols(unsigned long ro) {
+    if (!ro) return;
+    unsigned long pl = *(unsigned long *)(ro + 40);
+    if (!pl) return;
+    unsigned long n = *(unsigned long *)pl;
+    if (!n || n > 4096) return;
+    make_writable((void *)(pl + 8), n * sizeof(unsigned long));
+    for (unsigned long k = 0; k < n; k++) {
+        unsigned long *slot = (unsigned long *)(pl + 8) + k;
+        if (!*slot) continue;
+        Protocol *pr = a2x_map_protocol(*slot, 0);
+        if (pr && (unsigned long)pr != *slot) *slot = (unsigned long)pr;
+    }
+}
 void __arm2x86_objc_protocols(unsigned long pl, unsigned long npl, unsigned long refs, unsigned long nrefs) {
     unsigned long made = 0, fixed = 0;
     for (unsigned long i = 0; i < npl; i++) if (a2x_map_protocol(((unsigned long *)pl)[i], 0)) made++;
@@ -3329,6 +3358,7 @@ void __arm2x86_objc_register(unsigned long cl, unsigned long ncl, unsigned long 
                        "no class for metaclass". Map it the same way the class word is mapped: the map holds every guest
                        metaclass of a registered class. */
                     a2x_sret_scan_class(c);   /* raw guest IMPs: note the memory-return ones for the trampoline */
+                    a2x_rewrite_ro_protocols(ro);
                     {   unsigned long m = *(unsigned long *)c;
                         if (is_arm(m)) { unsigned long msup = *(unsigned long *)(m + 8);
                             if (msup && is_arm(msup)) { make_writable((void *)(m + 8), 8); *(unsigned long *)(m + 8) = (unsigned long)mapcls(msup); } } }
@@ -3373,6 +3403,7 @@ void __arm2x86_objc_register(unsigned long cl, unsigned long ncl, unsigned long 
                     /* the superclass slot carries a bind; point it at the real class before the runtime reads it */
                     if (sup) { make_writable((void *)(c + 8), 8); *(unsigned long *)(c + 8) = (unsigned long)mapcls(sup); }
                     a2x_sret_scan_class(c);
+                    a2x_rewrite_ro_protocols(ro);
                     {   unsigned long m = *(unsigned long *)c;   /* same metaclass-superclass fix as the Swift path above */
                         if (is_arm(m)) { unsigned long msup = *(unsigned long *)(m + 8);
                             if (msup && is_arm(msup)) { make_writable((void *)(m + 8), 8); *(unsigned long *)(m + 8) = (unsigned long)mapcls(msup); } } }
@@ -3576,6 +3607,7 @@ void __arm2x86_objc_register(unsigned long cl, unsigned long ncl, unsigned long 
         /* a category cannot add ivars, so it cannot bring a C++ constructor the class did not already have */
         add_methods(tc, *(unsigned long *)(ct + 16), 1, 0);
         add_methods(object_getClass((id)tc), *(unsigned long *)(ct + 24), 1, 0);
+        a2x_add_protocols(tc, *(unsigned long *)(ct + 32));
     }
     /* TEST HOOK, off unless ARM2X86_TEST_COMPLETE_PARKED=1: ask the real Swift runtime to initialise every parked category
           target now (swift_getInitializedObjCClass is what a guest metadata accessor calls), so the attach can be seen on an
